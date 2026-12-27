@@ -1,7 +1,8 @@
 'use client';
 
 import React from 'react';
-import { AmmoTypeId, EquipmentId, WeaponId } from '@/lib/game/types';
+import { TOOLBAR_ITEM_META } from '@/lib/game/config';
+import { AmmoTypeId, EquipmentId, ToolbarItemId, WeaponId } from '@/lib/game/types';
 
 export function WeaponIllustration({
   weaponId,
@@ -110,14 +111,39 @@ export function WeaponIllustration({
     );
   }
 
-  // Binoculars
+  // Tactical Recon Binoculars (olive-titanium chassis, octagonal shrouds, cyan reticle glass & top telemetry bridge)
   return (
     <svg viewBox="0 0 180 64" className={className} fill="none">
-      <rect x="46" y="18" width="84" height="12" rx="4" fill="#1e293b" stroke="#64748b" strokeWidth="1.4" />
-      <rect x="46" y="34" width="84" height="12" rx="4" fill="#1e293b" stroke="#64748b" strokeWidth="1.4" />
-      <rect x="76" y="26" width="24" height="12" rx="2" fill="#334155" />
-      <circle cx="130" cy="24" r="5" fill="#38bdf8" opacity="0.85" />
-      <circle cx="130" cy="40" r="5" fill="#38bdf8" opacity="0.85" />
+      {/* Rear Ocular Eyecups */}
+      <rect x="26" y="13" width="22" height="12" rx="2" fill="#1e293b" stroke="#475569" strokeWidth="1" />
+      <rect x="26" y="39" width="22" height="12" rx="2" fill="#1e293b" stroke="#475569" strokeWidth="1" />
+      <rect x="20" y="15" width="7" height="8" rx="1.5" fill="#0f172a" stroke="#64748b" strokeWidth="0.9" />
+      <rect x="20" y="41" width="7" height="8" rx="1.5" fill="#0f172a" stroke="#64748b" strokeWidth="0.9" />
+      {/* Armored Olive-Titanium Twin Housing & Rubber Side Grip */}
+      <rect x="44" y="10" width="78" height="17" rx="3" fill="#525c50" stroke="#7c8778" strokeWidth="1.2" />
+      <rect x="44" y="37" width="78" height="17" rx="3" fill="#525c50" stroke="#7c8778" strokeWidth="1.2" />
+      <rect x="52" y="12" width="44" height="13" rx="2" fill="#181e24" stroke="#334155" strokeWidth="0.8" />
+      <rect x="52" y="39" width="44" height="13" rx="2" fill="#181e24" stroke="#334155" strokeWidth="0.8" />
+      {/* Center Bridge + Rotary Dial + Telemetry LCD + Conduits */}
+      <rect x="54" y="25" width="58" height="14" rx="2" fill="#3f473e" stroke="#64748b" strokeWidth="1" />
+      <rect x="58" y="27" width="16" height="10" rx="1.5" fill="#082430" stroke="#38bdf8" strokeWidth="1" />
+      <circle cx="84" cy="32" r="5" fill="#1e293b" stroke="#64748b" strokeWidth="1" />
+      <circle cx="84" cy="32" r="2.2" fill="#38bdf8" />
+      <line x1="94" y1="28" x2="112" y2="28" stroke="#0f172a" strokeWidth="1.8" />
+      <line x1="94" y1="36" x2="112" y2="36" stroke="#0f172a" strokeWidth="1.8" />
+      {/* Front Rangefinder Micro-Pod */}
+      <rect x="112" y="27" width="16" height="10" rx="2" fill="#1e293b" stroke="#64748b" strokeWidth="1" />
+      <circle cx="123" cy="32" r="2.2" fill="#38bdf8" />
+      {/* Octagonal Objective Shrouds + Etched Cyan Reticle Lenses */}
+      <polygon points="118,8 134,8 144,12 144,24 134,28 118,28" fill="#1f262e" stroke="#64748b" strokeWidth="1.1" />
+      <polygon points="118,36 134,36 144,40 144,52 134,56 118,56" fill="#1f262e" stroke="#64748b" strokeWidth="1.1" />
+      <circle cx="137" cy="18" r="7.5" fill="#07222e" stroke="#38bdf8" strokeWidth="1.2" />
+      <circle cx="137" cy="18" r="4.5" stroke="#52f2ff" strokeWidth="0.9" strokeDasharray="5 3" />
+      <circle cx="137" cy="46" r="7.5" fill="#07222e" stroke="#38bdf8" strokeWidth="1.2" />
+      <circle cx="137" cy="46" r="4.5" stroke="#52f2ff" strokeWidth="0.9" strokeDasharray="5 3" />
+      {/* Lower Laser Emitters */}
+      <circle cx="136" cy="28" r="2" fill="#52f2ff" />
+      <circle cx="136" cy="36" r="2" fill="#52f2ff" />
     </svg>
   );
 }
@@ -154,10 +180,10 @@ export function AmmoIllustration({ ammoId }: { ammoId: AmmoTypeId }) {
   );
 }
 
-export function EquipmentIllustration({ eqId }: { eqId: EquipmentId }) {
+export function EquipmentIllustration({ eqId, className = 'h-10 w-10' }: { eqId: EquipmentId; className?: string }) {
   if (eqId === 'tree_stand') {
     return (
-      <svg viewBox="0 0 44 44" className="h-10 w-10" fill="none">
+      <svg viewBox="0 0 44 44" className={className} fill="none">
         <rect x="10" y="16" width="24" height="4" rx="1" fill="#38bdf8" />
         <line x1="12" y1="20" x2="22" y2="34" stroke="#64748b" strokeWidth="2" />
         <line x1="32" y1="20" x2="22" y2="34" stroke="#64748b" strokeWidth="2" />
@@ -166,9 +192,36 @@ export function EquipmentIllustration({ eqId }: { eqId: EquipmentId }) {
     );
   }
   return (
-    <svg viewBox="0 0 44 44" className="h-10 w-10" fill="none">
+    <svg viewBox="0 0 44 44" className={className} fill="none">
       <path d="M22 6 L34 16 L36 36 L8 36 L10 16 Z" fill="#14532d" stroke="#4ade80" strokeWidth="1.5" />
       <path d="M16 14 Q22 20 28 14" stroke="#4ade80" strokeWidth="1.4" />
     </svg>
   );
+}
+
+export function ToolbarItemIcon({
+  itemId,
+  compact = false,
+}: {
+  itemId: ToolbarItemId;
+  compact?: boolean;
+}) {
+  const kind = TOOLBAR_ITEM_META[itemId].kind;
+  if (kind === 'weapon') {
+    return (
+      <WeaponIllustration
+        weaponId={itemId as WeaponId}
+        className={compact ? 'h-6 w-14' : 'h-8 w-20'}
+      />
+    );
+  }
+  if (kind === 'equipment') {
+    return (
+      <EquipmentIllustration
+        eqId={itemId as EquipmentId}
+        className={compact ? 'h-6 w-6' : 'h-8 w-8'}
+      />
+    );
+  }
+  return <AmmoIllustration ammoId={itemId as AmmoTypeId} />;
 }

@@ -2,13 +2,19 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { HuntingGameEngine } from '@/lib/game/engine';
+import { CLEAN_DEFAULT_GAMEPAD_BINDINGS } from '@/lib/game/gamepad';
 import {
   AmmoTypeId,
+  AttachmentId,
+  AttachmentSlot,
+  DEFAULT_KEYBINDINGS,
   EquipmentId,
   GameSettings,
   HarvestReport,
   HUDState,
   PerkId,
+  SaveSummary,
+  ToolbarItemId,
   WeaponId,
 } from '@/lib/game/types';
 import {
@@ -20,8 +26,126 @@ import {
   ShopModal,
 } from './GameModals';
 import { HUD } from './HUD';
+import { WorldMap } from './WorldMap';
 
 type MenuTab = 'maps' | 'shop' | 'perks' | 'inventory' | 'settings' | 'exit';
+
+function MenuTabIcon({ id }: { id: MenuTab }) {
+  if (id === 'maps') {
+    return (
+      <svg viewBox="0 0 20 20" className="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.6">
+        <circle cx="10" cy="10" r="7.5" />
+        <ellipse cx="10" cy="10" rx="3.2" ry="7.5" />
+        <line x1="2.8" y1="10" x2="17.2" y2="10" />
+      </svg>
+    );
+  }
+  if (id === 'inventory') {
+    return (
+      <svg viewBox="0 0 20 20" className="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.6">
+        <rect x="4" y="6" width="12" height="11" rx="2" />
+        <path d="M7.5 6V4.5A2.5 2.5 0 0 1 12.5 4.5V6" />
+        <line x1="7.5" y1="11" x2="12.5" y2="11" />
+      </svg>
+    );
+  }
+  if (id === 'shop') {
+    return (
+      <svg viewBox="0 0 20 20" className="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.6">
+        <path d="M2.5 4h2.2l1.8 8.2h8.2l1.7-5.8H5.6" />
+        <circle cx="7.8" cy="15.8" r="1.2" />
+        <circle cx="13.8" cy="15.8" r="1.2" />
+      </svg>
+    );
+  }
+  if (id === 'perks') {
+    return (
+      <svg viewBox="0 0 20 20" className="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.6">
+        <path d="M10 2.5l2.2 4.6 5 .7-3.6 3.5.9 5-4.5-2.4-4.5 2.4.9-5L2.8 7.8l5-.7L10 2.5z" />
+      </svg>
+    );
+  }
+  if (id === 'settings') {
+    return (
+      <svg viewBox="0 0 20 20" className="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.6">
+        <circle cx="10" cy="10" r="2.7" />
+        <path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 20 20" className="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.6">
+      <path d="M10 3L2.8 16h14.4L10 3z" />
+      <line x1="10" y1="8" x2="10" y2="11.5" />
+      <circle cx="10" cy="13.8" r="0.6" fill="currentColor" />
+    </svg>
+  );
+}
+
+function ReserveThumb({ mapId }: { mapId: string }) {
+  if (mapId === 'luminous-canopy') {
+    return (
+      <svg viewBox="0 0 140 94" className="h-[82px] w-[124px] shrink-0 rounded-lg border border-cyan-400/50 bg-[#061422] shadow-inner">
+        <defs>
+          <linearGradient id="lcvSky" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#0b243c" />
+            <stop offset="55%" stopColor="#123a54" />
+            <stop offset="100%" stopColor="#081a28" />
+          </linearGradient>
+          <radialGradient id="lcvGlow" cx="52%" cy="48%" r="48%">
+            <stop offset="0%" stopColor="#52f2ff" stopOpacity="0.45" />
+            <stop offset="100%" stopColor="#52f2ff" stopOpacity="0" />
+          </radialGradient>
+        </defs>
+        <rect width="140" height="94" fill="url(#lcvSky)" />
+        <rect width="140" height="94" fill="url(#lcvGlow)" />
+        {/* Distant crystal spire */}
+        <polygon points="82,58 92,16 101,58" fill="#1e5672" />
+        <polygon points="92,16 96,58 101,58" fill="#6ee7f8" opacity="0.6" />
+        {/* Winding bioluminescent river */}
+        <path d="M55,94 Q68,72 58,60 Q50,50 74,48 Q84,52 76,66 Q68,78 90,94 Z" fill="#136a84" />
+        <path d="M62,94 Q72,74 63,62" stroke="#7bf5ff" strokeWidth="1.4" opacity="0.65" fill="none" />
+        {/* Giant glowing mushroom left */}
+        <rect x="28" y="48" width="6" height="30" rx="2" fill="#2a466e" />
+        <ellipse cx="31" cy="48" rx="18" ry="8" fill="#4b3a94" />
+        <ellipse cx="31" cy="50" rx="14" ry="3.2" fill="#52f2ff" opacity="0.72" />
+        {/* Medium mushroom right */}
+        <rect x="108" y="56" width="4.5" height="22" rx="1.5" fill="#223b5e" />
+        <ellipse cx="110" cy="56" rx="13" ry="6" fill="#2864b8" />
+        <ellipse cx="110" cy="58" rx="9" ry="2.2" fill="#68ecff" opacity="0.7" />
+        {/* Foreground canopy silhouettes & spores */}
+        <path d="M0,70 Q28,60 52,94 L0,94 Z" fill="#07131e" />
+        <path d="M140,68 Q112,60 88,94 L140,94 Z" fill="#07131e" />
+        <circle cx="52" cy="30" r="1.4" fill="#7ff8ff" opacity="0.9" />
+        <circle cx="70" cy="24" r="1.1" fill="#c084fc" opacity="0.85" />
+        <circle cx="116" cy="28" r="1.3" fill="#7ff8ff" opacity="0.85" />
+        <circle cx="18" cy="22" r="1" fill="#7ff8ff" opacity="0.7" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 140 94" className="h-[82px] w-[124px] shrink-0 rounded-lg border border-slate-600/60 bg-[#0d111a] shadow-inner">
+      <defs>
+        <linearGradient id="oshSky" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#0a1220" />
+          <stop offset="55%" stopColor="#1c2738" />
+          <stop offset="100%" stopColor="#141821" />
+        </linearGradient>
+      </defs>
+      <rect width="140" height="94" fill="url(#oshSky)" />
+      {/* Subtle green/violet aurora */}
+      <path d="M0,26 Q35,10 70,28 T140,18" stroke="#34d399" strokeWidth="6" opacity="0.22" fill="none" />
+      <path d="M0,34 Q40,18 82,36 T140,26" stroke="#818cf8" strokeWidth="4" opacity="0.18" fill="none" />
+      {/* Jagged obsidian peaks */}
+      <polygon points="0,94 26,38 48,72 68,26 88,68 112,34 140,94" fill="#18202c" />
+      <polygon points="68,26 78,60 88,68" fill="#334155" opacity="0.7" />
+      <polygon points="10,94 34,62 56,94" fill="#0d1118" />
+      <polygon points="88,94 114,58 140,94" fill="#0d1118" />
+      <circle cx="42" cy="18" r="1" fill="#e2e8f0" opacity="0.6" />
+      <circle cx="98" cy="16" r="1.2" fill="#e2e8f0" opacity="0.55" />
+    </svg>
+  );
+}
 
 const RESERVE_MAPS = [
   {
@@ -54,14 +178,26 @@ export function HuntingGame() {
   const [activeTab, setActiveTab] = useState<MenuTab>('maps');
   const [selectedMapId, setSelectedMapId] = useState<string>('luminous-canopy');
   const [inReserve, setInReserve] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(true);
+  const [escPaused, setEscPaused] = useState(false);
+  const [fieldTab, setFieldTab] = useState<'inventory' | 'map' | null>(null);
+  const [windowFocused, setWindowFocused] = useState(true);
   const [exitedGame, setExitedGame] = useState(false);
   const [restOpen, setRestOpen] = useState(false);
   const [harvestReport, setHarvestReport] = useState<HarvestReport | null>(null);
   const [settings, setSettings] = useState<GameSettings>({
     resolutionPreset: 'native',
     cameraSensitivity: 1.0,
+    gamepadSensitivity: 1.0,
+    crosshairStyle: 'retro_cross',
+    scopeReticleStyle: 'ballistic_grid',
+    keybindings: { ...DEFAULT_KEYBINDINGS },
+    gamepadBindings: { ...CLEAN_DEFAULT_GAMEPAD_BINDINGS },
   });
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [saveSummary, setSaveSummary] = useState<SaveSummary | null>(null);
+  const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
+  const [confirmResetSave, setConfirmResetSave] = useState(false);
 
   useEffect(() => {
     if (exitedGame) return;
@@ -71,30 +207,101 @@ export function HuntingGame() {
     const engine = new HuntingGameEngine(el, {
       onHudUpdate: (nextHud) => setHud(nextHud),
       onHarvestOpened: (report) => setHarvestReport(report),
+      onSaveChanged: (summary) => setSaveSummary(summary),
       onOpenMenu: (menu) => {
         if (!menu) return;
-        if (menu === 'rest') {
+        if (menu === 'pause') {
+          setFieldTab(null);
+          setRestOpen(false);
+          setMenuOpen(false);
+          setEscPaused(true);
+        } else if (menu === 'field_inventory') {
+          setEscPaused(false);
+          setRestOpen(false);
+          setMenuOpen(false);
+          setFieldTab('inventory');
+        } else if (menu === 'field_map') {
+          setEscPaused(false);
+          setRestOpen(false);
+          setMenuOpen(false);
+          setFieldTab('map');
+        } else if (menu === 'rest') {
+          setFieldTab(null);
+          setEscPaused(false);
+          setMenuOpen(false);
           setRestOpen(true);
         } else {
+          setFieldTab(null);
+          setEscPaused(false);
           setRestOpen(false);
           setActiveTab(menu);
+          setMenuOpen(true);
         }
       },
     });
     engineRef.current = engine;
     setSettings(engine.getSettings());
+    setSaveSummary(engine.getSaveSummary());
 
     const onFullscreenChange = () => {
       setIsFullscreen(Boolean(document.fullscreenElement));
     };
+    const onFocus = () => setWindowFocused(true);
+    const onBlur = () => setWindowFocused(false);
     document.addEventListener('fullscreenchange', onFullscreenChange);
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('blur', onBlur);
 
     return () => {
       document.removeEventListener('fullscreenchange', onFullscreenChange);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('blur', onBlur);
       engine.dispose();
       engineRef.current = null;
     };
   }, [exitedGame]);
+
+  useEffect(() => {
+    engineRef.current?.setReserveState(
+      inReserve,
+      menuOpen || restOpen || escPaused || Boolean(fieldTab) || Boolean(harvestReport)
+    );
+  }, [inReserve, menuOpen, restOpen, escPaused, fieldTab, harvestReport]);
+
+  useEffect(() => {
+    if (
+      !inReserve ||
+      exitedGame ||
+      harvestReport ||
+      (!menuOpen && !restOpen && !escPaused && !fieldTab)
+    ) {
+      return;
+    }
+    const onOverlayKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      const kb = settings.keybindings;
+      const isInvKey =
+        e.code === kb.inventory || (kb.inventory === 'Tab' && e.code === 'KeyI');
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        enterOrResumeMap();
+      } else if (fieldTab && (isInvKey || e.code === kb.map)) {
+        e.preventDefault();
+        enterOrResumeMap();
+      }
+    };
+    window.addEventListener('keydown', onOverlayKey);
+    return () => window.removeEventListener('keydown', onOverlayKey);
+  }, [
+    inReserve,
+    exitedGame,
+    harvestReport,
+    menuOpen,
+    restOpen,
+    escPaused,
+    fieldTab,
+    settings.keybindings,
+  ]);
 
   const handleUpdateSettings = (next: Partial<GameSettings>) => {
     if (!engineRef.current) return;
@@ -113,8 +320,43 @@ export function HuntingGame() {
     }
   };
 
+  const handleSaveGame = () => {
+    const res = engineRef.current?.saveGame(false);
+    if (res) {
+      setSaveSummary(res);
+      setSaveFeedback('Progress saved!');
+      setConfirmResetSave(false);
+      window.setTimeout(() => setSaveFeedback(null), 2600);
+    }
+  };
+
+  const handleLoadGame = () => {
+    const ok = engineRef.current?.loadGame(false);
+    if (ok) {
+      setConfirmResetSave(false);
+      setSaveFeedback('Saved expedition loaded!');
+      window.setTimeout(() => setSaveFeedback(null), 2600);
+      enterOrResumeMap();
+    }
+  };
+
+  const handleResetSave = () => {
+    if (!confirmResetSave) {
+      setConfirmResetSave(true);
+      return;
+    }
+    engineRef.current?.resetGameSave();
+    setSaveSummary(null);
+    setConfirmResetSave(false);
+    setSaveFeedback('Reset to fresh expedition');
+    window.setTimeout(() => setSaveFeedback(null), 2600);
+  };
+
   const enterOrResumeMap = () => {
+    setFieldTab(null);
+    setEscPaused(false);
     setRestOpen(false);
+    setMenuOpen(false);
     setInReserve(true);
     setActiveTab('maps');
     engineRef.current?.requestPointerLock();
@@ -122,8 +364,11 @@ export function HuntingGame() {
 
   const handleReturnToMainMenu = () => {
     engineRef.current?.releasePointerLock();
+    setFieldTab(null);
+    setEscPaused(false);
     setRestOpen(false);
     setInReserve(false);
+    setMenuOpen(true);
     setActiveTab('maps');
   };
 
@@ -136,7 +381,10 @@ export function HuntingGame() {
         // Ignore
       }
     }
+    setFieldTab(null);
+    setEscPaused(false);
     setInReserve(false);
+    setMenuOpen(true);
     setRestOpen(false);
     setExitedGame(true);
     try {
@@ -173,16 +421,35 @@ export function HuntingGame() {
     );
   }
 
-  const showMenu = (!hud || !hud.isLocked) && !restOpen && !harvestReport;
+  const showMenu = menuOpen && !restOpen && !escPaused && !fieldTab && !harvestReport;
+  const showLiveHud =
+    hud &&
+    inReserve &&
+    !menuOpen &&
+    !restOpen &&
+    !escPaused &&
+    !fieldTab &&
+    !harvestReport;
+  const atCampInGame = Boolean(inReserve && hud?.nearOutpost);
+  const currentTab: MenuTab =
+    !atCampInGame && activeTab === 'perks' ? 'maps' : activeTab;
   const tabs: { id: MenuTab; label: string; badge?: string }[] = [
     { id: 'maps', label: 'Maps' },
-    { id: 'shop', label: 'Shop', badge: hud ? `${hud.credits}₡` : undefined },
-    {
-      id: 'perks',
-      label: 'Perks',
-      badge: hud && hud.perkPoints > 0 ? `${hud.perkPoints}` : undefined,
-    },
     { id: 'inventory', label: 'Inventory' },
+    {
+      id: 'shop',
+      label: 'Shop',
+      badge: hud ? `${hud.credits}₡` : undefined,
+    },
+    ...(atCampInGame
+      ? [
+          {
+            id: 'perks' as const,
+            label: 'Perks',
+            badge: hud && hud.perkPoints > 0 ? `${hud.perkPoints}` : undefined,
+          },
+        ]
+      : []),
     { id: 'settings', label: 'Settings' },
     { id: 'exit', label: 'Exit Game' },
   ];
@@ -195,69 +462,213 @@ export function HuntingGame() {
       {/* 3D WebGL Viewport */}
       <div ref={containerRef} className="h-full w-full" />
 
-      {/* Live Hunting HUD */}
-      {hud && hud.isLocked && <HUD hud={hud} />}
+      {/* Live Hunting HUD (stays visible during Alt+Tab / screenshot!) */}
+      {showLiveHud && (
+        <HUD
+          hud={hud}
+          crosshairStyle={settings.crosshairStyle}
+          scopeReticleStyle={settings.scopeReticleStyle}
+        />
+      )}
 
-      {/* Clean Tabbed Main Menu & Pause Hub */}
+      {/* Subtle re-lock reminder only when window IS focused and pointer unlocked */}
+      {showLiveHud && !hud.isLocked && windowFocused && (
+        <div className="pointer-events-none fixed top-14 left-1/2 z-20 -translate-x-1/2 rounded-full border border-cyan-400/40 bg-slate-950/80 px-4 py-1 text-[11px] font-medium text-cyan-200 shadow">
+          Click game to resume mouse look • [M] / [Tab] Main Menu
+        </div>
+      )}
+
+      {/* Lightweight Top-Left ESC Pause Tab (keeps background fully intact & visible for screenshots) */}
+      {escPaused && inReserve && !harvestReport && (
+        <div className="fixed left-4 top-4 z-30 flex flex-col gap-2 rounded-xl border border-cyan-400/55 bg-[#071522]/85 p-3.5 text-slate-100 shadow-[0_0_28px_rgba(34,211,238,0.22)] backdrop-blur-sm">
+          <div className="flex items-center justify-between gap-4 border-b border-cyan-500/20 pb-2">
+            <span className="text-xs font-extrabold uppercase tracking-[0.2em] text-cyan-200">
+              Paused
+            </span>
+            <span className="rounded border border-slate-600/70 bg-slate-900/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+              ESC
+            </span>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <button
+              onClick={enterOrResumeMap}
+              className="rounded-lg border border-cyan-300/80 bg-cyan-500/25 px-4 py-1.5 text-left text-xs font-bold text-white transition hover:bg-cyan-400/40"
+            >
+              Resume Hunt
+            </button>
+            <button
+              onClick={() => {
+                setEscPaused(false);
+                setActiveTab('settings');
+                setMenuOpen(true);
+              }}
+              className="rounded-lg border border-cyan-500/45 bg-slate-900/75 px-4 py-1.5 text-left text-xs font-semibold text-cyan-100 transition hover:bg-cyan-950/75"
+            >
+              Settings
+            </button>
+            <button
+              onClick={handleReturnToMainMenu}
+              className="rounded-lg border border-slate-500/60 bg-slate-800/70 px-4 py-1.5 text-left text-xs font-semibold text-slate-100 transition hover:bg-slate-700/80"
+            >
+              Exit to Main Menu
+            </button>
+            <button
+              onClick={() => void handleExitGame()}
+              className="rounded-lg border border-rose-400/60 bg-rose-950/55 px-4 py-1.5 text-left text-xs font-semibold text-rose-200 transition hover:bg-rose-600/80 hover:text-white"
+            >
+              Exit to Desktop
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Lightweight In-Game [Tab] Field Panel: Inventory & Current Level Map ONLY */}
+      {fieldTab && hud && inReserve && !harvestReport && (
+        <div className="fixed inset-0 z-25 flex items-center justify-center bg-[#030b14]/55 p-4 backdrop-blur-[3px]">
+          <div className="relative flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-cyan-400/55 bg-gradient-to-b from-[#0b1f30]/90 via-[#081522]/92 to-[#06101b]/94 text-slate-100 shadow-[0_0_55px_rgba(34,211,238,0.22)] backdrop-blur-md">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-cyan-400/25 bg-slate-950/45 px-6 py-3">
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => setFieldTab('inventory')}
+                  className={`flex items-center gap-2 rounded-lg px-4 py-1.5 text-xs font-bold transition ${
+                    fieldTab === 'inventory'
+                      ? 'border border-cyan-300/90 bg-gradient-to-b from-cyan-400/30 to-cyan-800/40 text-white shadow-[0_0_16px_rgba(34,211,238,0.3)]'
+                      : 'border border-transparent text-slate-300 hover:bg-slate-800/50 hover:text-white'
+                  }`}
+                >
+                  <MenuTabIcon id="inventory" />
+                  <span>Inventory</span>
+                </button>
+                <button
+                  onClick={() => setFieldTab('map')}
+                  className={`flex items-center gap-2 rounded-lg px-4 py-1.5 text-xs font-bold transition ${
+                    fieldTab === 'map'
+                      ? 'border border-cyan-300/90 bg-gradient-to-b from-cyan-400/30 to-cyan-800/40 text-white shadow-[0_0_16px_rgba(34,211,238,0.3)]'
+                      : 'border border-transparent text-slate-300 hover:bg-slate-800/50 hover:text-white'
+                  }`}
+                >
+                  <MenuTabIcon id="maps" />
+                  <span>Map</span>
+                </button>
+              </div>
+              <button
+                onClick={enterOrResumeMap}
+                className="rounded-lg border border-cyan-300/80 bg-cyan-500/20 px-4 py-1.5 text-xs font-bold text-white transition hover:bg-cyan-400 hover:text-slate-950"
+              >
+                Close [Tab / Esc]
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-5">
+              {fieldTab === 'inventory' ? (
+                <InventoryModal
+                  hud={hud}
+                  embedded
+                  onClose={enterOrResumeMap}
+                  onSelectWeapon={(id: WeaponId | null) =>
+                    engineRef.current?.selectWeapon(id)
+                  }
+                  onToggleEquipment={(id: EquipmentId) =>
+                    engineRef.current?.toggleEquipEquipment(id)
+                  }
+                  onEquipAmmo={(wid: WeaponId, aid: AmmoTypeId) =>
+                    engineRef.current?.equipAmmo(wid, aid)
+                  }
+                  onRecallStands={() => engineRef.current?.recallAllStands()}
+                  onOpenShop={() => {
+                    setFieldTab(null);
+                    setActiveTab('shop');
+                    setMenuOpen(true);
+                  }}
+                  onAssignSlot={(slotIndex: number, itemId: ToolbarItemId | null) =>
+                    engineRef.current?.assignToolbarSlot(slotIndex, itemId)
+                  }
+                  onSwapSlots={(fromIndex: number, toIndex: number) =>
+                    engineRef.current?.moveOrSwapToolbarSlot(fromIndex, toIndex)
+                  }
+                  onEquipAttachment={(wid: WeaponId, attId: AttachmentId) =>
+                    engineRef.current?.equipAttachment(wid, attId)
+                  }
+                  onRemoveAttachment={(wid: WeaponId, slot: AttachmentSlot) =>
+                    engineRef.current?.removeAttachment(wid, slot)
+                  }
+                />
+              ) : (
+                <WorldMap hud={hud} />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Clean Sci-Fi Glass Tabbed Main Menu & Pause Hub */}
       {showMenu && (
-        <div className="fixed inset-0 z-20 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm">
-          <div className="relative flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-cyan-400/35 bg-[#091521]/92 text-slate-100 shadow-[0_0_65px_rgba(34,211,238,0.2)]">
+        <div className="fixed inset-0 z-20 flex items-center justify-center bg-[#030b14]/55 p-4 backdrop-blur-[3px]">
+          <div className="relative flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-cyan-400/55 bg-gradient-to-b from-[#0b1f30]/86 via-[#081522]/88 to-[#06101b]/90 text-slate-100 shadow-[0_0_65px_rgba(34,211,238,0.22),inset_0_1px_0_rgba(165,243,252,0.22)] backdrop-blur-md">
             {/* Glowing Sci-Fi Corner Brackets */}
-            <span className="pointer-events-none absolute left-0 top-0 h-5 w-5 rounded-tl-2xl border-l-2 border-t-2 border-cyan-300/90" />
-            <span className="pointer-events-none absolute right-0 top-0 h-5 w-5 rounded-tr-2xl border-r-2 border-t-2 border-cyan-300/90" />
-            <span className="pointer-events-none absolute bottom-0 left-0 h-5 w-5 rounded-bl-2xl border-b-2 border-l-2 border-cyan-300/90" />
-            <span className="pointer-events-none absolute bottom-0 right-0 h-5 w-5 rounded-br-2xl border-b-2 border-r-2 border-cyan-300/90" />
+            <span className="pointer-events-none absolute left-0 top-0 h-7 w-7 rounded-tl-2xl border-l-[3px] border-t-[3px] border-cyan-300 shadow-[-2px_-2px_10px_rgba(34,211,238,0.45)]" />
+            <span className="pointer-events-none absolute right-0 top-0 h-7 w-7 rounded-tr-2xl border-r-[3px] border-t-[3px] border-cyan-300 shadow-[2px_-2px_10px_rgba(34,211,238,0.45)]" />
+            <span className="pointer-events-none absolute bottom-0 left-0 h-7 w-7 rounded-bl-2xl border-b-[3px] border-l-[3px] border-cyan-300 shadow-[-2px_2px_10px_rgba(34,211,238,0.45)]" />
+            <span className="pointer-events-none absolute bottom-0 right-0 h-7 w-7 rounded-br-2xl border-b-[3px] border-r-[3px] border-cyan-300 shadow-[2px_2px_10px_rgba(34,211,238,0.45)]" />
 
             {/* Top Header */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-cyan-500/20 bg-slate-950/45 px-7 py-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-cyan-400/25 bg-gradient-to-r from-cyan-950/35 via-slate-950/30 to-cyan-950/30 px-7 py-4">
               <div>
-                <div className="text-[10px] font-semibold uppercase tracking-[0.22em] text-cyan-200/75">
+                <div className="text-[10px] font-semibold uppercase tracking-[0.24em] text-cyan-200/75">
                   Pandora-Inspired Exobiology Hunting Sim
                 </div>
-                <h1 className="mt-0.5 text-2xl font-extrabold tracking-wide text-cyan-200 drop-shadow-[0_0_14px_rgba(34,211,238,0.35)]">
+                <h1 className="mt-0.5 text-2xl font-extrabold tracking-wide text-cyan-200 drop-shadow-[0_0_16px_rgba(34,211,238,0.4)]">
                   XENO-RESERVE: CALL OF THE CANOPY
                 </h1>
               </div>
 
-              <div className="flex items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-2.5">
                 {hud && (
                   <>
-                    <span className="rounded-lg border border-amber-400/50 bg-amber-950/40 px-3.5 py-1.5 text-xs font-bold text-amber-300 shadow-[0_0_12px_rgba(251,191,36,0.12)]">
+                    <span className="rounded-full border border-amber-400/75 bg-amber-950/35 px-4 py-1 text-xs font-bold text-amber-200 shadow-[0_0_14px_rgba(251,191,36,0.18)]">
                       {hud.credits} ₡
                     </span>
-                    <span className="rounded-lg border border-slate-600/80 bg-slate-900/80 px-3.5 py-1.5 text-xs font-semibold text-slate-200">
+                    <span className="rounded-full border border-slate-500/70 bg-slate-900/65 px-4 py-1 text-xs font-semibold text-slate-100">
                       {hud.perkPoints} Perk Pts
                     </span>
                   </>
                 )}
+                {inReserve && (
+                  <button
+                    onClick={handleSaveGame}
+                    className="rounded-xl border border-emerald-400/70 bg-emerald-600/25 px-3.5 py-1.5 text-xs font-bold text-emerald-100 shadow-[0_0_14px_rgba(16,185,129,0.2)] transition hover:bg-emerald-500/45"
+                  >
+                    {saveFeedback === 'Progress saved!' ? 'Saved ✓' : 'Save Game'}
+                  </button>
+                )}
                 <button
                   onClick={enterOrResumeMap}
-                  className="rounded-lg border border-cyan-300/80 bg-cyan-500/20 px-4 py-1.5 text-xs font-extrabold text-cyan-100 shadow-[0_0_18px_rgba(34,211,238,0.35)] transition hover:bg-cyan-400 hover:text-slate-950"
+                  className="rounded-xl border border-cyan-300/90 bg-gradient-to-b from-cyan-400/35 to-cyan-700/45 px-5 py-1.5 text-xs font-extrabold text-white shadow-[0_0_20px_rgba(34,211,238,0.35)] transition hover:from-cyan-300/50 hover:to-cyan-600/55"
                 >
                   {inReserve ? 'Resume Hunt' : 'Enter Reserve'}
                 </button>
               </div>
             </div>
 
-            {/* Navigation Tabs with Glowing Bracket Active Pill */}
-            <div className="flex flex-wrap items-center gap-2 border-b border-cyan-500/20 bg-slate-950/30 px-7 py-3">
+            {/* Navigation Tabs with Minimal Sci-Fi Icons */}
+            <div className="flex flex-wrap items-center gap-2 border-b border-cyan-500/20 bg-slate-950/25 px-7 py-2.5">
               {tabs.map((tab) => {
-                const isActive = activeTab === tab.id;
+                const isActive = currentTab === tab.id;
                 const isExit = tab.id === 'exit';
                 return (
                   <button
                     key={tab.id}
                     onClick={() => setActiveTab(tab.id)}
-                    className={`relative flex items-center gap-2 rounded-lg px-4 py-1.5 text-xs font-bold transition ${
+                    className={`relative flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-bold transition ${
                       isActive
                         ? isExit
-                          ? 'border border-rose-400/80 bg-rose-950/60 text-rose-200 shadow-[0_0_16px_rgba(244,63,94,0.28)]'
-                          : 'border border-cyan-300/85 bg-cyan-500/20 text-cyan-100 shadow-[0_0_18px_rgba(34,211,238,0.3)]'
+                          ? 'border border-rose-400/85 bg-gradient-to-b from-rose-500/30 to-rose-900/50 text-rose-100 shadow-[0_0_16px_rgba(244,63,94,0.3)]'
+                          : 'border border-cyan-300/90 bg-gradient-to-b from-cyan-400/30 to-cyan-800/40 text-white shadow-[0_0_18px_rgba(34,211,238,0.32)]'
                         : isExit
-                          ? 'border border-transparent text-rose-400 hover:bg-rose-950/40 hover:text-rose-200'
-                          : 'border border-transparent text-slate-300 hover:bg-slate-800/60 hover:text-white'
+                          ? 'border border-transparent text-rose-300/90 hover:bg-rose-950/40 hover:text-rose-100'
+                          : 'border border-transparent text-slate-300 hover:bg-slate-800/50 hover:text-white'
                     }`}
                   >
+                    <MenuTabIcon id={tab.id} />
                     <span>
                       {tab.label}
                       {tab.badge ? ` (${tab.badge})` : ''}
@@ -269,9 +680,9 @@ export function HuntingGame() {
 
             {/* Active Tab Body */}
             <div className="flex-1 overflow-y-auto p-6">
-              {activeTab === 'maps' && (
-                <div className="space-y-5">
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              {currentTab === 'maps' && (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                     {RESERVE_MAPS.map((map) => {
                       const isSelected = selectedMapId === map.id;
                       return (
@@ -279,45 +690,56 @@ export function HuntingGame() {
                           key={map.id}
                           disabled={!map.available}
                           onClick={() => setSelectedMapId(map.id)}
-                          className={`rounded-xl border p-4 text-left transition ${
+                          className={`relative flex items-center gap-4 rounded-xl border p-4 text-left transition ${
                             !map.available
-                              ? 'cursor-not-allowed border-slate-800 bg-slate-950/35 opacity-55'
+                              ? 'cursor-not-allowed border-slate-600/55 bg-gradient-to-r from-slate-900/65 to-rose-950/28 opacity-85'
                               : isSelected
-                                ? 'border-cyan-400 bg-cyan-950/40 shadow-[0_0_24px_rgba(34,211,238,0.12)]'
-                                : 'border-slate-700 bg-slate-950/60 hover:border-slate-500'
+                                ? 'border-cyan-300/90 bg-gradient-to-r from-cyan-950/55 via-[#0d2234]/75 to-slate-950/65 shadow-[0_0_28px_rgba(34,211,238,0.2),inset_0_0_18px_rgba(34,211,238,0.08)]'
+                                : 'border-slate-700/80 bg-slate-950/60 hover:border-cyan-500/55'
                           }`}
                         >
-                          <div className="flex items-center justify-between">
-                            <span className="text-base font-extrabold text-white">
-                              {map.name}
-                            </span>
-                            <span
-                              className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${
-                                map.available
-                                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
-                                  : 'bg-slate-800 text-slate-400'
-                              }`}
-                            >
-                              {map.available ? 'Available' : 'Locked'}
-                            </span>
+                          {isSelected && map.available && (
+                            <>
+                              <span className="pointer-events-none absolute left-1 top-1 h-3 w-3 rounded-tl border-l-2 border-t-2 border-cyan-300/90" />
+                              <span className="pointer-events-none absolute right-1 top-1 h-3 w-3 rounded-tr border-r-2 border-t-2 border-cyan-300/90" />
+                              <span className="pointer-events-none absolute bottom-1 left-1 h-3 w-3 rounded-bl border-b-2 border-l-2 border-cyan-300/90" />
+                              <span className="pointer-events-none absolute bottom-1 right-1 h-3 w-3 rounded-br border-b-2 border-r-2 border-cyan-300/90" />
+                            </>
+                          )}
+                          <ReserveThumb mapId={map.id} />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-start justify-between gap-2">
+                              <span className="text-base font-extrabold leading-tight text-white">
+                                {map.name}
+                              </span>
+                              <span
+                                className={`shrink-0 rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+                                  map.available
+                                    ? 'border border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
+                                    : 'border border-slate-600/60 bg-slate-800/75 text-slate-300'
+                                }`}
+                              >
+                                {map.available ? 'Available' : '🔒 Locked'}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 text-xs font-medium text-cyan-200/85">
+                              {map.subtitle}
+                            </div>
+                            <p className="mt-1.5 text-[11px] leading-relaxed text-slate-300/90">
+                              {map.description}
+                            </p>
                           </div>
-                          <div className="mt-0.5 text-xs text-cyan-300">
-                            {map.subtitle}
-                          </div>
-                          <p className="mt-2 text-xs text-slate-300">
-                            {map.description}
-                          </p>
                         </button>
                       );
                     })}
                   </div>
 
                   {/* Selected Map Details + Deploy CTA */}
-                  <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-4">
+                  <div className="rounded-xl border border-cyan-500/25 bg-slate-950/55 px-5 py-4">
                     <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">
                       <div className="space-y-1 text-xs">
-                        <div className="font-bold text-cyan-300">
-                          Selected Reserve: {selectedMap.name}
+                        <div className="font-bold text-cyan-200">
+                          Selected Reserve: <span className="text-white">{selectedMap.name}</span>
                         </div>
                         <div className="text-slate-300">
                           <span className="text-slate-400">Wildlife:</span>{' '}
@@ -330,7 +752,7 @@ export function HuntingGame() {
                       </div>
                       <button
                         onClick={enterOrResumeMap}
-                        className="shrink-0 rounded-xl bg-cyan-400 px-7 py-3 text-sm font-extrabold text-slate-950 shadow-lg transition hover:bg-cyan-300"
+                        className="shrink-0 rounded-xl border border-cyan-300/90 bg-gradient-to-b from-cyan-400/40 to-cyan-700/50 px-7 py-3 text-sm font-extrabold text-white shadow-[0_0_24px_rgba(34,211,238,0.35)] transition hover:from-cyan-300/55 hover:to-cyan-600/60"
                       >
                         {inReserve
                           ? 'Resume Expedition'
@@ -339,48 +761,73 @@ export function HuntingGame() {
                     </div>
                   </div>
 
-                  {/* Concise Controls Reference */}
-                  <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-800/80 bg-slate-950/50 p-4 text-xs">
-                    <div>
-                      <div className="font-bold text-cyan-300">
-                        Movement, Swimming & Stealth
+                  {/* Save / Load Campaign Expedition Panel */}
+                  <div className="flex flex-col justify-between gap-3 rounded-xl border border-cyan-500/25 bg-slate-950/55 px-5 py-3.5 md:flex-row md:items-center">
+                    <div className="space-y-0.5 text-xs">
+                      <div className="flex items-center gap-2 font-bold text-emerald-300">
+                        <span>Expedition Save Data (Auto-Save Enabled)</span>
+                        {saveFeedback && (
+                          <span className="rounded bg-emerald-500/20 px-2 py-0.5 text-[10px] text-emerald-200">
+                            {saveFeedback}
+                          </span>
+                        )}
                       </div>
-                      <ul className="mt-1 space-y-0.5 text-slate-300">
-                        <li>
-                          <span className="font-mono text-white">WASD</span> Move / Swim •{' '}
-                          <span className="font-mono text-white">Shift</span> Sprint
-                        </li>
-                        <li>
-                          <span className="font-mono text-white">C</span> Crouch •{' '}
-                          <span className="font-mono text-white">Z/X</span> Prone •{' '}
-                          <span className="font-mono text-white">Space</span> Jump
-                        </li>
-                      </ul>
+                      {saveSummary ? (
+                        <div className="text-slate-300">
+                          Last Saved:{' '}
+                          <span className="font-medium text-white">
+                            {new Date(saveSummary.savedAt).toLocaleTimeString()}
+                          </span>{' '}
+                          • Day {saveSummary.dayCount} (
+                          {String(Math.floor(saveSummary.timeOfDayHours)).padStart(2, '0')}:
+                          {String(
+                            Math.floor((saveSummary.timeOfDayHours % 1) * 60)
+                          ).padStart(2, '0')}
+                          ) • {saveSummary.credits} ₡ • {saveSummary.harvestCount} Harvests •{' '}
+                          {saveSummary.discoveredZones} Zones • {saveSummary.deployedStands} Stands
+                        </div>
+                      ) : (
+                        <div className="text-slate-400">
+                          No save slot found yet — progress auto-saves as you hunt, shop, or rest.
+                        </div>
+                      )}
                     </div>
-                    <div>
-                      <div className="font-bold text-amber-300">
-                        Hunting, Stands & Tracking
-                      </div>
-                      <ul className="mt-1 space-y-0.5 text-slate-300">
-                        <li>
-                          <span className="font-mono text-white">LMB / RMB</span> Fire / Scope •{' '}
-                          <span className="font-mono text-white">E</span> Inspect / Harvest / Stand
-                        </li>
-                        <li>
-                          <span className="font-mono text-white">F</span> Pin Trail •{' '}
-                          <span className="font-mono text-white">G</span> Pack Stand •{' '}
-                          <span className="font-mono text-white">R</span> Camp Rest
-                        </li>
-                      </ul>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        onClick={handleSaveGame}
+                        className="rounded-lg border border-emerald-400/75 bg-emerald-500/25 px-3.5 py-2 text-xs font-bold text-emerald-100 shadow-[0_0_14px_rgba(16,185,129,0.22)] transition hover:bg-emerald-500/45"
+                      >
+                        Save Now
+                      </button>
+                      <button
+                        disabled={!saveSummary}
+                        onClick={handleLoadGame}
+                        className="rounded-lg border border-slate-400/55 bg-slate-800/65 px-3.5 py-2 text-xs font-bold text-slate-100 transition hover:bg-slate-700/80 disabled:cursor-not-allowed disabled:border-slate-800 disabled:bg-slate-900/50 disabled:text-slate-500"
+                      >
+                        Load Save
+                      </button>
+                      <button
+                        onClick={handleResetSave}
+                        onMouseLeave={() => setConfirmResetSave(false)}
+                        className={`rounded-lg border px-3.5 py-2 text-xs font-bold transition ${
+                          confirmResetSave
+                            ? 'border-rose-300 bg-rose-600/85 text-white'
+                            : 'border-rose-400/65 bg-rose-950/45 text-rose-200 hover:bg-rose-900/60'
+                        }`}
+                      >
+                        {confirmResetSave ? 'Confirm Fresh Start?' : 'New Expedition'}
+                      </button>
                     </div>
                   </div>
                 </div>
               )}
 
-              {activeTab === 'shop' && hud && (
+              {currentTab === 'shop' && hud && (
                 <ShopModal
                   hud={hud}
                   embedded
+                  canPurchase={atCampInGame}
                   onClose={enterOrResumeMap}
                   onBuyWeapon={(id: WeaponId) => engineRef.current?.buyWeapon(id)}
                   onSelectWeapon={(id: WeaponId | null) =>
@@ -390,11 +837,14 @@ export function HuntingGame() {
                   onBuyEquipment={(id: EquipmentId) =>
                     engineRef.current?.buyEquipment(id)
                   }
+                  onBuyAttachment={(id: AttachmentId) =>
+                    engineRef.current?.buyAttachment(id)
+                  }
                   onOpenInventory={() => setActiveTab('inventory')}
                 />
               )}
 
-              {activeTab === 'perks' && hud && (
+              {currentTab === 'perks' && atCampInGame && hud && (
                 <PerksModal
                   hud={hud}
                   embedded
@@ -405,7 +855,7 @@ export function HuntingGame() {
                 />
               )}
 
-              {activeTab === 'inventory' && hud && (
+              {currentTab === 'inventory' && hud && (
                 <InventoryModal
                   hud={hud}
                   embedded
@@ -421,10 +871,22 @@ export function HuntingGame() {
                   }
                   onRecallStands={() => engineRef.current?.recallAllStands()}
                   onOpenShop={() => setActiveTab('shop')}
+                  onAssignSlot={(slotIndex: number, itemId: ToolbarItemId | null) =>
+                    engineRef.current?.assignToolbarSlot(slotIndex, itemId)
+                  }
+                  onSwapSlots={(fromIndex: number, toIndex: number) =>
+                    engineRef.current?.moveOrSwapToolbarSlot(fromIndex, toIndex)
+                  }
+                  onEquipAttachment={(wid: WeaponId, attId: AttachmentId) =>
+                    engineRef.current?.equipAttachment(wid, attId)
+                  }
+                  onRemoveAttachment={(wid: WeaponId, slot: AttachmentSlot) =>
+                    engineRef.current?.removeAttachment(wid, slot)
+                  }
                 />
               )}
 
-              {activeTab === 'settings' && (
+              {currentTab === 'settings' && (
                 <SettingsModal
                   settings={settings}
                   isFullscreen={isFullscreen}
@@ -435,7 +897,7 @@ export function HuntingGame() {
                 />
               )}
 
-              {activeTab === 'exit' && (
+              {currentTab === 'exit' && (
                 <div className="mx-auto max-w-lg space-y-4 rounded-xl border border-rose-500/35 bg-slate-950/70 p-6 text-center">
                   <h2 className="text-xl font-bold text-white">
                     Exit Expedition
@@ -476,6 +938,7 @@ export function HuntingGame() {
           onRestToHour={(hour: number) => engineRef.current?.restToHour(hour)}
           onOpenShop={() => {
             setRestOpen(false);
+            setMenuOpen(true);
             setActiveTab('shop');
           }}
         />

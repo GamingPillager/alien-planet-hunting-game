@@ -4,7 +4,12 @@ import {
   RENDER_FAR_DISTANCE,
   WORLD_SIZE,
 } from './config';
-import { applyFloraWindAndCameraFade, FloraShaderUniforms } from './shaders';
+import {
+  applyFloraWindAndCameraFade,
+  createAlienWaterMaterial,
+  FloraShaderUniforms,
+  WaterShaderUniforms,
+} from './shaders';
 import {
   getTerrainHeight,
   getTerrainNormal,
@@ -13,11 +18,26 @@ import {
   WATER_LEVEL,
 } from './terrain';
 import {
+  createAlienGroundEmissiveTexture,
   createAlienGroundTexture,
   createAlienSpaceSkyTexture,
+  createAuroraTexture,
+  createBasaltRockTexture,
+  createBismuthCrystalTexture,
+  createCoolerDisplayTexture,
+  createDandelionSporeTexture,
+  createGasGiantTexture,
+  createHazardStripeTexture,
+  createHedgeFoliageTexture,
+  createHexFenceBarrierTexture,
+  createHoneycombGrateTexture,
+  createMilitaryCratePanelTexture,
+  createMoonTexture,
   createMushroomCapTexture,
   createMushroomGillTexture,
   createMushroomStalkTexture,
+  createPlanetaryRingTexture,
+  createTentCanvasTexture,
   createZoneTexture,
 } from './textures';
 import { NeedZone, WeatherType } from './types';
@@ -34,8 +54,14 @@ export interface TallTree {
   x: number;
   y: number;
   z: number;
+  rotX: number;
+  rotY: number;
+  rotZ: number;
+  scale: number;
+  heightScale: number;
   trunkRadius: number;
   standHeight: number;
+  maxStalkHeight: number;
   totalHeight: number;
 }
 
@@ -44,6 +70,22 @@ export interface ShootingStar {
   vel: THREE.Vector3;
   life: number;
   maxLife: number;
+}
+
+export interface CampBoxCollider {
+  x: number;
+  z: number;
+  halfW: number;
+  halfD: number;
+  yaw: number;
+  isChair?: boolean;
+}
+
+export interface CampSegmentCollider {
+  ax: number;
+  az: number;
+  bx: number;
+  bz: number;
 }
 
 export interface AlienWorld {
@@ -55,12 +97,23 @@ export interface AlienWorld {
   waterMesh: THREE.Mesh;
   floraUniforms: FloraShaderUniforms;
   bushes: BushCluster[];
+  solidObstacles: { x: number; z: number; radius: number }[];
+  campBoxColliders: CampBoxCollider[];
+  campCircleColliders: { x: number; z: number; radius: number }[];
+  campFenceSegments: CampSegmentCollider[];
+  campChair: { x: number; z: number; yaw: number; standX: number; standZ: number };
   trees: TallTree[];
+  treePlacementMeshes: THREE.Object3D[];
+  stalkInstanceToTree: TallTree[][];
   rainSystem: THREE.LineSegments;
   rainPositions: Float32Array;
   spores: THREE.Points;
   shootingStars: ShootingStar[];
   campBeacon: THREE.PointLight;
+  tentDoorPos: { x: number; z: number };
+  setTentFlapsOpen: (open: boolean) => void;
+  isTentFlapsOpen: () => boolean;
+  syncNeedZoneVisibility: (zones: NeedZone[]) => void;
   updateEnvironment: (
     dt: number,
     elapsed: number,
@@ -74,109 +127,336 @@ export interface AlienWorld {
   ) => number; // returns nightLift 0..1
 }
 
+const STALK_PROFILE_POINTS: [number, number][] = [
+  [0.0, 1.42],
+  [1.4, 1.08],
+  [4.2, 0.76],
+  [8.8, 0.64],
+  [12.6, 0.74],
+  [14.4, 1.18],
+  [15.25, 1.95],
+];
+
+const _stalkAxisVec = new THREE.Vector3();
+const _stalkEuler = new THREE.Euler();
+
+export const TREE_STAND_DECK_WIDTH = 0.86;
+
 /**
- * Builds a 3D deployable Canopy Tree Hunting Stand mounted onto a TallTree.
+ * Computes exact tilted stalk centerline offset (relative to tree.x, tree.z) and stalk radius at localY.
  */
-export function createTreeStandMesh(tree: TallTree): THREE.Group {
+export function getTreeStalkPlacement(
+  tree: TallTree,
+  localY: number
+): { offsetX: number; offsetZ: number; radius: number } {
+  _stalkEuler.set(tree.rotX || 0, tree.rotY || 0, tree.rotZ || 0);
+  _stalkAxisVec.set(0, 1, 0).applyEuler(_stalkEuler).normalize();
+  const s = (localY + 0.35) / Math.max(0.5, _stalkAxisVec.y);
+  const offsetX = s * _stalkAxisVec.x;
+  const offsetZ = s * _stalkAxisVec.z;
+  const py = s / Math.max(0.1, tree.heightScale);
+
+  let radius = STALK_PROFILE_POINTS[STALK_PROFILE_POINTS.length - 1][1] * tree.scale;
+  for (let i = 0; i < STALK_PROFILE_POINTS.length - 1; i++) {
+    const [y0, r0] = STALK_PROFILE_POINTS[i];
+    const [y1, r1] = STALK_PROFILE_POINTS[i + 1];
+    if (py <= y1) {
+      const t = THREE.MathUtils.clamp((py - y0) / Math.max(0.001, y1 - y0), 0, 1);
+      radius = THREE.MathUtils.lerp(r0, r1, t) * tree.scale;
+      break;
+    }
+  }
+  return { offsetX, offsetZ, radius };
+}
+
+/**
+ * Computes exact stalk/trunk radius at a given local Y height above ground.
+ */
+export function getTreeStalkRadius(tree: TallTree, localY: number): number {
+  return getTreeStalkPlacement(tree, localY).radius;
+}
+
+/**
+ * Computes world-aligned ring geometry metrics for a stand mounted at `localY`.
+ */
+export function getTreeStandMetrics(
+  tree: TallTree,
+  localY: number,
+  overrideRadius?: number
+): {
+  centerX: number;
+  centerZ: number;
+  offsetX: number;
+  offsetZ: number;
+  clampR: number;
+  innerR: number;
+  outerR: number;
+} {
+  const { offsetX, offsetZ, radius } = getTreeStalkPlacement(tree, localY);
+  const clampR = overrideRadius && overrideRadius > 0.1 ? overrideRadius : radius;
+  const innerR = Math.max(0.32, clampR + 0.02);
+  const outerR = innerR + TREE_STAND_DECK_WIDTH;
+  return {
+    centerX: tree.x + offsetX,
+    centerZ: tree.z + offsetZ,
+    offsetX,
+    offsetZ,
+    clampR,
+    innerR,
+    outerR,
+  };
+}
+
+let cachedGrateTex: THREE.CanvasTexture | null = null;
+function getHoneycombGrateTexture(): THREE.CanvasTexture {
+  if (!cachedGrateTex) {
+    cachedGrateTex = createHoneycombGrateTexture(6);
+  }
+  return cachedGrateTex;
+}
+
+/**
+ * Builds the 360° Honeycomb-Mesh Circular Hunting Tree Stand (minus the chair),
+ * tightly fitted & centered onto the stalk's exact tilted centerline at height `h`,
+ * with mechanical inner trunk-clamp jaws, truss frame, double-bar railing, and optional red holographic preview mode.
+ */
+export function createTreeStandMesh(
+  tree: TallTree,
+  options?: {
+    height?: number;
+    trunkRadiusAtHeight?: number;
+    holographic?: boolean;
+  }
+): THREE.Group {
   const group = new THREE.Group();
   group.position.set(tree.x, tree.y, tree.z);
 
-  const deckMat = new THREE.MeshStandardMaterial({
-    color: 0x5c4332,
-    roughness: 0.8,
-    flatShading: true,
-  });
-  const metalMat = new THREE.MeshStandardMaterial({
-    color: 0x374151,
-    metalness: 0.65,
-    roughness: 0.35,
-    flatShading: true,
-  });
-  const railMat = new THREE.MeshStandardMaterial({
-    color: 0x22d3ee,
-    emissive: 0x0891b2,
-    emissiveIntensity: 0.6,
-    roughness: 0.4,
+  const isHolo = Boolean(options?.holographic);
+  const h = options?.height ?? tree.standHeight;
+  const metrics = getTreeStandMetrics(tree, h, options?.trunkRadiusAtHeight);
+  const { offsetX, offsetZ, clampR, innerR, outerR } = metrics;
+
+  // Sub-group positioned directly at the stalk's exact tilted (offsetX, h, offsetZ) centerline
+  const deckGroup = new THREE.Group();
+  deckGroup.position.set(offsetX, h, offsetZ);
+  group.add(deckGroup);
+
+  const grateTex = getHoneycombGrateTexture();
+
+  const deckMat = isHolo
+    ? new THREE.MeshBasicMaterial({
+        map: grateTex,
+        color: 0xff2b45,
+        transparent: true,
+        opacity: 0.6,
+        alphaTest: 0.22,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    : new THREE.MeshStandardMaterial({
+        map: grateTex,
+        color: 0xdbe3ee,
+        metalness: 0.34,
+        roughness: 0.44,
+        alphaTest: 0.3,
+        side: THREE.DoubleSide,
+      });
+
+  const darkAlloyMat = isHolo
+    ? new THREE.MeshBasicMaterial({
+        color: 0xff2440,
+        transparent: true,
+        opacity: 0.45,
+        depthWrite: false,
+      })
+    : new THREE.MeshStandardMaterial({
+        color: 0x353f4d,
+        metalness: 0.38,
+        roughness: 0.46,
+        flatShading: true,
+      });
+
+  const steelMat = isHolo
+    ? new THREE.MeshBasicMaterial({
+        color: 0xff5268,
+        transparent: true,
+        opacity: 0.56,
+        depthWrite: false,
+      })
+    : new THREE.MeshStandardMaterial({
+        color: 0x738192,
+        metalness: 0.44,
+        roughness: 0.36,
+        flatShading: true,
+      });
+
+  const accentLedMat = new THREE.MeshBasicMaterial({
+    color: isHolo ? 0xff7085 : 0x4eeeff,
+    transparent: isHolo,
+    opacity: isHolo ? 0.78 : 1.0,
   });
 
-  const h = tree.standHeight;
-  const platRadius = Math.max(1.85, tree.trunkRadius + 1.25);
+  // 1. Perforated Honeycomb Mesh Annular Ring Floor Deck (snug 360° walkable collar)
+  const ringDeckGeo = new THREE.RingGeometry(innerR, outerR, 28, 2);
+  ringDeckGeo.rotateX(-Math.PI / 2);
+  const deck = new THREE.Mesh(ringDeckGeo, deckMat);
+  deck.castShadow = !isHolo;
+  deck.receiveShadow = !isHolo;
+  deckGroup.add(deck);
 
-  // Hexagonal platform deck + angled support struts
-  const deck = new THREE.Mesh(
-    new THREE.CylinderGeometry(platRadius, platRadius * 0.92, 0.2, 6),
-    deckMat
-  );
-  deck.position.y = h;
-  deck.castShadow = true;
-  deck.receiveShadow = true;
-  group.add(deck);
-
-  for (let i = 0; i < 4; i++) {
-    const ang = (i / 4) * Math.PI * 2 + Math.PI / 4;
-    const strut = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.06, 0.08, 1.9, 6),
-      metalMat
+  // Concentric structural collar & outer perimeter steel rim rings
+  for (const [rPos, tubeR, mat] of [
+    [innerR + 0.02, 0.042, darkAlloyMat],
+    [innerR + 0.2, 0.022, steelMat],
+    [(outerR + innerR) * 0.5 + 0.06, 0.02, steelMat],
+    [outerR - 0.025, 0.042, steelMat],
+  ] as const) {
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(rPos, tubeR, 6, 28),
+      mat
     );
-    strut.position.set(
-      Math.cos(ang) * (platRadius * 0.48),
-      h - 0.65,
-      Math.sin(ang) * (platRadius * 0.48)
-    );
-    strut.rotation.z = Math.cos(ang) * 0.65;
-    strut.rotation.x = -Math.sin(ang) * 0.65;
-    group.add(strut);
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = -0.012;
+    deckGroup.add(ring);
   }
 
-  // Waist-high safety railing & corner posts
-  const railRing = new THREE.Mesh(
-    new THREE.TorusGeometry(platRadius * 0.94, 0.045, 6, 12),
-    railMat
+  // Underside truss ring & 10 radial support girders
+  const lowerTrussRing = new THREE.Mesh(
+    new THREE.TorusGeometry(outerR - 0.07, 0.028, 6, 24),
+    darkAlloyMat
   );
-  railRing.rotation.x = Math.PI / 2;
-  railRing.position.y = h + 0.95;
-  group.add(railRing);
+  lowerTrussRing.rotation.x = Math.PI / 2;
+  lowerTrussRing.position.y = -0.18;
+  deckGroup.add(lowerTrussRing);
 
-  for (let i = 0; i < 6; i++) {
-    const ang = (i / 6) * Math.PI * 2;
-    const post = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.04, 0.04, 0.95, 6),
-      metalMat
+  const clampCount = 10;
+  for (let i = 0; i < clampCount; i++) {
+    const ang = (i / clampCount) * Math.PI * 2;
+    const cosA = Math.cos(ang);
+    const sinA = Math.sin(ang);
+
+    // Radial deck girder truss underneath floor
+    const radialLen = outerR - innerR;
+    const girder = new THREE.Mesh(
+      new THREE.BoxGeometry(radialLen, 0.12, 0.042),
+      darkAlloyMat
     );
-    post.position.set(
-      Math.cos(ang) * platRadius * 0.94,
-      h + 0.48,
-      Math.sin(ang) * platRadius * 0.94
+    girder.position.set(
+      cosA * (innerR + radialLen * 0.5),
+      -0.085,
+      sinA * (innerR + radialLen * 0.5)
     );
-    group.add(post);
+    girder.rotation.y = -ang;
+    deckGroup.add(girder);
+
+    // Articulated mechanical clamp jaw gripping snugly into mushroom stalk / tree trunk
+    const jaw = new THREE.Mesh(
+      new THREE.BoxGeometry(0.18, 0.22, 0.11),
+      steelMat
+    );
+    jaw.position.set(
+      cosA * (clampR * 0.94),
+      -0.04,
+      sinA * (clampR * 0.94)
+    );
+    jaw.rotation.y = -ang;
+    deckGroup.add(jaw);
+
+    // Subtle cyan (or red in hologram) inner collar lock LEDs between clamps
+    if (i % 2 === 0) {
+      const led = new THREE.Mesh(
+        new THREE.BoxGeometry(0.032, 0.022, 0.13),
+        accentLedMat
+      );
+      const midAng = ang + Math.PI / clampCount;
+      led.position.set(
+        Math.cos(midAng) * (innerR + 0.035),
+        0.015,
+        Math.sin(midAng) * (innerR + 0.035)
+      );
+      led.rotation.y = -midAng;
+      deckGroup.add(led);
+    }
+
+    // Perimeter tubular railing stanchions (10 upright posts around outer ring)
+    const stanchion = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.026, 0.03, 0.96, 6),
+      darkAlloyMat
+    );
+    stanchion.position.set(
+      cosA * (outerR - 0.035),
+      0.48,
+      sinA * (outerR - 0.035)
+    );
+    deckGroup.add(stanchion);
   }
 
-  // Climbing ladder rails & rungs along +Z side of trunk
-  const ladderZ = tree.trunkRadius + 0.25;
-  for (const side of [-0.24, 0.24]) {
+  // Twin curved perimeter tubular safety rails (mid rail + top carbon/steel rail)
+  for (const ry of [0.52, 0.96]) {
     const rail = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.03, 0.03, h, 6),
-      metalMat
+      new THREE.TorusGeometry(outerR - 0.035, 0.026, 6, 28),
+      ry > 0.7 ? darkAlloyMat : steelMat
     );
-    rail.position.set(side, h * 0.5, ladderZ);
-    group.add(rail);
-  }
-  const rungCount = Math.max(6, Math.floor(h / 0.55));
-  const rungGeo = new THREE.CylinderGeometry(0.025, 0.025, 0.5, 6);
-  rungGeo.rotateZ(Math.PI / 2);
-  for (let r = 1; r <= rungCount; r++) {
-    const rung = new THREE.Mesh(rungGeo, metalMat);
-    rung.position.set(0, r * (h / (rungCount + 0.4)), ladderZ);
-    group.add(rung);
+    rail.rotation.x = Math.PI / 2;
+    rail.position.y = ry;
+    deckGroup.add(rail);
   }
 
-  // Subtle glowing beacon on railing so player can find deployed stand
-  const beacon = new THREE.Mesh(
-    new THREE.OctahedronGeometry(0.14, 0),
-    new THREE.MeshBasicMaterial({ color: 0x52f2ff })
+  // Compact rail-mounted left gear tray & right optical beacon sensor
+  const tray = new THREE.Mesh(
+    new THREE.BoxGeometry(0.36, 0.032, 0.13),
+    darkAlloyMat
   );
-  beacon.position.set(0, h + 1.15, platRadius * 0.94);
-  group.add(beacon);
+  tray.position.set(-(outerR - 0.06), 0.88, 0);
+  tray.rotation.y = Math.PI * 0.5;
+  deckGroup.add(tray);
+
+  const sensorBox = new THREE.Mesh(
+    new THREE.BoxGeometry(0.13, 0.085, 0.14),
+    steelMat
+  );
+  sensorBox.position.set(outerR - 0.04, 1.0, 0);
+  deckGroup.add(sensorBox);
+
+  const beacon = new THREE.Mesh(
+    new THREE.BoxGeometry(0.055, 0.045, 0.055),
+    accentLedMat
+  );
+  beacon.position.set(outerR + 0.02, 1.0, 0);
+  deckGroup.add(beacon);
+
+  // Access ladder angling cleanly from base stalk flank up to the tilted stand inner deck
+  if (!isHolo) {
+    const baseR = getTreeStalkRadius(tree, 0.25);
+    const botVec = new THREE.Vector3(0, 0, baseR + 0.12);
+    const topVec = new THREE.Vector3(offsetX, h - 0.04, offsetZ + innerR + 0.14);
+    const ladderDir = new THREE.Vector3().subVectors(topVec, botVec);
+    const ladderLen = ladderDir.length();
+    const ladderGroup = new THREE.Group();
+    ladderGroup.position.copy(botVec);
+    ladderGroup.quaternion.setFromUnitVectors(
+      new THREE.Vector3(0, 1, 0),
+      ladderDir.clone().normalize()
+    );
+    group.add(ladderGroup);
+
+    for (const side of [-0.19, 0.19]) {
+      const lRail = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.02, 0.02, ladderLen, 6),
+        darkAlloyMat
+      );
+      lRail.position.set(side, ladderLen * 0.5, 0);
+      ladderGroup.add(lRail);
+    }
+    const rungCount = Math.max(5, Math.floor(ladderLen / 0.52));
+    const rungGeo = new THREE.CylinderGeometry(0.016, 0.016, 0.38, 6);
+    rungGeo.rotateZ(Math.PI / 2);
+    for (let r = 1; r <= rungCount; r++) {
+      const rung = new THREE.Mesh(rungGeo, steelMat);
+      rung.position.set(0, r * (ladderLen / (rungCount + 0.4)), 0);
+      ladderGroup.add(rung);
+    }
+  }
 
   return group;
 }
@@ -184,6 +464,7 @@ export function createTreeStandMesh(tree: TallTree): THREE.Group {
 function mergeSimpleGeos(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
   let totalVerts = 0;
   let totalIdx = 0;
+  const hasUv = geos.every((g) => Boolean(g.attributes.uv));
   for (const g of geos) {
     totalVerts += g.attributes.position.count;
     totalIdx += g.index ? g.index.count : g.attributes.position.count;
@@ -191,6 +472,7 @@ function mergeSimpleGeos(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
 
   const pos = new Float32Array(totalVerts * 3);
   const norm = new Float32Array(totalVerts * 3);
+  const uv = hasUv ? new Float32Array(totalVerts * 2) : null;
   const idx = new Uint32Array(totalIdx);
 
   let vOffset = 0;
@@ -198,6 +480,7 @@ function mergeSimpleGeos(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
   for (const g of geos) {
     const p = g.attributes.position;
     const n = g.attributes.normal;
+    const u = g.attributes.uv;
     for (let i = 0; i < p.count; i++) {
       pos[(vOffset + i) * 3] = p.getX(i);
       pos[(vOffset + i) * 3 + 1] = p.getY(i);
@@ -206,6 +489,10 @@ function mergeSimpleGeos(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
         norm[(vOffset + i) * 3] = n.getX(i);
         norm[(vOffset + i) * 3 + 1] = n.getY(i);
         norm[(vOffset + i) * 3 + 2] = n.getZ(i);
+      }
+      if (uv && u) {
+        uv[(vOffset + i) * 2] = u.getX(i);
+        uv[(vOffset + i) * 2 + 1] = u.getY(i);
       }
     }
     if (g.index) {
@@ -225,6 +512,9 @@ function mergeSimpleGeos(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
   const merged = new THREE.BufferGeometry();
   merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   merged.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+  if (uv) {
+    merged.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  }
   merged.setIndex(new THREE.BufferAttribute(idx, 1));
   return merged;
 }
@@ -244,9 +534,9 @@ export function buildAlienWorld(
 ): AlienWorld {
   const rand = seededRand(42077);
 
-  // 1. Space Skybox Dome
+  // 1. Distortion-Free 3D Cosmic Skybox (Seamless Dome + Crisp 3D Starfield + Ringed Gas Giant + Moons + Auroras)
   const skyTex = createAlienSpaceSkyTexture();
-  const skyGeo = new THREE.SphereGeometry(RENDER_FAR_DISTANCE * 0.9, 32, 20);
+  const skyGeo = new THREE.SphereGeometry(RENDER_FAR_DISTANCE * 0.9, 48, 32);
   const skyMat = new THREE.MeshBasicMaterial({
     map: skyTex,
     side: THREE.BackSide,
@@ -255,11 +545,271 @@ export function buildAlienWorld(
     color: 0xffffff,
   });
   const skyMesh = new THREE.Mesh(skyGeo, skyMat);
+  skyMesh.renderOrder = -20;
   scene.add(skyMesh);
+
+  const skyCelestialGroup = new THREE.Group();
+  scene.add(skyCelestialGroup);
+
+  // Full-sphere 3D Starfield so stars rise in the East and set in the West with planetary rotation
+  const starCount = 3200;
+  const starPositions = new Float32Array(starCount * 3);
+  const starColors = new Float32Array(starCount * 3);
+  const scTemp = new THREE.Color();
+  for (let i = 0; i < starCount; i++) {
+    const theta = rand() * Math.PI * 2;
+    const phi = Math.acos(THREE.MathUtils.lerp(-1.0, 1.0, rand()));
+    const r = 1120;
+    starPositions[i * 3] = r * Math.sin(phi) * Math.cos(theta);
+    starPositions[i * 3 + 1] = r * Math.cos(phi);
+    starPositions[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
+
+    if (i % 9 === 0) scTemp.setHex(0x8ff5ff);
+    else if (i % 13 === 0) scTemp.setHex(0xf2baff);
+    else scTemp.setHex(0xeef6ff);
+    const bright = 0.55 + rand() * 0.45;
+    starColors[i * 3] = scTemp.r * bright;
+    starColors[i * 3 + 1] = scTemp.g * bright;
+    starColors[i * 3 + 2] = scTemp.b * bright;
+  }
+  const starGeo = new THREE.BufferGeometry();
+  starGeo.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
+  starGeo.setAttribute('color', new THREE.BufferAttribute(starColors, 3));
+  const starMat = new THREE.PointsMaterial({
+    size: 2.0,
+    sizeAttenuation: false,
+    vertexColors: true,
+    transparent: true,
+    opacity: 1.0,
+    fog: false,
+    depthWrite: false,
+  });
+  const starPoints = new THREE.Points(starGeo, starMat);
+  starPoints.renderOrder = -18;
+  skyCelestialGroup.add(starPoints);
+
+  // Thin, Wavy 3D Curtain Aurora Ribbons in the upper polar atmosphere
+  const skyAuroraGroup = new THREE.Group();
+  scene.add(skyAuroraGroup);
+  const auroraTex = createAuroraTexture();
+  const auroraMat = new THREE.MeshBasicMaterial({
+    map: auroraTex,
+    transparent: true,
+    opacity: 0.8,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    fog: false,
+  });
+
+  const buildWavyAuroraRibbon = (
+    thetaStart: number,
+    thetaLen: number,
+    baseR: number,
+    baseY: number,
+    phase: number,
+    ribbonHeight: number
+  ): THREE.BufferGeometry => {
+    const segs = 72;
+    const positions = new Float32Array((segs + 1) * 2 * 3);
+    const uvs = new Float32Array((segs + 1) * 2 * 2);
+    const indices: number[] = [];
+
+    for (let i = 0; i <= segs; i++) {
+      const t = i / segs;
+      const th = thetaStart + thetaLen * t;
+      const waveR =
+        baseR +
+        Math.sin(t * Math.PI * 3.4 + phase) * 95 +
+        Math.cos(t * Math.PI * 6.8 + phase * 0.7) * 38;
+      const yBot =
+        baseY +
+        Math.sin(t * Math.PI * 2.6 + phase * 1.3) * 58 +
+        Math.cos(t * Math.PI * 5.0 + phase) * 24;
+      const h =
+        ribbonHeight *
+        (0.45 + 0.55 * Math.sin(t * Math.PI)) *
+        (0.85 + 0.25 * Math.sin(t * Math.PI * 4.2 + phase));
+
+      const cosT = Math.cos(th);
+      const sinT = Math.sin(th);
+      const rTop = waveR * 0.945;
+
+      // Top vertex (v=1 -> top of texture)
+      positions[i * 6] = rTop * cosT;
+      positions[i * 6 + 1] = yBot + h;
+      positions[i * 6 + 2] = rTop * sinT;
+      uvs[i * 4] = t;
+      uvs[i * 4 + 1] = 1;
+
+      // Bottom vertex (v=0 -> bright bottom edge of texture)
+      positions[i * 6 + 3] = waveR * cosT;
+      positions[i * 6 + 4] = yBot;
+      positions[i * 6 + 5] = waveR * sinT;
+      uvs[i * 4 + 2] = t;
+      uvs[i * 4 + 3] = 0;
+
+      if (i < segs) {
+        const a = i * 2;
+        const b = a + 1;
+        const c = a + 2;
+        const d = a + 3;
+        indices.push(a, b, c, b, d, c);
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    return geo;
+  };
+
+  for (const [thetaStart, thetaLen, baseR, baseY, phase, h] of [
+    [-2.7, 2.0, 930, 255, 0.3, 115],
+    [-0.4, 1.9, 960, 295, 2.1, 98],
+    [1.7, 1.85, 910, 240, 4.0, 108],
+    [-1.4, 1.6, 890, 345, 5.2, 85],
+  ]) {
+    const aMesh = new THREE.Mesh(
+      buildWavyAuroraRibbon(thetaStart, thetaLen, baseR, baseY, phase, h),
+      auroraMat
+    );
+    aMesh.renderOrder = -16;
+    skyAuroraGroup.add(aMesh);
+  }
+
+  // Hero 3D Ringed Gas Giant positioned to rise at dusk and arc across the night sky with planetary rotation
+  const gasGiantGroup = new THREE.Group();
+  gasGiantGroup.position.set(-360, -180, -760);
+  const planetMesh = new THREE.Mesh(
+    new THREE.SphereGeometry(92, 36, 28),
+    new THREE.MeshBasicMaterial({
+      map: createGasGiantTexture(),
+      fog: false,
+      depthWrite: true,
+    })
+  );
+  planetMesh.rotation.z = -0.2;
+  planetMesh.renderOrder = -14;
+  gasGiantGroup.add(planetMesh);
+
+  const ringMesh = new THREE.Mesh(
+    new THREE.RingGeometry(116, 215, 72),
+    new THREE.MeshBasicMaterial({
+      map: createPlanetaryRingTexture(),
+      transparent: true,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      fog: false,
+    })
+  );
+  ringMesh.rotation.set(Math.PI * 0.42, 0.22, -0.24);
+  ringMesh.renderOrder = -13;
+  gasGiantGroup.add(ringMesh);
+  skyCelestialGroup.add(gasGiantGroup);
+
+  // Three 3D Cratered Alien Moons in the rotating celestial frame
+  const moonTex = createMoonTexture();
+  const moonSpecs: [number, number, number, number, number][] = [
+    [-260, -490, -540, 28, 0xdce7f5],
+    [-405, -240, -620, 14, 0xb6c8e0],
+    [-290, 255, -760, 32, 0xcbe0f2],
+  ];
+  for (const [mx, my, mz, mr, tint] of moonSpecs) {
+    const mMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(mr, 22, 16),
+      new THREE.MeshBasicMaterial({
+        map: moonTex,
+        color: tint,
+        fog: false,
+        depthWrite: true,
+      })
+    );
+    mMesh.position.set(mx, my, mz);
+    mMesh.renderOrder = -14;
+    skyCelestialGroup.add(mMesh);
+  }
+
+  // Live Orbiting Sun & Moon representing the 24h Day/Night Cycle
+  const skyOrbitGroup = new THREE.Group();
+  scene.add(skyOrbitGroup);
+
+  const makeGlowSprite = (innerColor: string, midColor: string): THREE.CanvasTexture => {
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 128;
+    const gctx = c.getContext('2d')!;
+    const g = gctx.createRadialGradient(64, 64, 4, 64, 64, 62);
+    g.addColorStop(0.0, innerColor);
+    g.addColorStop(0.35, midColor);
+    g.addColorStop(1.0, 'rgba(0,0,0,0)');
+    gctx.fillStyle = g;
+    gctx.fillRect(0, 0, 128, 128);
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.needsUpdate = true;
+    return t;
+  };
+
+  // Live Alien Sun (dim star + warm solar corona halo)
+  const skySunGroup = new THREE.Group();
+  const sunCoreMat = new THREE.MeshBasicMaterial({
+    color: 0xffdfad,
+    fog: false,
+    depthWrite: true,
+  });
+  const sunCoreMesh = new THREE.Mesh(
+    new THREE.SphereGeometry(30, 24, 18),
+    sunCoreMat
+  );
+  sunCoreMesh.renderOrder = -12;
+  skySunGroup.add(sunCoreMesh);
+
+  const sunCoronaMat = new THREE.SpriteMaterial({
+    map: makeGlowSprite('rgba(255,220,160,0.9)', 'rgba(255,145,80,0.35)'),
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    fog: false,
+  });
+  const sunCorona = new THREE.Sprite(sunCoronaMat);
+  sunCorona.scale.set(175, 175, 1);
+  sunCorona.renderOrder = -11;
+  skySunGroup.add(sunCorona);
+  skyOrbitGroup.add(skySunGroup);
+
+  // Live Primary Orbital Moon (opposite the Sun, rises at dusk & peaks at midnight)
+  const skyMoonGroup = new THREE.Group();
+  const liveMoonMat = new THREE.MeshBasicMaterial({
+    map: moonTex,
+    color: 0xd6f4ff,
+    fog: false,
+    depthWrite: true,
+  });
+  const liveMoonMesh = new THREE.Mesh(
+    new THREE.SphereGeometry(26, 24, 18),
+    liveMoonMat
+  );
+  liveMoonMesh.renderOrder = -12;
+  skyMoonGroup.add(liveMoonMesh);
+
+  const moonHaloMat = new THREE.SpriteMaterial({
+    map: makeGlowSprite('rgba(165,240,255,0.65)', 'rgba(90,190,255,0.22)'),
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    fog: false,
+  });
+  const moonHalo = new THREE.Sprite(moonHaloMat);
+  moonHalo.scale.set(125, 125, 1);
+  moonHalo.renderOrder = -11;
+  skyMoonGroup.add(moonHalo);
+  skyOrbitGroup.add(skyMoonGroup);
 
   // Shooting stars / orbital meteors
   const shootingStars: ShootingStar[] = [];
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 8; i++) {
     const geom = new THREE.BufferGeometry().setFromPoints([
       new THREE.Vector3(0, 0, 0),
       new THREE.Vector3(18, 6, 0),
@@ -304,6 +854,7 @@ export function buildAlienWorld(
 
   const moonLight = new THREE.DirectionalLight(0x74c7ff, 0.55);
   scene.add(moonLight);
+  scene.add(moonLight.target);
 
   // 3. Terrain Mesh using exact TERRAIN_HEIGHT_GRID + DRG faceted shading
   const terrainGeo = new THREE.PlaneGeometry(
@@ -316,10 +867,10 @@ export function buildAlienWorld(
 
   const posAttr = terrainGeo.attributes.position as THREE.BufferAttribute;
   const colors = new Float32Array(posAttr.count * 3);
-  const cShore = new THREE.Color(0x215c63);
-  const cLowMoss = new THREE.Color(0x1f4b4a);
-  const cMidTeal = new THREE.Color(0x26415c);
-  const cHighViolet = new THREE.Color(0x3a325c);
+  const cShore = new THREE.Color(0x769aa0);
+  const cLowMoss = new THREE.Color(0x8892a4);
+  const cMidTeal = new THREE.Color(0x8e95ae);
+  const cHighViolet = new THREE.Color(0x9b8eb8);
   const cTemp = new THREE.Color();
   const nTemp = new THREE.Vector3();
 
@@ -332,21 +883,27 @@ export function buildAlienWorld(
     getTerrainNormal(x, z, nTemp);
     const slope = 1 - nTemp.y;
 
-    if (y < WATER_LEVEL + 1.2) {
-      cTemp.copy(cShore);
+    if (y < WATER_LEVEL - 0.15) {
+      // Deeply submerged riverbed: dark wet blue-slate silt (no bright dry-land boost)
+      const subT = Math.min(1, (WATER_LEVEL - 0.15 - y) / 3.8);
+      cTemp.setHex(0x325060).lerp(new THREE.Color(0x132634), subT);
+    } else if (y < WATER_LEVEL + 1.0) {
+      // Wet riverbank transition into dry alien shore
+      const bankT = (y - (WATER_LEVEL - 0.15)) / 1.15;
+      cTemp.setHex(0x3c5866).lerp(cShore, bankT);
+      cTemp.multiplyScalar(1.0 + 0.15 * bankT);
     } else if (y < 7) {
       cTemp.copy(cLowMoss).lerp(cMidTeal, (y - WATER_LEVEL) / 8.5);
+      cTemp.multiplyScalar(1.15);
     } else {
       cTemp.copy(cMidTeal).lerp(cHighViolet, Math.min(1, (y - 7) / 18));
+      cTemp.multiplyScalar(1.15);
     }
 
-    // Steep rocky facets get slate-indigo mineral tint
-    if (slope > 0.16) {
-      cTemp.lerp(new THREE.Color(0x2e334a), Math.min(0.75, slope * 2.1));
+    // Steep rocky slopes get darker basalt-slate tint
+    if (slope > 0.16 && y >= WATER_LEVEL - 0.15) {
+      cTemp.lerp(new THREE.Color(0x6d7485), Math.min(0.75, slope * 2.1));
     }
-
-    // Brighten landscape albedo by 15%
-    cTemp.multiplyScalar(1.15);
 
     colors[i * 3] = Math.min(1, cTemp.r);
     colors[i * 3 + 1] = Math.min(1, cTemp.g);
@@ -357,42 +914,97 @@ export function buildAlienWorld(
   terrainGeo.computeVertexNormals();
 
   const groundTex = createAlienGroundTexture();
+  const groundEmissiveTex = createAlienGroundEmissiveTexture();
   const terrainMat = new THREE.MeshStandardMaterial({
     map: groundTex,
+    emissiveMap: groundEmissiveTex,
+    emissive: 0xffffff,
+    emissiveIntensity: 0.44,
     vertexColors: true,
-    roughness: 0.9,
-    metalness: 0.05,
+    roughness: 0.92,
+    metalness: 0.06,
     flatShading: true,
   });
+  terrainMat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying float vTerrainWorldY;
+        `
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vTerrainWorldY = (modelMatrix * vec4(transformed, 1.0)).y;
+        `
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying float vTerrainWorldY;
+        `
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        float dryBankMask = smoothstep(${(WATER_LEVEL - 0.25).toFixed(2)}, ${(WATER_LEVEL + 0.85).toFixed(2)}, vTerrainWorldY);
+        totalEmissiveRadiance *= dryBankMask;
+        diffuseColor.rgb = mix(vec3(0.08, 0.17, 0.24), diffuseColor.rgb, mix(0.24, 1.0, dryBankMask));
+        `
+      );
+  };
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
   terrainMesh.receiveShadow = true;
   scene.add(terrainMesh);
 
-  // 4. Bioluminescent Alien Water Plane
-  const waterGeo = new THREE.PlaneGeometry(WORLD_SIZE, WORLD_SIZE, 32, 32);
+  // 4. Animated Bioluminescent Alien Liquid Water Surface
+  const waterGeo = new THREE.PlaneGeometry(
+    WORLD_SIZE,
+    WORLD_SIZE,
+    TERRAIN_SEGMENTS,
+    TERRAIN_SEGMENTS
+  );
   waterGeo.rotateX(-Math.PI / 2);
-  const waterMat = new THREE.MeshStandardMaterial({
-    color: 0x168ea6,
-    emissive: 0x0e4f63,
-    emissiveIntensity: 0.45,
-    roughness: 0.22,
-    metalness: 0.35,
-    transparent: true,
-    opacity: 0.84,
-    flatShading: true,
-  });
+  const wPos = waterGeo.attributes.position as THREE.BufferAttribute;
+  const waterDepths = new Float32Array(wPos.count);
+  for (let i = 0; i < wPos.count; i++) {
+    waterDepths[i] = WATER_LEVEL - TERRAIN_HEIGHT_GRID[i];
+  }
+  waterGeo.setAttribute('aDepth', new THREE.BufferAttribute(waterDepths, 1));
+
+  const waterUniforms: WaterShaderUniforms = {
+    uTime: { value: 0 },
+    uWindDir: { value: new THREE.Vector2(1, 0) },
+    uWindStrength: { value: 1 },
+    uCameraPos: { value: new THREE.Vector3() },
+    uSunDir: { value: new THREE.Vector3(0.4, 0.6, -0.3).normalize() },
+    uMoonDir: { value: new THREE.Vector3(-0.4, 0.6, 0.3).normalize() },
+    uDaylight: { value: 0.5 },
+    uFogColor: { value: new THREE.Color(0x0b1628) },
+    uFogDensity: { value: 0.00125 },
+  };
+  const waterMat = createAlienWaterMaterial(waterUniforms);
   const waterMesh = new THREE.Mesh(waterGeo, waterMat);
   waterMesh.position.y = WATER_LEVEL;
+  waterMesh.renderOrder = 1;
   scene.add(waterMesh);
 
-  // 5. Need Zone Custom Ground Textures + Glowing Markers
+  // 5. Need Zone Custom Ground Textures + Glowing Markers (hidden until highlighted via [E]!)
   const zoneTextures = {
     feed: createZoneTexture('feed'),
     drink: createZoneTexture('drink'),
     sleep: createZoneTexture('sleep'),
   };
+  const needZoneGroups = new Map<string, THREE.Group>();
 
   for (const zone of needZones) {
+    const zGroup = new THREE.Group();
+    zGroup.visible = Boolean(zone.discovered);
+    scene.add(zGroup);
+    needZoneGroups.set(zone.id, zGroup);
+
     const zy = getTerrainHeight(zone.x, zone.z);
     const patchGeo = new THREE.PlaneGeometry(zone.radius * 1.9, zone.radius * 1.9, 6, 6);
     patchGeo.rotateX(-Math.PI / 2);
@@ -414,7 +1026,7 @@ export function buildAlienWorld(
     });
     const patch = new THREE.Mesh(patchGeo, patchMat);
     patch.position.set(zone.x, zy, zone.z);
-    scene.add(patch);
+    zGroup.add(patch);
 
     // Subtle ecological props matching zone type (grazed stalks / moss cushion / mineral crystals)
     if (zone.type === 'feed') {
@@ -434,7 +1046,7 @@ export function buildAlienWorld(
         const m = new THREE.Mesh(stalkGeo, stalkMat);
         m.position.set(sx, sy + 0.5, sz);
         m.rotation.set((rand() - 0.5) * 0.25, rand() * Math.PI, (rand() - 0.5) * 0.25);
-        scene.add(m);
+        zGroup.add(m);
       }
     } else if (zone.type === 'sleep') {
       const nestGeo = new THREE.DodecahedronGeometry(1.1, 0);
@@ -453,7 +1065,7 @@ export function buildAlienWorld(
         const m = new THREE.Mesh(nestGeo, nestMat);
         m.position.set(sx, sy + 0.12, sz);
         m.rotation.y = rand() * Math.PI;
-        scene.add(m);
+        zGroup.add(m);
       }
     } else {
       // drink: glowing shoreline mineral crystals
@@ -473,7 +1085,7 @@ export function buildAlienWorld(
         const m = new THREE.Mesh(cryGeo, cryMat);
         m.position.set(sx, sy + 0.35, sz);
         m.rotation.set((rand() - 0.5) * 0.3, rand() * Math.PI, (rand() - 0.5) * 0.3);
-        scene.add(m);
+        zGroup.add(m);
       }
     }
   }
@@ -488,12 +1100,16 @@ export function buildAlienWorld(
     metalness: 0.72,
     roughness: 0.35,
   });
+  const tentCanvasTex = createTentCanvasTexture(5);
+  const tentDoorCanvasTex = createTentCanvasTexture(1.5);
   const canvasMat = new THREE.MeshStandardMaterial({
-    color: 0xa49b89,
+    map: tentCanvasTex,
+    color: 0xd8d0c0,
     emissive: 0x5c4223,
-    emissiveIntensity: 0.35,
-    roughness: 0.85,
-    flatShading: true,
+    emissiveMap: tentCanvasTex,
+    emissiveIntensity: 0.38,
+    roughness: 0.88,
+    flatShading: false,
     side: THREE.DoubleSide,
   });
   const oliveCrateMat = new THREE.MeshStandardMaterial({
@@ -514,75 +1130,379 @@ export function buildAlienWorld(
   });
   const warmLampMat = new THREE.MeshBasicMaterial({ color: 0xffd584 });
 
-  // A) Geodesic Dome Tent + Dark Metal Exo-Frame Struts + Entrance Awnings
-  const domeGeo = new THREE.SphereGeometry(3.85, 8, 5, 0, Math.PI * 2, 0, Math.PI * 0.52);
-  const domeMesh = new THREE.Mesh(domeGeo, canvasMat);
-  domeMesh.position.y = -0.05;
-  domeMesh.castShadow = true;
-  domeMesh.receiveShadow = true;
-  campGroup.add(domeMesh);
+  // A) Enterable Geodesic Dome Tent + Curved 2.0-Unit Doorway + Form-Fitting Roll-Up Canvas Door
+  const tentDoorHalfPhi = 0.23;
+  const domeRadius = 3.85;
+  const doorH = 2.0; // 2.0 units tall doorway vs player 1.72 standing eye height
+  const tentCenterY = -0.05;
+  const tentDoorTheta = Math.acos((doorH - tentCenterY) / domeRadius); // exact y = 2.00 top edge
+  const tentBottomTheta = Math.PI * 0.52;
 
-  const exoFrameGeo = new THREE.SphereGeometry(3.9, 8, 5, 0, Math.PI * 2, 0, Math.PI * 0.52);
-  const exoWire = new THREE.Mesh(
-    exoFrameGeo,
-    new THREE.MeshBasicMaterial({ color: 0x182029, wireframe: true })
+  // Upper unbroken dome roof canopy
+  const domeRoofGeo = new THREE.SphereGeometry(
+    domeRadius,
+    16,
+    4,
+    0,
+    Math.PI * 2,
+    0,
+    tentDoorTheta
   );
-  exoWire.position.y = -0.05;
-  campGroup.add(exoWire);
+  const domeRoofMesh = new THREE.Mesh(domeRoofGeo, canvasMat);
+  domeRoofMesh.position.y = tentCenterY;
+  domeRoofMesh.castShadow = true;
+  domeRoofMesh.receiveShadow = true;
+  campGroup.add(domeRoofMesh);
 
-  // Two angled entrance awnings with glowing warm doorway interiors
-  for (const [ax, az, rotY] of [
-    [-2.05, 3.35, -0.48],
-    [2.05, 3.35, 0.48],
-  ]) {
-    const awning = new THREE.Mesh(
-      new THREE.BoxGeometry(1.75, 0.08, 1.55),
-      canvasMat
-    );
-    awning.position.set(ax, 2.05, az);
-    awning.rotation.set(0.24, rotY, 0);
-    awning.castShadow = true;
-    campGroup.add(awning);
+  // Lower dome walls leaving front (+Z) entrance doorway wide open
+  const domeWallGeo = new THREE.SphereGeometry(
+    domeRadius,
+    16,
+    3,
+    Math.PI * 0.5 + tentDoorHalfPhi,
+    Math.PI * 2 - tentDoorHalfPhi * 2,
+    tentDoorTheta,
+    tentBottomTheta - tentDoorTheta
+  );
+  const domeWallMesh = new THREE.Mesh(domeWallGeo, canvasMat);
+  domeWallMesh.position.y = tentCenterY;
+  domeWallMesh.castShadow = true;
+  domeWallMesh.receiveShadow = true;
+  campGroup.add(domeWallMesh);
 
-    const doorGlow = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.3, 1.75),
-      new THREE.MeshBasicMaterial({
-        color: 0xffb863,
-        transparent: true,
-        opacity: 0.48,
-        side: THREE.DoubleSide,
-      })
+  // Matching exterior exo-frame wire struts with doorway cutout
+  const exoMat = new THREE.MeshBasicMaterial({ color: 0x182029, wireframe: true });
+  const exoRoof = new THREE.Mesh(
+    new THREE.SphereGeometry(3.9, 10, 3, 0, Math.PI * 2, 0, tentDoorTheta),
+    exoMat
+  );
+  exoRoof.position.y = tentCenterY;
+  campGroup.add(exoRoof);
+  const exoWall = new THREE.Mesh(
+    new THREE.SphereGeometry(
+      3.9,
+      10,
+      3,
+      Math.PI * 0.5 + tentDoorHalfPhi,
+      Math.PI * 2 - tentDoorHalfPhi * 2,
+      tentDoorTheta,
+      tentBottomTheta - tentDoorTheta
+    ),
+    exoMat
+  );
+  exoWall.position.y = tentCenterY;
+  campGroup.add(exoWall);
+
+  // Dome-hugging curved helper (Three.js SphereGeometry convention: phi = PI/2 faces +Z)
+  const spherePoint = (r: number, phi: number, theta: number) =>
+    new THREE.Vector3(
+      -r * Math.cos(phi) * Math.sin(theta),
+      tentCenterY + r * Math.cos(theta),
+      r * Math.sin(phi) * Math.sin(theta)
     );
-    doorGlow.position.set(ax * 0.85, 0.9, az * 0.85);
-    doorGlow.rotation.y = rotY;
-    campGroup.add(doorGlow);
+
+  // Curved side doorway frame jambs & curved top lintel matching the exact dome shell
+  const doorFrameR = domeRadius + 0.025;
+  const doorHalfW = Math.sin(tentDoorHalfPhi) * domeRadius; // base half-width ~0.88m
+  const doorZ = Math.cos(tentDoorHalfPhi) * domeRadius; // base doorway Z ~3.75m
+  const doorTopZ = Math.sin(tentDoorTheta) * domeRadius; // top curved doorway Z ~3.26m
+
+  for (const side of [-1, 1]) {
+    const jambPhi = Math.PI * 0.5 + side * tentDoorHalfPhi;
+    const pts: THREE.Vector3[] = [];
+    for (let s = 0; s <= 8; s++) {
+      const th = THREE.MathUtils.lerp(tentBottomTheta - 0.02, tentDoorTheta, s / 8);
+      pts.push(spherePoint(doorFrameR, jambPhi, th));
+    }
+    const jambMesh = new THREE.Mesh(
+      new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 10, 0.046, 6, false),
+      frameDarkMat
+    );
+    campGroup.add(jambMesh);
   }
 
-  // B) Cyan Holographic Perimeter Barrier Fence (open front gateway facing player spawn)
+  const lintelPts: THREE.Vector3[] = [];
+  for (let s = 0; s <= 8; s++) {
+    const ph = THREE.MathUtils.lerp(
+      Math.PI * 0.5 - tentDoorHalfPhi - 0.025,
+      Math.PI * 0.5 + tentDoorHalfPhi + 0.025,
+      s / 8
+    );
+    lintelPts.push(spherePoint(doorFrameR + 0.01, ph, tentDoorTheta));
+  }
+  const lintelArc = new THREE.Mesh(
+    new THREE.TubeGeometry(new THREE.CatmullRomCurve3(lintelPts), 10, 0.048, 6, false),
+    frameDarkMat
+  );
+  campGroup.add(lintelArc);
+
+  const frontAwning = new THREE.Mesh(
+    new THREE.BoxGeometry(2.1, 0.075, 1.32),
+    canvasMat
+  );
+  frontAwning.position.set(0, doorH + 0.06, doorTopZ + 0.62);
+  frontAwning.rotation.x = 0.24;
+  frontAwning.castShadow = true;
+  campGroup.add(frontAwning);
+
+  // Form-Fitting Curved Woven Roll-Up Canvas Tent Door Curtain (exact SphereGeometry shell matching dome!)
+  const flapMat = new THREE.MeshStandardMaterial({
+    map: tentDoorCanvasTex,
+    color: 0xd8cfbe,
+    emissive: 0x4f381e,
+    emissiveMap: tentDoorCanvasTex,
+    emissiveIntensity: 0.34,
+    roughness: 0.88,
+    flatShading: false,
+    side: THREE.DoubleSide,
+  });
+
+  const flapRadius = domeRadius + 0.018;
+  const flapHalfPhi = tentDoorHalfPhi + 0.032; // slight overlap seals both side seams completely
+  const flapTopTheta = tentDoorTheta - 0.025; // slight overlap seals top lintel seam completely
+  const flapBotTheta = tentBottomTheta;
+
+  const curtainGeo = new THREE.SphereGeometry(
+    flapRadius,
+    12,
+    8,
+    Math.PI * 0.5 - flapHalfPhi,
+    flapHalfPhi * 2,
+    flapTopTheta,
+    flapBotTheta - flapTopTheta
+  );
+  // Precompute (phi, theta) for every vertex so rolling up follows the exact curved dome wall!
+  const curPos = curtainGeo.attributes.position as THREE.BufferAttribute;
+  const curtainVertCoords: { phi: number; theta: number; r: number }[] = [];
+  for (let i = 0; i < curPos.count; i++) {
+    const vx = curPos.getX(i);
+    const vy = curPos.getY(i);
+    const vz = curPos.getZ(i);
+    const r = Math.hypot(vx, vy, vz);
+    const theta = Math.acos(THREE.MathUtils.clamp(vy / Math.max(0.001, r), -1, 1));
+    const phi = Math.atan2(vz, -vx);
+    const ripple = Math.sin(phi * 28) * 0.009;
+    curtainVertCoords.push({ phi, theta, r: r + ripple });
+  }
+  const curtainMesh = new THREE.Mesh(curtainGeo, flapMat);
+  curtainMesh.position.y = tentCenterY;
+  curtainMesh.castShadow = true;
+  curtainMesh.receiveShadow = true;
+  campGroup.add(curtainMesh);
+
+  // Subtle curved center zipper track following the exact dome contour (hides cleanly as curtain rolls up)
+  const zipPts: THREE.Vector3[] = [];
+  for (let s = 0; s <= 8; s++) {
+    const th = THREE.MathUtils.lerp(flapTopTheta + 0.02, flapBotTheta - 0.03, s / 8);
+    zipPts.push(spherePoint(flapRadius + 0.015, Math.PI * 0.5, th));
+  }
+  const zipGeo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(zipPts), 10, 0.013, 5, false);
+  const zipTrack = new THREE.Mesh(zipGeo, frameDarkMat);
+  campGroup.add(zipTrack);
+
+  // Cylindrical Rolled-Up Canvas Bundle riding smoothly up the curved dome face when opening
+  const canvasRollHolder = new THREE.Group();
+  const baseRollWidth = Math.sin(tentDoorHalfPhi + 0.015) * (domeRadius + 0.05) * 2;
+  const rollMesh = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.11, 0.11, baseRollWidth, 12),
+    flapMat
+  );
+  rollMesh.rotation.z = Math.PI * 0.5;
+  rollMesh.castShadow = true;
+  canvasRollHolder.add(rollMesh);
+  campGroup.add(canvasRollHolder);
+
+  // Compact glowing zipper pull mounted on the bottom edge of the roll/curtain
+  const zipPull = new THREE.Mesh(
+    new THREE.BoxGeometry(0.048, 0.075, 0.032),
+    holoBrightMat
+  );
+  zipPull.position.set(0, 0, 0.095);
+  canvasRollHolder.add(zipPull);
+
+  // Twin dark webbing tie-up buckle straps along the curved top doorway lintel
+  for (const side of [-1, 1]) {
+    const sPos = spherePoint(doorFrameR + 0.03, Math.PI * 0.5 + side * 0.12, tentDoorTheta + 0.01);
+    const strap = new THREE.Mesh(
+      new THREE.TorusGeometry(0.115, 0.015, 5, 10, Math.PI * 1.3),
+      frameDarkMat
+    );
+    strap.rotation.y = Math.PI * 0.5;
+    strap.position.copy(sPos);
+    campGroup.add(strap);
+  }
+
+  // Cozy Interior Shelter Floor, Cot, Lantern & Nightstand
+  const tentFloor = new THREE.Mesh(
+    new THREE.CylinderGeometry(3.62, 3.62, 0.05, 16),
+    new THREE.MeshStandardMaterial({
+      color: 0x222832,
+      roughness: 0.9,
+      flatShading: true,
+    })
+  );
+  tentFloor.position.y = 0.025;
+  tentFloor.receiveShadow = true;
+  campGroup.add(tentFloor);
+
+  // Camp sleeping cot + sleeping bag + pillow (inside left)
+  const cotGroup = new THREE.Group();
+  cotGroup.position.set(-1.55, 0, -0.85);
+  cotGroup.rotation.y = 0.32;
+  const cotFrame = new THREE.Mesh(
+    new THREE.BoxGeometry(0.95, 0.1, 2.05),
+    frameDarkMat
+  );
+  cotFrame.position.y = 0.34;
+  cotGroup.add(cotFrame);
+  for (const cx of [-0.42, 0.42]) {
+    for (const cz of [-0.92, 0.92]) {
+      const leg = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.03, 0.03, 0.34, 6),
+        frameDarkMat
+      );
+      leg.position.set(cx, 0.17, cz);
+      cotGroup.add(leg);
+    }
+  }
+  const sleepingBag = new THREE.Mesh(
+    new THREE.BoxGeometry(0.84, 0.12, 1.75),
+    new THREE.MeshStandardMaterial({ color: 0x2e4c5c, roughness: 0.85, flatShading: true })
+  );
+  sleepingBag.position.set(0, 0.44, 0.08);
+  cotGroup.add(sleepingBag);
+  const pillow = new THREE.Mesh(
+    new THREE.BoxGeometry(0.6, 0.1, 0.34),
+    new THREE.MeshStandardMaterial({ color: 0xb6bec8, roughness: 0.9 })
+  );
+  pillow.position.set(0, 0.46, -0.78);
+  cotGroup.add(pillow);
+  campGroup.add(cotGroup);
+
+  // Interior small field desk & overhead hanging camp lantern
+  const deskBox = new THREE.Mesh(
+    new THREE.BoxGeometry(1.1, 0.66, 0.68),
+    oliveCrateMat
+  );
+  deskBox.position.set(1.42, 0.35, -1.25);
+  deskBox.rotation.y = -0.45;
+  campGroup.add(deskBox);
+
+  const lanternCord = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.014, 0.014, 0.95, 5),
+    frameDarkMat
+  );
+  lanternCord.position.set(0, 3.28, 0);
+  campGroup.add(lanternCord);
+  const lanternBulb = new THREE.Mesh(
+    new THREE.SphereGeometry(0.11, 8, 6),
+    warmLampMat
+  );
+  lanternBulb.position.set(0, 2.78, 0);
+  campGroup.add(lanternBulb);
+
+  const tentInteriorLight = new THREE.PointLight(0xffbe72, 1.5, 8.5, 1.6);
+  tentInteriorLight.position.set(0, 2.65, 0);
+  campGroup.add(tentInteriorLight);
+
+  let tentFlapsOpen = false;
+  let tentFlapAnim = 0; // 0 = closed, 1 = open
+
+  // B) Cyan Hex-Grid Holographic Perimeter Barrier Fence (open front gateway facing player spawn)
   const fencePosts = 10;
   const fenceRadius = 9.1;
   const postPositions: THREE.Vector3[] = [];
+  const pylonBodyMat = new THREE.MeshStandardMaterial({
+    color: 0x3b434e,
+    roughness: 0.62,
+    metalness: 0.45,
+    flatShading: true,
+  });
+  const pylonMetalMat = new THREE.MeshStandardMaterial({
+    color: 0x6c7582,
+    roughness: 0.34,
+    metalness: 0.78,
+    flatShading: true,
+  });
+  const fenceBarrierMat = new THREE.MeshBasicMaterial({
+    map: createHexFenceBarrierTexture(),
+    color: 0xb8f6ff,
+    transparent: true,
+    opacity: 0.78,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+
   for (let i = 0; i < fencePosts; i++) {
     const ang = (i / fencePosts) * Math.PI * 2 + 0.52;
     const px = Math.cos(ang) * fenceRadius;
     const pz = Math.sin(ang) * fenceRadius;
     postPositions.push(new THREE.Vector3(px, 0, pz));
 
-    const post = new THREE.Mesh(
-      new THREE.BoxGeometry(0.18, 1.18, 0.18),
+    // Armored sci-fi emitter pylon kept at original 1.18m height
+    const pylonGroup = new THREE.Group();
+    pylonGroup.position.set(px, 0, pz);
+    pylonGroup.rotation.y = -ang + Math.PI / 2;
+
+    // Anchored base flange plate + 4 stabilizing ground buttress brackets
+    const footPlate = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.24, 0.29, 0.08, 6),
+      pylonMetalMat
+    );
+    footPlate.position.y = 0.04;
+    pylonGroup.add(footPlate);
+
+    for (const bx of [-0.14, 0.14]) {
+      for (const bz of [-0.14, 0.14]) {
+        const bracket = new THREE.Mesh(
+          new THREE.BoxGeometry(0.055, 0.22, 0.09),
+          pylonMetalMat
+        );
+        bracket.position.set(bx, 0.14, bz);
+        bracket.rotation.x = bz > 0 ? -0.35 : 0.35;
+        pylonGroup.add(bracket);
+      }
+    }
+
+    // Core armored pylon column + tapered top crown cap
+    const column = new THREE.Mesh(
+      new THREE.BoxGeometry(0.21, 1.04, 0.25),
+      pylonBodyMat
+    );
+    column.position.y = 0.58;
+    column.castShadow = true;
+    column.receiveShadow = true;
+    pylonGroup.add(column);
+
+    const topCap = new THREE.Mesh(
+      new THREE.BoxGeometry(0.17, 0.1, 0.2),
+      pylonMetalMat
+    );
+    topCap.position.y = 1.13;
+    pylonGroup.add(topCap);
+
+    // Lower cyan telemetry keypad plate & side power grip bar
+    const panelPlate = new THREE.Mesh(
+      new THREE.BoxGeometry(0.12, 0.18, 0.27),
       frameDarkMat
     );
-    post.position.set(px, 0.59, pz);
-    post.castShadow = true;
-    campGroup.add(post);
+    panelPlate.position.set(0, 0.24, 0);
+    pylonGroup.add(panelPlate);
 
-    const postLed = new THREE.Mesh(
-      new THREE.BoxGeometry(0.2, 0.72, 0.07),
-      holoBrightMat
-    );
-    postLed.position.set(px, 0.62, pz);
-    postLed.rotation.y = -ang;
-    campGroup.add(postLed);
+    // Vertical array of 6 circular cyan emitter lens nodes along pylon emitter faces
+    for (let n = 0; n < 6; n++) {
+      const ny = 0.4 + n * 0.115;
+      const lens = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.028, 0.028, 0.245, 8),
+        holoBrightMat
+      );
+      lens.rotation.z = Math.PI * 0.5;
+      lens.position.set(0, ny, 0);
+      pylonGroup.add(lens);
+    }
+
+    campGroup.add(pylonGroup);
   }
 
   for (let i = 0; i < fencePosts; i++) {
@@ -594,9 +1514,10 @@ export function buildAlienWorld(
     const segLen = pA.distanceTo(pB);
     const segYaw = Math.atan2(pB.x - pA.x, pB.z - pA.z);
 
+    // Same 0.78m height & span hex-grid energy barrier panel
     const panel = new THREE.Mesh(
       new THREE.PlaneGeometry(segLen, 0.78),
-      holoCyanMat
+      fenceBarrierMat
     );
     panel.position.set(mid.x, 0.62, mid.z);
     panel.rotation.y = segYaw + Math.PI / 2;
@@ -609,6 +1530,14 @@ export function buildAlienWorld(
     topRail.position.set(mid.x, 1.0, mid.z);
     topRail.rotation.y = segYaw;
     campGroup.add(topRail);
+
+    const botRail = new THREE.Mesh(
+      new THREE.BoxGeometry(0.028, 0.028, segLen),
+      holoBrightMat
+    );
+    botRail.position.set(mid.x, 0.24, mid.z);
+    botRail.rotation.y = segYaw;
+    campGroup.add(botRail);
   }
 
   // C) Holographic Terrain Map Table (front-left)
@@ -715,55 +1644,615 @@ export function buildAlienWorld(
   rackGroup.add(rackedBow);
   campGroup.add(rackGroup);
 
-  // Stacked Military Pelican Supply Crates around tent & table
+  // Stacked Armored Tactical Military Supply Crates (charcoal shell, steel straps, biometric keypad & hazard decals)
+  const crateBodyMat = new THREE.MeshStandardMaterial({
+    color: 0x383e47,
+    roughness: 0.72,
+    metalness: 0.24,
+    flatShading: true,
+  });
+  const crateStrapMat = new THREE.MeshStandardMaterial({
+    color: 0x6c7582,
+    roughness: 0.36,
+    metalness: 0.78,
+    flatShading: true,
+  });
+  const crateDarkGripMat = new THREE.MeshStandardMaterial({
+    color: 0x1d2128,
+    roughness: 0.88,
+    metalness: 0.15,
+    flatShading: true,
+  });
+  const crateKeypadMat = new THREE.MeshBasicMaterial({
+    map: createMilitaryCratePanelTexture(),
+  });
+  const crateHazardMat = new THREE.MeshStandardMaterial({
+    map: createHazardStripeTexture(),
+    roughness: 0.78,
+    metalness: 0.15,
+  });
+
   const crateSpecs: [number, number, number, number, number, number, number][] = [
-    [-0.1, 0.35, 3.85, 1.35, 0.7, 0.78, 0.05],
-    [-0.05, 0.92, 3.85, 0.95, 0.45, 0.58, -0.08],
+    [-2.05, 0.35, 3.45, 1.35, 0.7, 0.78, 0.35],
+    [-2.0, 0.92, 3.45, 0.95, 0.45, 0.58, 0.22],
     [-3.1, 0.32, 5.5, 1.1, 0.64, 0.68, 0.32],
-    [3.35, 0.32, 4.9, 1.15, 0.64, 0.72, -0.45],
-    [-6.2, 0.42, 1.6, 1.4, 0.84, 0.85, 0.2],
+    [5.85, 0.32, 4.85, 1.15, 0.64, 0.72, -0.65],
   ];
   for (const [cx, cy, cz, sx, sy, sz, ry] of crateSpecs) {
-    const c = new THREE.Mesh(
-      new THREE.BoxGeometry(sx, sy, sz),
-      oliveCrateMat
+    const cg = new THREE.Group();
+    cg.position.set(cx, cy, cz);
+    cg.rotation.y = ry;
+
+    // Main armored lower body & upper hinged lid separated by recessed seam
+    const lowerH = sy * 0.72;
+    const lidH = sy * 0.24;
+    const lowerBox = new THREE.Mesh(
+      new THREE.BoxGeometry(sx * 0.96, lowerH, sz * 0.95),
+      crateBodyMat
     );
-    c.position.set(cx, cy, cz);
-    c.rotation.y = ry;
-    c.castShadow = true;
-    c.receiveShadow = true;
-    campGroup.add(c);
+    lowerBox.position.y = -sy * 0.5 + lowerH * 0.5;
+    lowerBox.castShadow = true;
+    lowerBox.receiveShadow = true;
+    cg.add(lowerBox);
+
+    const lidBox = new THREE.Mesh(
+      new THREE.BoxGeometry(sx, lidH, sz),
+      crateBodyMat
+    );
+    lidBox.position.y = sy * 0.5 - lidH * 0.5;
+    lidBox.castShadow = true;
+    lidBox.receiveShadow = true;
+    cg.add(lidBox);
+
+    // Dark recessed seal gasket between lower hull and lid
+    const sealBand = new THREE.Mesh(
+      new THREE.BoxGeometry(sx * 0.98, sy * 0.06, sz * 0.97),
+      crateDarkGripMat
+    );
+    sealBand.position.y = -sy * 0.5 + lowerH + sy * 0.025;
+    cg.add(sealBand);
+
+    // Raised armor center plate on lid top
+    const topPlate = new THREE.Mesh(
+      new THREE.BoxGeometry(sx * 0.56, sy * 0.04, sz * 0.76),
+      crateBodyMat
+    );
+    topPlate.position.y = sy * 0.5 + sy * 0.015;
+    cg.add(topPlate);
+
+    // Armored corner bumpers (top & bottom)
+    for (const bx of [-sx * 0.45, sx * 0.45]) {
+      for (const bz of [-sz * 0.44, sz * 0.44]) {
+        const topC = new THREE.Mesh(
+          new THREE.BoxGeometry(sx * 0.12, sy * 0.26, sz * 0.14),
+          crateDarkGripMat
+        );
+        topC.position.set(bx, sy * 0.5 - lidH * 0.48, bz);
+        cg.add(topC);
+
+        const botC = new THREE.Mesh(
+          new THREE.BoxGeometry(sx * 0.12, sy * 0.22, sz * 0.14),
+          crateDarkGripMat
+        );
+        botC.position.set(bx, -sy * 0.5 + sy * 0.11, bz);
+        cg.add(botC);
+      }
+    }
+
+    // Dual reinforced gunmetal rib straps wrapping front/top/back + latches
+    for (const rx of [-sx * 0.27, sx * 0.27]) {
+      const topStrap = new THREE.Mesh(
+        new THREE.BoxGeometry(sx * 0.06, sy * 0.055, sz * 1.015),
+        crateStrapMat
+      );
+      topStrap.position.set(rx, sy * 0.5 + sy * 0.01, 0);
+      cg.add(topStrap);
+
+      for (const fz of [sz * 0.49, -sz * 0.49]) {
+        const latch = new THREE.Mesh(
+          new THREE.BoxGeometry(sx * 0.075, sy * 0.26, 0.035),
+          crateStrapMat
+        );
+        latch.position.set(rx, sy * 0.16, fz);
+        cg.add(latch);
+      }
+    }
+
+    // Heavy-duty side bail carry handles
+    for (const side of [-1, 1]) {
+      const rec = new THREE.Mesh(
+        new THREE.BoxGeometry(0.03, sy * 0.26, sz * 0.34),
+        crateDarkGripMat
+      );
+      rec.position.set(side * (sx * 0.48), -sy * 0.04, 0);
+      cg.add(rec);
+
+      const bar = new THREE.Mesh(
+        new THREE.BoxGeometry(0.055, sy * 0.08, sz * 0.28),
+        crateStrapMat
+      );
+      bar.position.set(side * (sx * 0.5), -sy * 0.04, 0);
+      cg.add(bar);
+    }
+
+    // Front recessed angled biometric keypad console + cyan status LED strips
+    const bezel = new THREE.Mesh(
+      new THREE.BoxGeometry(sx * 0.26, sy * 0.26, 0.04),
+      crateDarkGripMat
+    );
+    bezel.position.set(0, -sy * 0.05, sz * 0.48);
+    bezel.rotation.x = -0.22;
+    cg.add(bezel);
+
+    const screen = new THREE.Mesh(
+      new THREE.PlaneGeometry(sx * 0.22, sy * 0.21),
+      crateKeypadMat
+    );
+    screen.position.set(0, -sy * 0.045, sz * 0.502);
+    screen.rotation.x = -0.22;
+    cg.add(screen);
+
+    for (const lx of [-sx * 0.165, sx * 0.165]) {
+      const vLed = new THREE.Mesh(
+        new THREE.BoxGeometry(0.016, sy * 0.14, 0.02),
+        holoBrightMat
+      );
+      vLed.position.set(lx, -sy * 0.05, sz * 0.485);
+      cg.add(vLed);
+    }
+    for (const lx of [-sx * 0.22, sx * 0.22]) {
+      const hLed = new THREE.Mesh(
+        new THREE.BoxGeometry(sx * 0.06, 0.014, 0.02),
+        holoBrightMat
+      );
+      hLed.position.set(lx, sy * 0.06, sz * 0.485);
+      cg.add(hLed);
+    }
+
+    // Yellow-ochre diagonal hazard warning decals near lower front corners
+    for (const hx of [-sx * 0.41, sx * 0.41]) {
+      const haz = new THREE.Mesh(
+        new THREE.PlaneGeometry(sx * 0.1, sy * 0.18),
+        crateHazardMat
+      );
+      haz.position.set(hx, -sy * 0.24, sz * 0.478);
+      cg.add(haz);
+    }
+
+    campGroup.add(cg);
   }
 
-  // E) Field Campfire Stove Burner & Flickering Flame (front-right)
-  const stoveBase = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.28, 0.34, 0.42, 10),
-    frameDarkMat
-  );
-  stoveBase.position.set(2.35, 0.21, 5.25);
-  campGroup.add(stoveBase);
+  // E) Alien Basalt-Ring Fire Pit, Mycelial Logs, Shelf Mushrooms & Tri-Color Flame
+  const fireX = 3.4;
+  const fireZ = 6.16;
+  const firePitGroup = new THREE.Group();
+  firePitGroup.position.set(fireX, 0, fireZ);
 
-  const stoveFlame = new THREE.Mesh(
-    new THREE.ConeGeometry(0.18, 0.46, 7),
-    new THREE.MeshBasicMaterial({ color: 0xff8a2b })
-  );
-  stoveFlame.position.set(2.35, 0.58, 5.25);
-  campGroup.add(stoveFlame);
+  const pitStoneMat = new THREE.MeshStandardMaterial({
+    color: 0x5c636e,
+    roughness: 0.9,
+    metalness: 0.14,
+    flatShading: true,
+  });
+  const charredLogMat = new THREE.MeshStandardMaterial({
+    color: 0x382b24,
+    roughness: 0.92,
+    flatShading: true,
+  });
+  const ashBedMat = new THREE.MeshStandardMaterial({
+    color: 0x1c1720,
+    roughness: 0.96,
+    flatShading: true,
+  });
+  const mycelialCyanMat = new THREE.MeshStandardMaterial({
+    color: 0x62f4ff,
+    emissive: 0x30d8ff,
+    emissiveIntensity: 0.85,
+    roughness: 0.3,
+    flatShading: true,
+  });
+  const shelfShroomVioletMat = new THREE.MeshStandardMaterial({
+    color: 0x9b76ff,
+    emissive: 0x6c42e8,
+    emissiveIntensity: 0.72,
+    roughness: 0.35,
+    flatShading: true,
+  });
+  const emberBedMat = new THREE.MeshBasicMaterial({ color: 0xb96cff });
 
-  // F) Satellite Comms Relay Dish (left side)
-  const dishMast = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.05, 0.07, 1.95, 6),
+  // Charred ash center bed & glowing coal embers
+  const ashBed = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.56, 0.62, 0.05, 14),
+    ashBedMat
+  );
+  ashBed.position.y = 0.025;
+  ashBed.receiveShadow = true;
+  firePitGroup.add(ashBed);
+
+  for (let e = 0; e < 16; e++) {
+    const a = (e / 16) * Math.PI * 2 + e * 0.41;
+    const r = 0.08 + ((e * 7) % 10) * 0.038;
+    const coal = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.036 + (e % 3) * 0.015, 0),
+      e % 3 === 0 ? mycelialCyanMat : emberBedMat
+    );
+    coal.scale.set(1.2, 0.55, 1.0);
+    coal.position.set(Math.cos(a) * r, 0.055, Math.sin(a) * r);
+    firePitGroup.add(coal);
+  }
+
+  // Ring of 12 jagged basalt perimeter boulders (some with faint glowing mineral fissures)
+  for (let i = 0; i < 12; i++) {
+    const ang = (i / 12) * Math.PI * 2 + 0.14;
+    const rad = 0.66 + ((i * 3) % 4) * 0.025;
+    const sRad = 0.175 + (i % 3) * 0.032;
+    const stone = new THREE.Mesh(
+      new THREE.DodecahedronGeometry(sRad, 0),
+      pitStoneMat
+    );
+    stone.scale.set(1.12, 0.82 + (i % 2) * 0.16, 1.04);
+    stone.position.set(Math.cos(ang) * rad, sRad * 0.46, Math.sin(ang) * rad);
+    stone.rotation.set(i * 0.7, ang + i * 0.4, i * 0.3);
+    stone.castShadow = true;
+    stone.receiveShadow = true;
+    firePitGroup.add(stone);
+
+    if (i % 3 === 0) {
+      const fissure = new THREE.Mesh(
+        new THREE.BoxGeometry(0.09, 0.014, 0.018),
+        i % 2 === 0 ? mycelialCyanMat : emberBedMat
+      );
+      fissure.position.set(
+        Math.cos(ang) * (rad + sRad * 0.62),
+        sRad * 0.55,
+        Math.sin(ang) * (rad + sRad * 0.62)
+      );
+      fissure.rotation.set(0.3, -ang, 0.5);
+      firePitGroup.add(fissure);
+    }
+  }
+
+  // Teepee stack of 5 charred alien logs with glowing mycelial veins & shelf mushrooms
+  for (let l = 0; l < 5; l++) {
+    const ang = (l / 5) * Math.PI * 2 + 0.32;
+    const logGroup = new THREE.Group();
+    logGroup.rotation.y = ang;
+
+    const logBody = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.062, 0.086, 0.78, 7),
+      charredLogMat
+    );
+    logBody.castShadow = true;
+    logGroup.add(logBody);
+
+    // Glowing cyan mycelial vein streaks near cooler base of log
+    for (let v = 0; v < 2; v++) {
+      const vein = new THREE.Mesh(
+        new THREE.BoxGeometry(0.014, 0.32, 0.018),
+        mycelialCyanMat
+      );
+      vein.position.set(v === 0 ? 0.065 : -0.055, -0.14, v === 0 ? 0.03 : -0.03);
+      vein.rotation.z = v === 0 ? 0.18 : -0.22;
+      logGroup.add(vein);
+    }
+
+    // Miniature shelf mushroom caps growing on outer lower wood
+    for (let m = 0; m < 3; m++) {
+      const capR = 0.032 + (m % 2) * 0.018;
+      const cap = new THREE.Mesh(
+        new THREE.CylinderGeometry(capR, capR * 0.45, 0.02, 7),
+        (l + m) % 2 === 0 ? mycelialCyanMat : shelfShroomVioletMat
+      );
+      cap.position.set(
+        (m - 1) * 0.045,
+        -0.18 + m * 0.085,
+        0.068
+      );
+      cap.rotation.x = 0.45;
+      logGroup.add(cap);
+    }
+
+    // Tilt inward to form teepee pyramid over coal bed
+    logGroup.position.set(Math.sin(ang) * 0.24, 0.24, Math.cos(ang) * 0.24);
+    logGroup.rotation.x = -0.68;
+    firePitGroup.add(logGroup);
+  }
+
+  // Tri-color layered flickering alien fire (cyan core -> amethyst-violet body -> amber flame tips)
+  const stoveFlame = new THREE.Group();
+  stoveFlame.position.set(0, 0.22, 0);
+
+  const flameCyanMat = new THREE.MeshBasicMaterial({
+    color: 0x62f6ff,
+    transparent: true,
+    opacity: 0.9,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const flameVioletMat = new THREE.MeshBasicMaterial({
+    color: 0x9b5eff,
+    transparent: true,
+    opacity: 0.78,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const flamePeachMat = new THREE.MeshBasicMaterial({
+    color: 0xff944d,
+    transparent: true,
+    opacity: 0.72,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+
+  const cyanCore = new THREE.Mesh(
+    new THREE.ConeGeometry(0.16, 0.48, 7),
+    flameCyanMat
+  );
+  cyanCore.position.y = 0.22;
+  stoveFlame.add(cyanCore);
+
+  for (let f = 0; f < 4; f++) {
+    const fa = (f / 4) * Math.PI * 2;
+    const violetTongue = new THREE.Mesh(
+      new THREE.ConeGeometry(0.12, 0.68 + (f % 2) * 0.14, 6),
+      flameVioletMat
+    );
+    violetTongue.position.set(Math.cos(fa) * 0.06, 0.36, Math.sin(fa) * 0.06);
+    violetTongue.rotation.z = (f % 2 === 0 ? 1 : -1) * 0.1;
+    stoveFlame.add(violetTongue);
+  }
+
+  for (let f = 0; f < 3; f++) {
+    const fa = (f / 3) * Math.PI * 2 + 0.5;
+    const tipTongue = new THREE.Mesh(
+      new THREE.ConeGeometry(0.08, 0.52, 5),
+      flamePeachMat
+    );
+    tipTongue.position.set(Math.cos(fa) * 0.09, 0.42, Math.sin(fa) * 0.09);
+    tipTongue.rotation.x = 0.12;
+    stoveFlame.add(tipTongue);
+  }
+  firePitGroup.add(stoveFlame);
+
+  // Rising glowing campfire embers (cyan, violet & amber sparks)
+  const fireEmberCount = 26;
+  const fireEmberPos = new Float32Array(fireEmberCount * 3);
+  const fireEmberCols = new Float32Array(fireEmberCount * 3);
+  const emberPal = [
+    new THREE.Color(0x66f8ff),
+    new THREE.Color(0xb46cff),
+    new THREE.Color(0xff9c52),
+  ];
+  for (let i = 0; i < fireEmberCount; i++) {
+    fireEmberPos[i * 3] = (rand() - 0.5) * 0.38;
+    fireEmberPos[i * 3 + 1] = 0.2 + rand() * 1.45;
+    fireEmberPos[i * 3 + 2] = (rand() - 0.5) * 0.38;
+    const ec = emberPal[i % emberPal.length];
+    fireEmberCols[i * 3] = ec.r;
+    fireEmberCols[i * 3 + 1] = ec.g;
+    fireEmberCols[i * 3 + 2] = ec.b;
+  }
+  const fireEmberGeo = new THREE.BufferGeometry();
+  fireEmberGeo.setAttribute('position', new THREE.BufferAttribute(fireEmberPos, 3));
+  fireEmberGeo.setAttribute('color', new THREE.BufferAttribute(fireEmberCols, 3));
+  const fireEmbers = new THREE.Points(
+    fireEmberGeo,
+    new THREE.PointsMaterial({
+      size: 0.055,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    })
+  );
+  firePitGroup.add(fireEmbers);
+
+  const firePitLight = new THREE.PointLight(0x9a8cff, 2.2, 16, 1.5);
+  firePitLight.position.set(0, 0.72, 0);
+  firePitGroup.add(firePitLight);
+
+  campGroup.add(firePitGroup);
+
+  // F) Sci-Fi Tactical Satellite Comms & Tracking Radar Relay Station (left side)
+  const radarGroup = new THREE.Group();
+  radarGroup.position.set(-6.15, 0, 1.55);
+  radarGroup.rotation.y = 0.48;
+
+  const radarChassisMat = new THREE.MeshStandardMaterial({
+    color: 0x353f4b,
+    roughness: 0.68,
+    metalness: 0.42,
+    flatShading: true,
+  });
+  const dishAlloyMat = new THREE.MeshStandardMaterial({
+    color: 0x8d99a8,
+    roughness: 0.32,
+    metalness: 0.74,
+    flatShading: true,
+    side: THREE.DoubleSide,
+  });
+  const radarMetalMat = new THREE.MeshStandardMaterial({
+    color: 0x5c6674,
+    roughness: 0.38,
+    metalness: 0.76,
+    flatShading: true,
+  });
+  const radarBeaconMat = new THREE.MeshBasicMaterial({ color: 0xff4c5b });
+
+  // Armored ground comms terminal chassis + cooling grilles + telemetry screen
+  const relayBase = new THREE.Mesh(
+    new THREE.BoxGeometry(1.08, 0.74, 0.78),
+    radarChassisMat
+  );
+  relayBase.position.y = 0.37;
+  relayBase.castShadow = true;
+  relayBase.receiveShadow = true;
+  radarGroup.add(relayBase);
+
+  for (const bx of [-0.5, 0.5]) {
+    for (const bz of [-0.35, 0.35]) {
+      const bumper = new THREE.Mesh(
+        new THREE.BoxGeometry(0.14, 0.78, 0.14),
+        radarMetalMat
+      );
+      bumper.position.set(bx, 0.39, bz);
+      radarGroup.add(bumper);
+    }
+  }
+
+  // Front cyan holographic telemetry monitor & power indicators
+  const telemetryPanel = new THREE.Mesh(
+    new THREE.BoxGeometry(0.48, 0.24, 0.04),
     frameDarkMat
   );
-  dishMast.position.set(-6.5, 1.35, 1.4);
-  campGroup.add(dishMast);
-  const dishBowl = new THREE.Mesh(
-    new THREE.SphereGeometry(0.45, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.4),
+  telemetryPanel.position.set(-0.14, 0.48, 0.39);
+  radarGroup.add(telemetryPanel);
+  const telemetryScreen = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.4, 0.17),
+    holoBrightMat
+  );
+  telemetryScreen.position.set(-0.14, 0.48, 0.415);
+  radarGroup.add(telemetryScreen);
+
+  const ventBlock = new THREE.Mesh(
+    new THREE.BoxGeometry(0.28, 0.32, 0.04),
     frameDarkMat
   );
-  dishBowl.position.set(-6.1, 1.55, 1.7);
-  dishBowl.rotation.set(0.85, 0.4, 0);
-  campGroup.add(dishBowl);
+  ventBlock.position.set(0.32, 0.38, 0.39);
+  radarGroup.add(ventBlock);
+
+  // Flanking tall secondary whip comms antenna mast with blinking warning beacon
+  const whipMast = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.018, 0.036, 1.95, 6),
+    radarMetalMat
+  );
+  whipMast.position.set(-0.42, 1.7, -0.26);
+  radarGroup.add(whipMast);
+  const whipBeacon = new THREE.Mesh(
+    new THREE.SphereGeometry(0.048, 8, 6),
+    radarBeaconMat
+  );
+  whipBeacon.position.set(-0.42, 2.7, -0.26);
+  radarGroup.add(whipBeacon);
+
+  // Tripod pedestal mount + motorized azimuth turret on top of console
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2 + 0.35;
+    const strut = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.025, 0.035, 0.56, 6),
+      radarMetalMat
+    );
+    strut.position.set(Math.cos(a) * 0.16, 0.96, Math.sin(a) * 0.16);
+    strut.rotation.z = Math.cos(a) * 0.34;
+    strut.rotation.x = -Math.sin(a) * 0.34;
+    radarGroup.add(strut);
+  }
+  const azimuthTurret = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.14, 0.18, 0.24, 10),
+    radarChassisMat
+  );
+  azimuthTurret.position.set(0, 1.24, 0);
+  radarGroup.add(azimuthTurret);
+
+  // Motorized sweeping gimbal yoke & parabolic tracking dish head
+  const dishSweepGroup = new THREE.Group();
+  dishSweepGroup.position.set(0, 1.38, 0);
+
+  const yokeBase = new THREE.Mesh(
+    new THREE.BoxGeometry(0.56, 0.08, 0.14),
+    radarMetalMat
+  );
+  dishSweepGroup.add(yokeBase);
+  for (const yx of [-0.25, 0.25]) {
+    const arm = new THREE.Mesh(
+      new THREE.BoxGeometry(0.07, 0.42, 0.12),
+      radarMetalMat
+    );
+    arm.position.set(yx, 0.21, 0);
+    dishSweepGroup.add(arm);
+  }
+
+  // Tilted parabolic dish assembly (lathed dish + rim collar + 3 struts + LNB focal horn)
+  const dishTiltGroup = new THREE.Group();
+  dishTiltGroup.position.set(0, 0.38, 0.04);
+  dishTiltGroup.rotation.x = -0.62; // pitched upward scanning the alien sky
+
+  const dishProfile = [
+    new THREE.Vector2(0.0, 0.0),
+    new THREE.Vector2(0.18, 0.03),
+    new THREE.Vector2(0.42, 0.14),
+    new THREE.Vector2(0.64, 0.31),
+    new THREE.Vector2(0.76, 0.44),
+  ];
+  const dishGeo = new THREE.LatheGeometry(dishProfile, 16);
+  // Rotate so concave dish opens toward +Z when tilted back
+  dishGeo.rotateX(Math.PI * 0.5);
+  const dishBowl = new THREE.Mesh(dishGeo, dishAlloyMat);
+  dishBowl.castShadow = true;
+  dishTiltGroup.add(dishBowl);
+
+  // Outer segmented rim ring + subtle glowing cyan ring trim
+  const dishRim = new THREE.Mesh(
+    new THREE.TorusGeometry(0.76, 0.032, 6, 16),
+    radarMetalMat
+  );
+  dishRim.position.z = 0.44;
+  dishTiltGroup.add(dishRim);
+
+  const dishGlowRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.32, 0.014, 6, 16),
+    holoBrightMat
+  );
+  dishGlowRing.position.z = 0.11;
+  dishTiltGroup.add(dishGlowRing);
+
+  // Rear stabilizer housing & radiator fins
+  const rearHousing = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.18, 0.22, 0.24, 8),
+    radarChassisMat
+  );
+  rearHousing.rotation.x = Math.PI * 0.5;
+  rearHousing.position.z = -0.14;
+  dishTiltGroup.add(rearHousing);
+
+  // 3 feed-horn tripod struts converging on central LNB receiver pod
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2 + Math.PI * 0.5;
+    const pStart = new THREE.Vector3(Math.cos(a) * 0.72, Math.sin(a) * 0.72, 0.43);
+    const pEnd = new THREE.Vector3(0, 0, 0.74);
+    const len = pStart.distanceTo(pEnd);
+    const rod = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.014, 0.018, len, 5),
+      radarMetalMat
+    );
+    rod.position.copy(pStart).add(pEnd).multiplyScalar(0.5);
+    rod.quaternion.setFromUnitVectors(
+      new THREE.Vector3(0, 1, 0),
+      pEnd.clone().sub(pStart).normalize()
+    );
+    dishTiltGroup.add(rod);
+  }
+
+  // Focal LNB transceiver head & glowing cyan beam node
+  const lnbPod = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.06, 0.085, 0.22, 8),
+    radarChassisMat
+  );
+  lnbPod.rotation.x = Math.PI * 0.5;
+  lnbPod.position.z = 0.74;
+  dishTiltGroup.add(lnbPod);
+
+  const lnbTip = new THREE.Mesh(
+    new THREE.SphereGeometry(0.042, 8, 6),
+    holoBrightMat
+  );
+  lnbTip.position.z = 0.61;
+  dishTiltGroup.add(lnbTip);
+
+  dishSweepGroup.add(dishTiltGroup);
+  radarGroup.add(dishSweepGroup);
+  campGroup.add(radarGroup);
 
   // G) Twin Tripod Floodlight Towers flanking the dome
   for (const [fx, fz] of [
@@ -785,10 +2274,392 @@ export function buildAlienWorld(
     campGroup.add(lampHead);
   }
 
+  // H) Tactical Carbon-Frame Camping Chair (next to stove fire)
+  const slateFabricMat = new THREE.MeshStandardMaterial({
+    color: 0x3a4350,
+    roughness: 0.82,
+    metalness: 0.12,
+    flatShading: true,
+  });
+  const meshFabricMat = new THREE.MeshStandardMaterial({
+    color: 0x252b34,
+    roughness: 0.9,
+    metalness: 0.08,
+    flatShading: true,
+  });
+  const gunmetalMat = new THREE.MeshStandardMaterial({
+    color: 0x6b7480,
+    roughness: 0.34,
+    metalness: 0.78,
+    flatShading: true,
+  });
+  const carbonPoleMat = new THREE.MeshStandardMaterial({
+    color: 0x1e232b,
+    roughness: 0.45,
+    metalness: 0.42,
+    flatShading: true,
+  });
+
+  const chairGroup = new THREE.Group();
+  chairGroup.position.set(0.32, 0, 6.72);
+  chairGroup.rotation.y = Math.atan2(fireX - 0.32, fireZ - 6.72);
+
+  // 4 stabilizing feet + angled corner legs + metal brackets
+  const legCorners: [number, number][] = [
+    [-0.29, 0.26],
+    [0.29, 0.26],
+    [-0.27, -0.25],
+    [0.27, -0.25],
+  ];
+  for (const [lx, lz] of legCorners) {
+    const foot = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.032, 0.052, 0.038, 8),
+      carbonPoleMat
+    );
+    foot.position.set(lx * 1.08, 0.019, lz * 1.08);
+    chairGroup.add(foot);
+
+    const leg = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.016, 0.018, 0.48, 6),
+      carbonPoleMat
+    );
+    leg.position.set(lx * 1.02, 0.25, lz * 1.02);
+    leg.rotation.z = lx > 0 ? 0.08 : -0.08;
+    chairGroup.add(leg);
+
+    const joint = new THREE.Mesh(
+      new THREE.BoxGeometry(0.048, 0.046, 0.048),
+      gunmetalMat
+    );
+    joint.position.set(lx, 0.46, lz);
+    chairGroup.add(joint);
+  }
+
+  // Front & side X-brace folding struts with central gunmetal pivot plates
+  const makeXBrace = (
+    p1: [number, number, number],
+    p2: [number, number, number],
+    center: [number, number, number]
+  ) => {
+    for (const [a, b] of [
+      [p1, p2],
+      [
+        [p2[0], p1[1], p2[2]],
+        [p1[0], p2[1], p1[2]],
+      ],
+    ]) {
+      const va = new THREE.Vector3(...a);
+      const vb = new THREE.Vector3(...b);
+      const len = va.distanceTo(vb);
+      const strut = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.012, 0.012, len, 6),
+        carbonPoleMat
+      );
+      strut.position.copy(va).add(vb).multiplyScalar(0.5);
+      strut.quaternion.setFromUnitVectors(
+        new THREE.Vector3(0, 1, 0),
+        vb.clone().sub(va).normalize()
+      );
+      chairGroup.add(strut);
+    }
+    const hub = new THREE.Mesh(
+      new THREE.BoxGeometry(0.055, 0.04, 0.055),
+      gunmetalMat
+    );
+    hub.position.set(...center);
+    chairGroup.add(hub);
+  };
+  makeXBrace([-0.28, 0.08, 0.27], [0.28, 0.44, 0.27], [0, 0.26, 0.27]);
+  makeXBrace([-0.29, 0.08, -0.24], [-0.29, 0.44, 0.25], [-0.29, 0.26, 0]);
+  makeXBrace([0.29, 0.08, -0.24], [0.29, 0.44, 0.25], [0.29, 0.26, 0]);
+
+  // Seat cushion + breathable dark mesh center + cyan edge trim
+  const seatBase = new THREE.Mesh(
+    new THREE.BoxGeometry(0.58, 0.048, 0.52),
+    slateFabricMat
+  );
+  seatBase.position.set(0, 0.47, 0.01);
+  seatBase.rotation.x = -0.06;
+  seatBase.castShadow = true;
+  chairGroup.add(seatBase);
+
+  const seatMeshPanel = new THREE.Mesh(
+    new THREE.BoxGeometry(0.42, 0.054, 0.38),
+    meshFabricMat
+  );
+  seatMeshPanel.position.set(0, 0.474, 0.03);
+  seatMeshPanel.rotation.x = -0.06;
+  chairGroup.add(seatMeshPanel);
+
+  for (const sx of [-0.21, 0.21]) {
+    const trim = new THREE.Mesh(
+      new THREE.BoxGeometry(0.014, 0.012, 0.36),
+      holoBrightMat
+    );
+    trim.position.set(sx, 0.498, 0.02);
+    trim.rotation.x = -0.06;
+    chairGroup.add(trim);
+  }
+
+  // Reclined padded tactical backrest + cyan piping strips
+  const backGroup = new THREE.Group();
+  backGroup.position.set(0, 0.48, -0.24);
+  backGroup.rotation.x = -0.22;
+
+  for (const bx of [-0.28, 0.28]) {
+    const pole = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.015, 0.016, 0.62, 6),
+      carbonPoleMat
+    );
+    pole.position.set(bx, 0.31, -0.02);
+    backGroup.add(pole);
+  }
+  const backFabric = new THREE.Mesh(
+    new THREE.BoxGeometry(0.56, 0.6, 0.055),
+    slateFabricMat
+  );
+  backFabric.position.set(0, 0.33, 0);
+  backFabric.castShadow = true;
+  backGroup.add(backFabric);
+
+  const backMeshCenter = new THREE.Mesh(
+    new THREE.BoxGeometry(0.38, 0.38, 0.062),
+    meshFabricMat
+  );
+  backMeshCenter.position.set(0, 0.31, 0.004);
+  backGroup.add(backMeshCenter);
+
+  const headrest = new THREE.Mesh(
+    new THREE.BoxGeometry(0.52, 0.14, 0.075),
+    slateFabricMat
+  );
+  headrest.position.set(0, 0.56, 0.01);
+  backGroup.add(headrest);
+
+  for (const px of [-0.19, 0.19]) {
+    const pipe = new THREE.Mesh(
+      new THREE.BoxGeometry(0.012, 0.26, 0.066),
+      holoBrightMat
+    );
+    pipe.position.set(px, 0.33, 0.005);
+    backGroup.add(pipe);
+  }
+  chairGroup.add(backGroup);
+
+  // Padded armrests, left side utility pocket & right cup-holder
+  for (const ax of [-0.31, 0.31]) {
+    const armSupport = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.014, 0.014, 0.22, 6),
+      carbonPoleMat
+    );
+    armSupport.position.set(ax, 0.58, 0.21);
+    chairGroup.add(armSupport);
+
+    const armPad = new THREE.Mesh(
+      new THREE.BoxGeometry(0.11, 0.04, 0.44),
+      slateFabricMat
+    );
+    armPad.position.set(ax, 0.69, 0.03);
+    armPad.castShadow = true;
+    chairGroup.add(armPad);
+
+    const hinge = new THREE.Mesh(
+      new THREE.BoxGeometry(0.04, 0.05, 0.06),
+      gunmetalMat
+    );
+    hinge.position.set(ax, 0.68, -0.2);
+    chairGroup.add(hinge);
+  }
+  // Side pocket on left arm
+  const armPocket = new THREE.Mesh(
+    new THREE.BoxGeometry(0.05, 0.14, 0.17),
+    meshFabricMat
+  );
+  armPocket.position.set(-0.34, 0.6, 0.06);
+  chairGroup.add(armPocket);
+  // Cup-holder on right arm front
+  const cupHolder = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.052, 0.044, 0.11, 10),
+    meshFabricMat
+  );
+  cupHolder.position.set(0.32, 0.64, 0.2);
+  chairGroup.add(cupHolder);
+  const cupRim = new THREE.Mesh(
+    new THREE.TorusGeometry(0.05, 0.008, 6, 12),
+    gunmetalMat
+  );
+  cupRim.rotation.x = Math.PI / 2;
+  cupRim.position.set(0.32, 0.71, 0.2);
+  chairGroup.add(cupRim);
+
+  campGroup.add(chairGroup);
+
+  // I) Cryogenic Field Cooler (-18°C Digital Display & Overhead Metal Bail Handle)
+  const coolerGroup = new THREE.Group();
+  coolerGroup.position.set(1.24, 0, 7.22);
+  coolerGroup.rotation.y = 2.68;
+
+  const coolerBody = new THREE.Mesh(
+    new THREE.BoxGeometry(0.66, 0.44, 0.46),
+    slateFabricMat
+  );
+  coolerBody.position.y = 0.24;
+  coolerBody.castShadow = true;
+  coolerBody.receiveShadow = true;
+  coolerGroup.add(coolerBody);
+
+  const coolerLid = new THREE.Mesh(
+    new THREE.BoxGeometry(0.68, 0.09, 0.48),
+    slateFabricMat
+  );
+  coolerLid.position.y = 0.48;
+  coolerLid.castShadow = true;
+  coolerGroup.add(coolerLid);
+
+  // Gunmetal corner armor bumpers
+  for (const bx of [-0.31, 0.31]) {
+    for (const bz of [-0.21, 0.21]) {
+      const topBumper = new THREE.Mesh(
+        new THREE.BoxGeometry(0.085, 0.095, 0.085),
+        gunmetalMat
+      );
+      topBumper.position.set(bx, 0.48, bz);
+      coolerGroup.add(topBumper);
+
+      const botBumper = new THREE.Mesh(
+        new THREE.BoxGeometry(0.085, 0.075, 0.085),
+        gunmetalMat
+      );
+      botBumper.position.set(bx, 0.04, bz);
+      coolerGroup.add(botBumper);
+    }
+  }
+
+  // Twin metal compression latches + cyan OLED -18°C front readout
+  for (const lx of [-0.18, 0.18]) {
+    const latch = new THREE.Mesh(
+      new THREE.BoxGeometry(0.055, 0.13, 0.04),
+      gunmetalMat
+    );
+    latch.position.set(lx, 0.42, 0.24);
+    coolerGroup.add(latch);
+  }
+  const coolerScreenTex = createCoolerDisplayTexture();
+  const coolerScreen = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.24, 0.12),
+    new THREE.MeshBasicMaterial({ map: coolerScreenTex })
+  );
+  coolerScreen.position.set(0, 0.34, 0.236);
+  coolerGroup.add(coolerScreen);
+
+  // Front mesh vent intakes & vertical cyan status LEDs
+  for (const vx of [-0.17, 0.17]) {
+    const vent = new THREE.Mesh(
+      new THREE.BoxGeometry(0.11, 0.14, 0.02),
+      meshFabricMat
+    );
+    vent.position.set(vx, 0.17, 0.232);
+    coolerGroup.add(vent);
+  }
+  for (const cx of [-0.29, 0.29]) {
+    const led = new THREE.Mesh(
+      new THREE.BoxGeometry(0.015, 0.11, 0.025),
+      holoBrightMat
+    );
+    led.position.set(cx, 0.21, 0.232);
+    coolerGroup.add(led);
+  }
+
+  // Articulated overhead metal bail handle with textured grip
+  for (const hx of [-0.345, 0.345]) {
+    const arm = new THREE.Mesh(
+      new THREE.BoxGeometry(0.036, 0.32, 0.055),
+      gunmetalMat
+    );
+    arm.position.set(hx, 0.56, 0);
+    coolerGroup.add(arm);
+  }
+  const topBar = new THREE.Mesh(
+    new THREE.BoxGeometry(0.72, 0.042, 0.055),
+    gunmetalMat
+  );
+  topBar.position.y = 0.71;
+  coolerGroup.add(topBar);
+  const gripPad = new THREE.Mesh(
+    new THREE.BoxGeometry(0.28, 0.054, 0.068),
+    carbonPoleMat
+  );
+  gripPad.position.y = 0.71;
+  coolerGroup.add(gripPad);
+
+  campGroup.add(coolerGroup);
+
   const campBeacon = new THREE.PointLight(0xffbe66, 2.5, 32, 1.3);
   campBeacon.position.set(OUTPOST_POS.x, campY + 3.2, OUTPOST_POS.z + 2.2);
   scene.add(campBeacon);
   scene.add(campGroup);
+
+  // Camp Outpost Prop Colliders (fence pylons, barrier walls, table, crates, weapon rack, radar, firepit, cooler, cot, desk, chair)
+  const chairYaw = chairGroup.rotation.y;
+  const chairWorldX = OUTPOST_POS.x + 0.32;
+  const chairWorldZ = OUTPOST_POS.z + 6.72;
+  const campChair = {
+    x: chairWorldX,
+    z: chairWorldZ,
+    yaw: chairYaw,
+    standX: chairWorldX + Math.sin(chairYaw) * 0.82,
+    standZ: chairWorldZ + Math.cos(chairYaw) * 0.82,
+  };
+
+  const campBoxColliders: CampBoxCollider[] = [
+    // Holographic terrain map table
+    { x: OUTPOST_POS.x - 4.3, z: OUTPOST_POS.z + 4.4, halfW: 1.15, halfD: 0.72, yaw: 0.45 },
+    // Weapon rack
+    { x: OUTPOST_POS.x + 4.5, z: OUTPOST_POS.z + 3.9, halfW: 0.94, halfD: 0.34, yaw: -0.55 },
+    // Stacked & perimeter armored military crates
+    { x: OUTPOST_POS.x - 2.05, z: OUTPOST_POS.z + 3.45, halfW: 0.68, halfD: 0.4, yaw: 0.35 },
+    { x: OUTPOST_POS.x - 3.1, z: OUTPOST_POS.z + 5.5, halfW: 0.56, halfD: 0.35, yaw: 0.32 },
+    { x: OUTPOST_POS.x + 5.85, z: OUTPOST_POS.z + 4.85, halfW: 0.58, halfD: 0.37, yaw: -0.65 },
+    // Satellite radar comms relay chassis
+    { x: OUTPOST_POS.x - 6.15, z: OUTPOST_POS.z + 1.55, halfW: 0.56, halfD: 0.42, yaw: 0.48 },
+    // Cryogenic -18°C field cooler
+    { x: OUTPOST_POS.x + 1.24, z: OUTPOST_POS.z + 7.22, halfW: 0.35, halfD: 0.25, yaw: 2.68 },
+    // Interior tent sleeping cot & desk crate
+    { x: OUTPOST_POS.x - 1.55, z: OUTPOST_POS.z - 0.85, halfW: 0.49, halfD: 1.04, yaw: 0.32 },
+    { x: OUTPOST_POS.x + 1.42, z: OUTPOST_POS.z - 1.25, halfW: 0.56, halfD: 0.35, yaw: -0.45 },
+    // Tactical camp chair (bypassed only while player is sitting in it)
+    { x: chairWorldX, z: chairWorldZ, halfW: 0.32, halfD: 0.3, yaw: chairYaw, isChair: true },
+  ];
+
+  const campCircleColliders: { x: number; z: number; radius: number }[] = [
+    // Basalt stone-ring campfire pit
+    { x: OUTPOST_POS.x + fireX, z: OUTPOST_POS.z + fireZ, radius: 0.84 },
+    // Twin floodlight tripod poles
+    { x: OUTPOST_POS.x - 4.35, z: OUTPOST_POS.z + 1.95, radius: 0.22 },
+    { x: OUTPOST_POS.x + 4.15, z: OUTPOST_POS.z + 2.05, radius: 0.22 },
+    // Tent doorway arch support posts
+    { x: OUTPOST_POS.x - doorHalfW, z: OUTPOST_POS.z + doorZ, radius: 0.14 },
+    { x: OUTPOST_POS.x + doorHalfW, z: OUTPOST_POS.z + doorZ, radius: 0.14 },
+    // All 10 perimeter fence emitter pylons
+    ...postPositions.map((p) => ({
+      x: OUTPOST_POS.x + p.x,
+      z: OUTPOST_POS.z + p.z,
+      radius: 0.28,
+    })),
+  ];
+
+  // Solid energy barrier fence spans (skip i === 0 to keep front SE gateway open)
+  const campFenceSegments: CampSegmentCollider[] = [];
+  for (let i = 1; i < fencePosts; i++) {
+    const pA = postPositions[i];
+    const pB = postPositions[(i + 1) % fencePosts];
+    campFenceSegments.push({
+      ax: OUTPOST_POS.x + pA.x,
+      az: OUTPOST_POS.z + pA.z,
+      bx: OUTPOST_POS.x + pB.x,
+      bz: OUTPOST_POS.z + pB.z,
+    });
+  }
 
   // 7. Pandora-Style Wind-Swaying Flora & Concealment Bushes
   const floraUniforms: FloraShaderUniforms = {
@@ -801,6 +2672,7 @@ export function buildAlienWorld(
   // A) Tall Bioluminescent Mushroom Trees & Clustered Groves
   const treeCount = 210;
   const trees: TallTree[] = [];
+  const solidObstacles: { x: number; z: number; radius: number }[] = [];
 
   // Flared fibrous stalk profile (rooted bulb -> slender waist -> wide gill flare)
   const stalkProfile = [
@@ -835,38 +2707,44 @@ export function buildAlienWorld(
   ];
   const gillGeo = new THREE.LatheGeometry(gillProfile, 18);
 
-  const stalkTex = createMushroomStalkTexture();
-  const capTex = createMushroomCapTexture();
   const gillTex = createMushroomGillTexture();
+  const variantVariants: readonly (0 | 1 | 2)[] = [0, 1, 2];
 
-  const trunkMat = new THREE.MeshStandardMaterial({
-    map: stalkTex,
-    emissive: 0x2f5f96,
-    emissiveMap: stalkTex,
-    emissiveIntensity: 0.42,
-    roughness: 0.72,
-    flatShading: false,
+  const trunkMats = variantVariants.map((v) => {
+    const sTex = createMushroomStalkTexture(v);
+    return new THREE.MeshStandardMaterial({
+      map: sTex,
+      emissive: v === 0 ? 0x265496 : v === 1 ? 0x1c4688 : 0x183c6e,
+      emissiveMap: sTex,
+      emissiveIntensity: v === 1 ? 0.38 : 0.44,
+      roughness: 0.72,
+      flatShading: false,
+    });
   });
 
-  const capMat = new THREE.MeshStandardMaterial({
-    map: capTex,
-    emissive: 0x5c7eff,
-    emissiveMap: capTex,
-    emissiveIntensity: 0.78,
-    roughness: 0.42,
-    metalness: 0.08,
-    side: THREE.DoubleSide,
-  });
-  applyFloraWindAndCameraFade(capMat, floraUniforms, {
-    swayAmount: 0.042,
-    fadeNearCamera: false,
+  const capMats = variantVariants.map((v) => {
+    const cTex = createMushroomCapTexture(v);
+    const mat = new THREE.MeshStandardMaterial({
+      map: cTex,
+      emissive: v === 0 ? 0x2b62d8 : v === 1 ? 0x3b82e8 : 0x1e56a8,
+      emissiveMap: cTex,
+      emissiveIntensity: v === 0 ? 0.72 : v === 1 ? 0.78 : 0.64,
+      roughness: 0.42,
+      metalness: 0.08,
+      side: THREE.DoubleSide,
+    });
+    applyFloraWindAndCameraFade(mat, floraUniforms, {
+      swayAmount: 0.042,
+      fadeNearCamera: false,
+    });
+    return mat;
   });
 
   const gillMat = new THREE.MeshStandardMaterial({
     map: gillTex,
-    emissive: 0x7beeff,
+    emissive: 0x5ccdff,
     emissiveMap: gillTex,
-    emissiveIntensity: 1.05,
+    emissiveIntensity: 0.96,
     roughness: 0.4,
     side: THREE.DoubleSide,
   });
@@ -875,32 +2753,71 @@ export function buildAlienWorld(
     fadeNearCamera: false,
   });
 
-  const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCount);
-  const capInst = new THREE.InstancedMesh(capGeo, capMat, treeCount);
+  const stalkInstanceToTree: TallTree[][] = [[], [], []];
+  const perVariantTreeMax = Math.ceil(treeCount / 3) + 4;
+  const trunkInsts = variantVariants.map((v) => {
+    const inst = new THREE.InstancedMesh(trunkGeo, trunkMats[v], perVariantTreeMax);
+    inst.castShadow = true;
+    inst.receiveShadow = true;
+    inst.userData = { isStalk: true, variantIdx: v };
+    return inst;
+  });
+  const capInsts = variantVariants.map((v) => {
+    const inst = new THREE.InstancedMesh(capGeo, capMats[v], perVariantTreeMax);
+    inst.castShadow = true;
+    inst.userData = { isCapOrCanopy: true };
+    return inst;
+  });
   const gillInst = new THREE.InstancedMesh(gillGeo, gillMat, treeCount);
-  trunkInst.castShadow = true;
-  trunkInst.receiveShadow = true;
-  capInst.castShadow = true;
+  gillInst.userData = { isCapOrCanopy: true };
 
-  // Companion medium/small mushrooms clustered around tree bases
+  // Companion medium/small mushrooms clustered around tree bases (grouped by texture variant)
   const companionMax = treeCount * 3;
-  const compStalkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, companionMax);
-  const compCapInst = new THREE.InstancedMesh(capGeo, capMat, companionMax);
+  const perVariantCompMax = Math.ceil(companionMax / 3) + 8;
+  const compStalkInsts = variantVariants.map((v) => {
+    const inst = new THREE.InstancedMesh(trunkGeo, trunkMats[v], perVariantCompMax);
+    inst.castShadow = true;
+    inst.userData = { isCapOrCanopy: true };
+    return inst;
+  });
+  const compCapInsts = variantVariants.map((v) => {
+    const inst = new THREE.InstancedMesh(capGeo, capMats[v], perVariantCompMax);
+    inst.castShadow = true;
+    inst.userData = { isCapOrCanopy: true };
+    return inst;
+  });
   const compGillInst = new THREE.InstancedMesh(gillGeo, gillMat, companionMax);
-  compStalkInst.castShadow = true;
-  compCapInst.castShadow = true;
+  compGillInst.userData = { isCapOrCanopy: true };
+
+  const treePlacementMeshes: THREE.Object3D[] = [
+    ...trunkInsts,
+    ...capInsts,
+    gillInst,
+    ...compStalkInsts,
+    ...compCapInsts,
+    compGillInst,
+  ];
 
   const dummy = new THREE.Object3D();
   const compDummy = new THREE.Object3D();
   const capColor = new THREE.Color();
   const gillColor = new THREE.Color();
-  const palette = [
-    { cap: 0x8ae8ff, gill: 0xaef6ff }, // Electric Ice Cyan
-    { cap: 0xc292ff, gill: 0x8de2ff }, // Amethyst Violet + Cyan Gills
-    { cap: 0xf28dff, gill: 0xc7a3ff }, // Bioluminescent Magenta-Lavender
+  const stalkColor = new THREE.Color();
+  // Strictly blue / dark-blue hue & tone spectrum across forest groves
+  const bluePalette = [
+    { cap: 0x62b4ff, gill: 0x8ae2ff, stalk: 0x7cb4eb }, // Bright Cerulean Blue
+    { cap: 0x3b80ed, gill: 0x6ecaff, stalk: 0x6898d8 }, // Royal Cobalt Blue
+    { cap: 0x2658bd, gill: 0x52aff2, stalk: 0x537ab8 }, // Deep Sapphire Blue
+    { cap: 0x1d3f8f, gill: 0x4393db, stalk: 0x46639c }, // Abyssal Midnight Navy
+    { cap: 0x489fe6, gill: 0x7ad6ff, stalk: 0x6ea6d6 }, // Cool Storm Blue
+    { cap: 0x2a66cc, gill: 0x5fb8f5, stalk: 0x5a84c2 }, // Twilight Ocean Blue
+    { cap: 0x173473, gill: 0x3882c9, stalk: 0x3f588c }, // Dark Prussian Blue
+    { cap: 0x52a6eb, gill: 0x8be4ff, stalk: 0x74b2de }, // Glacial Ice-Blue
   ];
   let tPlaced = 0;
   let cPlaced = 0;
+  const tVariantCounts = [0, 0, 0];
+  const cVariantCounts = [0, 0, 0];
 
   const tryPlaceTree = (x: number, z: number, scMin: number, scMax: number): boolean => {
     if (tPlaced >= treeCount) return false;
@@ -912,29 +2829,40 @@ export function buildAlienWorld(
       if (Math.hypot(existing.x - x, existing.z - z) < 9.5) return false;
     }
 
+    const vIdx = tPlaced % 3;
+    const vSlot = tVariantCounts[vIdx];
+    if (vSlot >= perVariantTreeMax) return false;
+
     const sc = scMin + rand() * (scMax - scMin);
     const heightScale = sc * (0.92 + rand() * 0.28);
+    const rotX = (rand() - 0.5) * 0.06;
+    const rotY = rand() * Math.PI * 2;
+    const rotZ = (rand() - 0.5) * 0.06;
     dummy.position.set(x, y - 0.35, z);
-    dummy.rotation.set(
-      (rand() - 0.5) * 0.06,
-      rand() * Math.PI * 2,
-      (rand() - 0.5) * 0.06
-    );
+    dummy.rotation.set(rotX, rotY, rotZ);
     dummy.scale.set(sc, heightScale, sc);
     dummy.updateMatrix();
-    trunkInst.setMatrixAt(tPlaced, dummy.matrix);
-    capInst.setMatrixAt(tPlaced, dummy.matrix);
+    trunkInsts[vIdx].setMatrixAt(vSlot, dummy.matrix);
+    capInsts[vIdx].setMatrixAt(vSlot, dummy.matrix);
     gillInst.setMatrixAt(tPlaced, dummy.matrix);
 
-    const pal = palette[tPlaced % palette.length];
-    capColor.setHex(pal.cap);
-    gillColor.setHex(pal.gill);
-    capInst.setColorAt(tPlaced, capColor);
+    const pal = bluePalette[Math.floor(rand() * bluePalette.length)];
+    const toneScale = 0.82 + rand() * 0.34;
+    capColor.setHex(pal.cap).multiplyScalar(toneScale);
+    gillColor.setHex(pal.gill).multiplyScalar(0.86 + rand() * 0.26);
+    stalkColor.setHex(pal.stalk).multiplyScalar(0.85 + rand() * 0.3);
+    trunkInsts[vIdx].setColorAt(vSlot, stalkColor);
+    capInsts[vIdx].setColorAt(vSlot, capColor);
     gillInst.setColorAt(tPlaced, gillColor);
+    tVariantCounts[vIdx]++;
 
     // Spawn 2-3 companion mushrooms sprouting around the giant stalk base
     const clusterCount = 2 + (tPlaced % 2);
     for (let k = 0; k < clusterCount && cPlaced < companionMax; k++) {
+      const cvIdx = (vIdx + k) % 3;
+      const cvSlot = cVariantCounts[cvIdx];
+      if (cvSlot >= perVariantCompMax) continue;
+
       const ang = rand() * Math.PI * 2;
       const offsetDist = (1.6 + rand() * 2.4) * sc;
       const cx = x + Math.cos(ang) * offsetDist;
@@ -952,29 +2880,43 @@ export function buildAlienWorld(
       );
       compDummy.scale.set(cSc, cH, cSc);
       compDummy.updateMatrix();
-      compStalkInst.setMatrixAt(cPlaced, compDummy.matrix);
-      compCapInst.setMatrixAt(cPlaced, compDummy.matrix);
+      compStalkInsts[cvIdx].setMatrixAt(cvSlot, compDummy.matrix);
+      compCapInsts[cvIdx].setMatrixAt(cvSlot, compDummy.matrix);
       compGillInst.setMatrixAt(cPlaced, compDummy.matrix);
 
-      const cPal = palette[(tPlaced + k + 1) % palette.length];
-      capColor.setHex(cPal.cap);
-      gillColor.setHex(cPal.gill);
-      compCapInst.setColorAt(cPlaced, capColor);
+      const cPal = bluePalette[Math.floor(rand() * bluePalette.length)];
+      const cTone = 0.78 + rand() * 0.36;
+      capColor.setHex(cPal.cap).multiplyScalar(cTone);
+      gillColor.setHex(cPal.gill).multiplyScalar(0.84 + rand() * 0.26);
+      stalkColor.setHex(cPal.stalk).multiplyScalar(0.85 + rand() * 0.3);
+      compStalkInsts[cvIdx].setColorAt(cvSlot, stalkColor);
+      compCapInsts[cvIdx].setColorAt(cvSlot, capColor);
       compGillInst.setColorAt(cPlaced, gillColor);
+      cVariantCounts[cvIdx]++;
       cPlaced++;
     }
 
     const totalHeight = 19.0 * heightScale;
     const standHeight = THREE.MathUtils.clamp(6.8 * heightScale, 5.4, 9.2);
-    trees.push({
+    const maxStalkHeight = 12.4 * heightScale;
+    const treeObj: TallTree = {
       id: `tree-${tPlaced}`,
       x,
       y,
       z,
+      rotX,
+      rotY,
+      rotZ,
+      scale: sc,
+      heightScale,
       trunkRadius: 0.74 * sc,
       standHeight,
+      maxStalkHeight,
       totalHeight,
-    });
+    };
+    stalkInstanceToTree[vIdx][vSlot] = treeObj;
+    trees.push(treeObj);
+    solidObstacles.push({ x, z, radius: 0.74 * sc });
     tPlaced++;
     return true;
   };
@@ -995,86 +2937,165 @@ export function buildAlienWorld(
     const z = (rand() - 0.5) * 780;
     tryPlaceTree(x, z, 0.9, 1.45);
   }
-  trunkInst.count = tPlaced;
-  capInst.count = tPlaced;
+  for (let v = 0; v < 3; v++) {
+    trunkInsts[v].count = tVariantCounts[v];
+    capInsts[v].count = tVariantCounts[v];
+    trunkInsts[v].instanceMatrix.needsUpdate = true;
+    capInsts[v].instanceMatrix.needsUpdate = true;
+    if (trunkInsts[v].instanceColor) trunkInsts[v].instanceColor!.needsUpdate = true;
+    if (capInsts[v].instanceColor) capInsts[v].instanceColor!.needsUpdate = true;
+    scene.add(trunkInsts[v]);
+    scene.add(capInsts[v]);
+
+    compStalkInsts[v].count = cVariantCounts[v];
+    compCapInsts[v].count = cVariantCounts[v];
+    compStalkInsts[v].instanceMatrix.needsUpdate = true;
+    compCapInsts[v].instanceMatrix.needsUpdate = true;
+    if (compStalkInsts[v].instanceColor) compStalkInsts[v].instanceColor!.needsUpdate = true;
+    if (compCapInsts[v].instanceColor) compCapInsts[v].instanceColor!.needsUpdate = true;
+    scene.add(compStalkInsts[v]);
+    scene.add(compCapInsts[v]);
+  }
   gillInst.count = tPlaced;
-  trunkInst.instanceMatrix.needsUpdate = true;
-  capInst.instanceMatrix.needsUpdate = true;
   gillInst.instanceMatrix.needsUpdate = true;
-  if (capInst.instanceColor) capInst.instanceColor.needsUpdate = true;
   if (gillInst.instanceColor) gillInst.instanceColor.needsUpdate = true;
-  scene.add(trunkInst);
-  scene.add(capInst);
   scene.add(gillInst);
 
-  compStalkInst.count = cPlaced;
-  compCapInst.count = cPlaced;
   compGillInst.count = cPlaced;
-  compStalkInst.instanceMatrix.needsUpdate = true;
-  compCapInst.instanceMatrix.needsUpdate = true;
   compGillInst.instanceMatrix.needsUpdate = true;
-  if (compCapInst.instanceColor) compCapInst.instanceColor.needsUpdate = true;
   if (compGillInst.instanceColor) compGillInst.instanceColor.needsUpdate = true;
-  scene.add(compStalkInst);
-  scene.add(compCapInst);
   scene.add(compGillInst);
 
-  // B) Concealment Brush / Alien Fern Bushes (sway + fade transparent near camera!)
+  // B) Solid Leafy Alien Hedge Bushes / Shrubs (impassable + fully block animal sightlines!)
   const bushCount = 460;
   const bushes: BushCluster[] = [];
 
-  const bushGeo = new THREE.IcosahedronGeometry(1.45, 1);
-  const bPos = bushGeo.attributes.position as THREE.BufferAttribute;
-  for (let i = 0; i < bPos.count; i++) {
-    const vx = bPos.getX(i);
-    const vy = bPos.getY(i);
-    const vz = bPos.getZ(i);
-    const flare = 1 + Math.max(0, vy) * 0.25;
-    bPos.setXYZ(i, vx * flare * 1.15, (vy + 1.1) * 0.65, vz * flare * 1.15);
+  const hedgeFoliageGeos: THREE.BufferGeometry[] = [];
+  // 7 clustered shrub foliage lobes forming a wide, irregular hedgerow silhouette (no uniform sphere)
+  const lobeSpecs: [number, number, number, number, number, number][] = [
+    [0.0, 0.72, 0.0, 0.92, 0.86, 0.88],
+    [-0.78, 0.52, 0.32, 0.74, 0.66, 0.72],
+    [0.82, 0.56, -0.24, 0.76, 0.68, 0.74],
+    [0.24, 0.48, 0.76, 0.72, 0.62, 0.68],
+    [-0.28, 0.52, -0.78, 0.74, 0.64, 0.7],
+    [-0.45, 1.08, -0.18, 0.62, 0.58, 0.62],
+    [0.42, 1.12, 0.22, 0.58, 0.56, 0.58],
+  ];
+  for (let l = 0; l < lobeSpecs.length; l++) {
+    const [lx, ly, lz, rx, ry, rz] = lobeSpecs[l];
+    const lobe = new THREE.IcosahedronGeometry(0.95, 1);
+    const lPos = lobe.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < lPos.count; i++) {
+      const vx = lPos.getX(i);
+      const vy = lPos.getY(i);
+      const vz = lPos.getZ(i);
+      const crinkle = 0.88 + 0.22 * Math.sin(vx * 5.2 + vz * 4.4 + l * 1.7);
+      lPos.setXYZ(i, vx * rx * crinkle, vy * ry * crinkle, vz * rz * crinkle);
+    }
+    lobe.computeVertexNormals();
+    lobe.translate(lx, ly, lz);
+    hedgeFoliageGeos.push(lobe);
   }
-  bushGeo.computeVertexNormals();
 
+  // 48 outward-splaying diamond leaf sprays all around the shrub for an unmistakable leafy hedge profile
+  for (let k = 0; k < 48; k++) {
+    const tier = k % 4;
+    const ang = (k / 48) * Math.PI * 2 + tier * 0.47;
+    const rad =
+      tier === 0 ? 1.48 : tier === 1 ? 1.32 : tier === 2 ? 1.04 : 0.62;
+    const hY =
+      tier === 0 ? 0.36 : tier === 1 ? 0.74 : tier === 2 ? 1.14 : 1.42;
+
+    const leafLen = tier === 3 ? 0.58 : 0.74;
+    const leafBlade = new THREE.ConeGeometry(0.24, leafLen, 4);
+    leafBlade.scale(1.35, 1.0, 0.16);
+    leafBlade.translate(0, leafLen * 0.42, 0);
+    leafBlade.rotateX(tier === 3 ? 0.32 : 0.78 + (k % 3) * 0.16);
+    leafBlade.rotateZ(((k % 3) - 1) * 0.28);
+    leafBlade.rotateY(ang);
+    leafBlade.translate(
+      Math.sin(ang) * rad,
+      hY + ((k * 3) % 5) * 0.04,
+      Math.cos(ang) * rad
+    );
+    hedgeFoliageGeos.push(leafBlade);
+  }
+  const bushGeo = mergeSimpleGeos(hedgeFoliageGeos);
+
+  // Exposed gnarled woody shrub stems at the base and poking cleanly through leaf gaps
+  const woodStemGeos: THREE.BufferGeometry[] = [];
+  for (let w = 0; w < 9; w++) {
+    const ang = (w / 9) * Math.PI * 2 + 0.3;
+    const stem = new THREE.CylinderGeometry(0.04, 0.09, 1.25, 5);
+    stem.translate(0, 0.55, 0);
+    stem.rotateX(0.32 + (w % 3) * 0.14);
+    stem.rotateY(ang);
+    stem.translate(Math.sin(ang) * 0.42, 0, Math.cos(ang) * 0.42);
+    woodStemGeos.push(stem);
+  }
+  const bushWoodGeo = mergeSimpleGeos(woodStemGeos);
+
+  const hedgeTex = createHedgeFoliageTexture();
   const bushMat = new THREE.MeshStandardMaterial({
-    color: 0x1d6b66,
-    emissive: 0x0c3d42,
-    emissiveIntensity: 0.45,
-    roughness: 0.8,
+    map: hedgeTex,
+    color: 0xc2d0c8,
+    emissive: 0x16221e,
+    emissiveIntensity: 0.34,
+    roughness: 0.76,
     flatShading: true,
+    side: THREE.DoubleSide,
   });
   applyFloraWindAndCameraFade(bushMat, floraUniforms, {
-    swayAmount: 0.14,
-    fadeNearCamera: true,
+    swayAmount: 0.055,
+    fadeNearCamera: false,
+  });
+  const bushWoodMat = new THREE.MeshStandardMaterial({
+    color: 0x5c4c48,
+    roughness: 0.92,
+    flatShading: true,
+  });
+  applyFloraWindAndCameraFade(bushWoodMat, floraUniforms, {
+    swayAmount: 0.03,
+    fadeNearCamera: false,
   });
 
   const bushInst = new THREE.InstancedMesh(bushGeo, bushMat, bushCount);
+  const bushWoodInst = new THREE.InstancedMesh(
+    bushWoodGeo,
+    bushWoodMat,
+    bushCount
+  );
+  bushInst.castShadow = true;
   bushInst.receiveShadow = true;
   const bushTint = new THREE.Color();
   let bPlaced = 0;
 
   const tryPlaceBush = (x: number, z: number): boolean => {
     if (bPlaced >= bushCount) return false;
-    if (Math.hypot(x - OUTPOST_POS.x, z - OUTPOST_POS.z) < 11) return false;
+    if (Math.hypot(x - OUTPOST_POS.x, z - OUTPOST_POS.z) < 12) return false;
     const y = getTerrainHeight(x, z);
     if (y < WATER_LEVEL + 0.4) return false;
 
-    const sc = 0.9 + rand() * 0.7;
-    dummy.position.set(x, y - 0.12, z);
+    const sc = 0.88 + rand() * 0.62;
+    dummy.position.set(x, y - 0.14, z);
     dummy.rotation.set(0, rand() * Math.PI * 2, 0);
-    dummy.scale.set(sc, sc * (0.85 + rand() * 0.4), sc);
+    dummy.scale.set(sc, sc * (0.85 + rand() * 0.35), sc);
     dummy.updateMatrix();
     bushInst.setMatrixAt(bPlaced, dummy.matrix);
+    bushWoodInst.setMatrixAt(bPlaced, dummy.matrix);
 
     bushTint.setHex(
-      bPlaced % 4 === 0 ? 0x2e8b7d : bPlaced % 4 === 1 ? 0x266380 : 0x45408c
+      bPlaced % 3 === 0 ? 0xb8c8c0 : bPlaced % 3 === 1 ? 0xcad6cf : 0xaab4c0
     );
     bushInst.setColorAt(bPlaced, bushTint);
 
-    bushes.push({ x, y, z, radius: 2.25 * sc });
+    // Solid impassable obstacle that blocks player movement & fully blocks animal sightlines!
+    solidObstacles.push({ x, z, radius: 1.72 * sc });
     bPlaced++;
     return true;
   };
 
-  // Seed some brush clusters near the outpost clearing edge for immediate stealth play
+  // Seed some hedge shrub cover clusters near the outpost clearing edge
   for (let i = 0; i < 8; i++) {
     const ang = (i / 8) * Math.PI * 2 + 0.2;
     tryPlaceBush(
@@ -1089,9 +3110,12 @@ export function buildAlienWorld(
     tryPlaceBush(x, z);
   }
   bushInst.count = bPlaced;
+  bushWoodInst.count = bPlaced;
   bushInst.instanceMatrix.needsUpdate = true;
+  bushWoodInst.instanceMatrix.needsUpdate = true;
   if (bushInst.instanceColor) bushInst.instanceColor.needsUpdate = true;
   scene.add(bushInst);
+  scene.add(bushWoodInst);
 
   // C) Bulbous Lavender-Violet Tendril Bushes (walk-through concealment flora)
   const sporePodCount = 280;
@@ -1222,57 +3246,336 @@ export function buildAlienWorld(
   scene.add(podStalkInst);
   scene.add(podBulbInst);
 
-  // D) DRG-style Faceted Mineral & Basalt Outcrops
+  // D) DRG-style Jagged Basalt, Aquamarine/Amethyst Crystal & Stepped Bismuth Outcrops
   const rockCount = 135;
-  const rockGeo = new THREE.DodecahedronGeometry(2.1, 0);
+
+  // Craggy, fractured dark basalt core sculpted with ridge/pit displacement + stone slabs
+  const basaltGeos: THREE.BufferGeometry[] = [];
+  const mainRockCore = new THREE.IcosahedronGeometry(1.78, 2);
+  const mrPos = mainRockCore.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < mrPos.count; i++) {
+    const vx = mrPos.getX(i);
+    const vy = mrPos.getY(i);
+    const vz = mrPos.getZ(i);
+    const ridge =
+      0.86 +
+      0.24 * Math.sin(vx * 2.4 + vy * 1.7) +
+      0.16 * Math.cos(vz * 3.1 - vx * 2.2) -
+      0.11 * Math.abs(Math.sin(vy * 3.8 + vz * 2.9));
+    // Taper slightly toward top crest for a jagged boulder silhouette
+    const crestTaper = vy > 0.25 ? 1.0 - (vy - 0.25) * 0.14 : 1.04;
+    mrPos.setXYZ(
+      i,
+      vx * ridge * crestTaper * 1.06,
+      vy * ridge * 1.24,
+      vz * ridge * crestTaper * 0.96
+    );
+  }
+  mainRockCore.computeVertexNormals();
+  basaltGeos.push(mainRockCore);
+
+  // Add jagged basalt shelf buttresses along flanks
+  const buttressOffsets: [number, number, number, number, number, number][] = [
+    [0.72, -0.42, 0.55, 0.85, 0.95, 0.78],
+    [-0.76, -0.28, 0.42, 0.82, 0.88, 0.74],
+    [0.12, -0.5, -0.78, 0.92, 0.78, 0.82],
+    [-0.35, 0.65, -0.45, 0.72, 0.82, 0.68],
+  ];
+  for (const [bx, by, bz, sx, sy, sz] of buttressOffsets) {
+    const slab = new THREE.DodecahedronGeometry(0.92, 0);
+    slab.scale(sx, sy, sz);
+    slab.rotateX(bx * 0.7);
+    slab.rotateY(bz * 1.1);
+    slab.translate(bx, by, bz);
+    basaltGeos.push(slab);
+  }
+  const rockGeo = mergeSimpleGeos(basaltGeos);
+
+  // Embedded glowing aquamarine-cyan faceted dodecahedral crystal clusters
+  const cyanCrystalGeos: THREE.BufferGeometry[] = [];
+  const cyanPlacements: [number, number, number, number][] = [
+    [-0.12, 1.56, 0.48, 0.36],
+    [0.72, 0.52, 1.18, 0.38],
+    [-0.65, 0.12, 1.26, 0.32],
+    [0.88, -0.82, 1.05, 0.42],
+    [0.58, -0.98, 1.15, 0.25],
+    [1.06, -0.68, 0.94, 0.22],
+    [-0.48, 0.34, 1.32, 0.21],
+    [-0.92, -0.14, 1.12, 0.22],
+    [1.36, 0.28, -0.28, 0.34],
+    [-1.24, 0.44, -0.62, 0.36],
+    [-0.45, -0.78, -1.24, 0.38],
+    [0.24, 0.95, -1.06, 0.31],
+  ];
+  for (let i = 0; i < cyanPlacements.length; i++) {
+    const [cx, cy, cz, cr] = cyanPlacements[i];
+    const gem = new THREE.DodecahedronGeometry(cr, 0);
+    gem.rotateX(i * 0.9);
+    gem.rotateY(i * 1.3);
+    gem.translate(cx, cy, cz);
+    cyanCrystalGeos.push(gem);
+  }
+  const rockCyanGeo = mergeSimpleGeos(cyanCrystalGeos);
+
+  // Embedded deep amethyst-violet faceted crystals beside cyan nodes
+  const amethystGeos: THREE.BufferGeometry[] = [];
+  const amethystPlacements: [number, number, number, number][] = [
+    [0.34, 1.28, 0.72, 0.31],
+    [-0.95, 0.26, 1.06, 0.39],
+    [-0.68, 0.48, 1.14, 0.24],
+    [-0.36, -0.22, 1.34, 0.29],
+    [1.06, 0.84, 0.62, 0.33],
+    [1.15, -0.45, 0.82, 0.34],
+    [-1.12, -0.58, 0.76, 0.32],
+    [-0.82, 0.75, -0.94, 0.34],
+    [0.64, -0.32, -1.16, 0.36],
+    [0.12, 0.42, -1.28, 0.27],
+    [0.42, 0.14, -1.24, 0.21],
+  ];
+  for (let i = 0; i < amethystPlacements.length; i++) {
+    const [ax, ay, az, ar] = amethystPlacements[i];
+    const gem =
+      i % 2 === 0
+        ? new THREE.DodecahedronGeometry(ar, 0)
+        : new THREE.OctahedronGeometry(ar * 1.05, 0);
+    gem.rotateY(i * 1.1);
+    gem.rotateZ(i * 0.7);
+    gem.translate(ax, ay, az);
+    amethystGeos.push(gem);
+  }
+  const rockAmethystGeo = mergeSimpleGeos(amethystGeos);
+
+  // Stepped iridescent bismuth hopper-crystal seams running diagonally across rock faces
+  const bismuthGeos: THREE.BufferGeometry[] = [];
+  for (let s = 0; s < 14; s++) {
+    const t = s / 13 - 0.5;
+    const bx = t * 1.38 + (s % 2 === 0 ? 0.08 : -0.06);
+    const by = t * 1.68 + 0.08;
+    const bz = 1.22 - Math.abs(t) * 0.62;
+    const plate = new THREE.BoxGeometry(
+      0.26 + (s % 3) * 0.07,
+      0.24 + ((s + 1) % 3) * 0.06,
+      0.24
+    );
+    plate.rotateX(0.32);
+    plate.rotateY((s % 2 === 0 ? 0.35 : -0.25) + t * 0.2);
+    plate.rotateZ(0.68);
+    plate.translate(bx, by, bz);
+    bismuthGeos.push(plate);
+  }
+  // Opposite side diagonal bismuth vein
+  for (let s = 0; s < 10; s++) {
+    const t = s / 9 - 0.5;
+    const bx = -t * 1.24;
+    const by = t * 1.42;
+    const bz = -1.16 + Math.abs(t) * 0.5;
+    const plate = new THREE.BoxGeometry(0.24, 0.22, 0.22);
+    plate.rotateX(-0.28);
+    plate.rotateZ(-0.62);
+    plate.translate(bx, by, bz);
+    bismuthGeos.push(plate);
+  }
+  const rockBismuthGeo = mergeSimpleGeos(bismuthGeos);
+
+  const basaltTex = createBasaltRockTexture();
+  const bismuthTex = createBismuthCrystalTexture();
+
   const rockMat = new THREE.MeshStandardMaterial({
-    color: 0x353c54,
+    map: basaltTex,
+    color: 0xa6acb4,
     roughness: 0.85,
-    metalness: 0.15,
+    metalness: 0.12,
     flatShading: true,
   });
+  const rockCyanMat = new THREE.MeshStandardMaterial({
+    color: 0x62f2ff,
+    emissive: 0x1aa6c8,
+    emissiveIntensity: 0.45,
+    roughness: 0.16,
+    metalness: 0.18,
+    flatShading: true,
+  });
+  const rockAmethystMat = new THREE.MeshStandardMaterial({
+    color: 0x8958f2,
+    emissive: 0x4b239c,
+    emissiveIntensity: 0.32,
+    roughness: 0.22,
+    metalness: 0.2,
+    flatShading: true,
+  });
+  const rockBismuthMat = new THREE.MeshStandardMaterial({
+    map: bismuthTex,
+    color: 0xffffff,
+    emissive: 0x2a3b36,
+    emissiveIntensity: 0.26,
+    roughness: 0.22,
+    metalness: 0.84,
+    flatShading: true,
+  });
+
   const rockInst = new THREE.InstancedMesh(rockGeo, rockMat, rockCount);
+  const rockCyanInst = new THREE.InstancedMesh(
+    rockCyanGeo,
+    rockCyanMat,
+    rockCount
+  );
+  const rockAmethystInst = new THREE.InstancedMesh(
+    rockAmethystGeo,
+    rockAmethystMat,
+    rockCount
+  );
+  const rockBismuthInst = new THREE.InstancedMesh(
+    rockBismuthGeo,
+    rockBismuthMat,
+    rockCount
+  );
   rockInst.castShadow = true;
   rockInst.receiveShadow = true;
+  rockCyanInst.castShadow = true;
+  rockAmethystInst.castShadow = true;
   let rPlaced = 0;
-  for (let attempt = 0; attempt < 600 && rPlaced < rockCount; attempt++) {
-    const x = (rand() - 0.5) * 780;
-    const z = (rand() - 0.5) * 780;
-    if (Math.hypot(x - OUTPOST_POS.x, z - OUTPOST_POS.z) < 16) continue;
+
+  const tryPlaceRock = (x: number, z: number): boolean => {
+    if (rPlaced >= rockCount) return false;
+    if (Math.hypot(x - OUTPOST_POS.x, z - OUTPOST_POS.z) < 16) return false;
     const y = getTerrainHeight(x, z);
-    if (y < WATER_LEVEL + 0.2) continue;
-    const sx = 0.7 + rand() * 1.6;
-    const sy = 0.5 + rand() * 1.4;
-    const sz = 0.7 + rand() * 1.6;
-    dummy.position.set(x, y + sy * 0.4, z);
-    dummy.rotation.set(rand() * 2, rand() * 3, rand() * 2);
+    if (y < WATER_LEVEL + 0.25) return false;
+    const sx = 0.78 + rand() * 1.18;
+    const sy = 0.72 + rand() * 1.15;
+    const sz = 0.78 + rand() * 1.18;
+    dummy.position.set(x, y + sy * 0.58, z);
+    dummy.rotation.set(
+      (rand() - 0.5) * 0.38,
+      rand() * Math.PI * 2,
+      (rand() - 0.5) * 0.38
+    );
     dummy.scale.set(sx, sy, sz);
     dummy.updateMatrix();
     rockInst.setMatrixAt(rPlaced, dummy.matrix);
+    rockCyanInst.setMatrixAt(rPlaced, dummy.matrix);
+    rockAmethystInst.setMatrixAt(rPlaced, dummy.matrix);
+    rockBismuthInst.setMatrixAt(rPlaced, dummy.matrix);
+
+    // Solid boulder collision + blocks animal sightlines when crouched behind!
+    solidObstacles.push({ x, z, radius: 1.72 * Math.max(sx, sz) });
     rPlaced++;
+    return true;
+  };
+
+  // Place a few recognizable crystal-basalt boulders near the outpost perimeter
+  for (let i = 0; i < 4; i++) {
+    const ang = (i / 4) * Math.PI * 2 + 0.55;
+    tryPlaceRock(
+      OUTPOST_POS.x + Math.cos(ang) * (18 + rand() * 8),
+      OUTPOST_POS.z + Math.sin(ang) * (18 + rand() * 8)
+    );
+  }
+
+  for (let attempt = 0; attempt < 600 && rPlaced < rockCount; attempt++) {
+    const x = (rand() - 0.5) * 780;
+    const z = (rand() - 0.5) * 780;
+    tryPlaceRock(x, z);
   }
   rockInst.count = rPlaced;
+  rockCyanInst.count = rPlaced;
+  rockAmethystInst.count = rPlaced;
+  rockBismuthInst.count = rPlaced;
   rockInst.instanceMatrix.needsUpdate = true;
+  rockCyanInst.instanceMatrix.needsUpdate = true;
+  rockAmethystInst.instanceMatrix.needsUpdate = true;
+  rockBismuthInst.instanceMatrix.needsUpdate = true;
   scene.add(rockInst);
+  scene.add(rockCyanInst);
+  scene.add(rockAmethystInst);
+  scene.add(rockBismuthInst);
 
-  // 8. Drifting Bioluminescent Spores (Pandora atmosphere)
-  const sporeCount = 320;
+  // E) Low Spiky Cyan/Violet Alien Grass Tufts & Loose Ground Gravel
+  const tuftCount = 950;
+  const tuftBladeGeos: THREE.BufferGeometry[] = [];
+  for (let b = 0; b < 9; b++) {
+    const ang = (b / 9) * Math.PI * 2 + (b % 3) * 0.25;
+    const h = 0.34 + (b % 3) * 0.12;
+    const blade = new THREE.ConeGeometry(0.065, h, 3);
+    blade.scale(1.1, 1.0, 0.28);
+    blade.translate(0, h * 0.45, 0);
+    blade.rotateX(0.32 + (b % 2) * 0.28);
+    blade.rotateY(ang);
+    blade.translate(Math.sin(ang) * 0.12, 0, Math.cos(ang) * 0.12);
+    tuftBladeGeos.push(blade);
+  }
+  const tuftGeo = mergeSimpleGeos(tuftBladeGeos);
+  const tuftMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    emissive: 0x1e3850,
+    emissiveIntensity: 0.42,
+    roughness: 0.6,
+    flatShading: true,
+  });
+  applyFloraWindAndCameraFade(tuftMat, floraUniforms, {
+    swayAmount: 0.085,
+    fadeNearCamera: true,
+  });
+  const tuftInst = new THREE.InstancedMesh(tuftGeo, tuftMat, tuftCount);
+  const tuftColor = new THREE.Color();
+  let tuftPlaced = 0;
+  for (let attempt = 0; attempt < 2600 && tuftPlaced < tuftCount; attempt++) {
+    const x = (rand() - 0.5) * 620;
+    const z = (rand() - 0.5) * 620;
+    if (Math.hypot(x - OUTPOST_POS.x, z - OUTPOST_POS.z) < 9) continue;
+    const y = getTerrainHeight(x, z);
+    if (y < WATER_LEVEL + 0.35) continue;
+    const sc = 0.72 + rand() * 1.15;
+    dummy.position.set(x, y - 0.03, z);
+    dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+    dummy.scale.set(sc, sc * (0.85 + rand() * 0.45), sc);
+    dummy.updateMatrix();
+    tuftInst.setMatrixAt(tuftPlaced, dummy.matrix);
+    tuftColor.setHex(
+      tuftPlaced % 3 === 0 ? 0x45c8ea : tuftPlaced % 3 === 1 ? 0x7c4de0 : 0x3b7fb8
+    );
+    tuftInst.setColorAt(tuftPlaced, tuftColor);
+    tuftPlaced++;
+  }
+  tuftInst.count = tuftPlaced;
+  tuftInst.instanceMatrix.needsUpdate = true;
+  if (tuftInst.instanceColor) tuftInst.instanceColor.needsUpdate = true;
+  scene.add(tuftInst);
+
+  // 8. Drifting Bioluminescent Mushroom / Dandelion Seed Spores (Pandora atmosphere)
+  const sporeCount = 340;
   const sporePositions = new Float32Array(sporeCount * 3);
+  const sporeColors = new Float32Array(sporeCount * 3);
+  const sporePalette = [
+    new THREE.Color(0x7af5ff),
+    new THREE.Color(0xa6fff0),
+    new THREE.Color(0x63d8ff),
+    new THREE.Color(0xd2a8ff),
+  ];
   for (let i = 0; i < sporeCount; i++) {
-    const sx = (rand() - 0.5) * 260;
-    const sz = (rand() - 0.5) * 260;
-    const sy = getTerrainHeight(sx, sz) + 0.8 + rand() * 12;
+    const sx = (rand() - 0.5) * 200;
+    const sz = (rand() - 0.5) * 200;
+    const sy = getTerrainHeight(sx, sz) + 0.9 + rand() * 11;
     sporePositions[i * 3] = sx;
     sporePositions[i * 3 + 1] = sy;
     sporePositions[i * 3 + 2] = sz;
+    const c = sporePalette[i % sporePalette.length];
+    sporeColors[i * 3] = c.r;
+    sporeColors[i * 3 + 1] = c.g;
+    sporeColors[i * 3 + 2] = c.b;
   }
   const sporeGeo = new THREE.BufferGeometry();
   sporeGeo.setAttribute('position', new THREE.BufferAttribute(sporePositions, 3));
+  sporeGeo.setAttribute('color', new THREE.BufferAttribute(sporeColors, 3));
+  const sporeTex = createDandelionSporeTexture();
   const sporeMat = new THREE.PointsMaterial({
-    color: 0x7df9ff,
-    size: 0.42,
+    map: sporeTex,
+    size: 0.78,
+    vertexColors: true,
     transparent: true,
-    opacity: 0.72,
+    opacity: 0.88,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    sizeAttenuation: true,
   });
   const spores = new THREE.Points(sporeGeo, sporeMat);
   scene.add(spores);
@@ -1305,13 +3608,13 @@ export function buildAlienWorld(
   // Fog setup (50%+ longer render/view distance!)
   scene.fog = new THREE.FogExp2(0x162b40, 0.00145);
 
-  const fogColorDay = new THREE.Color(0x214a61);
-  const fogColorDusk = new THREE.Color(0x3a2d54);
-  const fogColorNight = new THREE.Color(0x13223b);
-  const fogColorRain = new THREE.Color(0x182b3a);
+  const fogColorDay = new THREE.Color(0x1b374d);
+  const fogColorDusk = new THREE.Color(0x28264a);
+  const fogColorNight = new THREE.Color(0x101e36);
+  const fogColorRain = new THREE.Color(0x152736);
   const activeFogColor = new THREE.Color();
 
-  let starTimer = 3.0;
+  let starTimer = 1.5;
 
   return {
     skyMesh,
@@ -1322,12 +3625,32 @@ export function buildAlienWorld(
     waterMesh,
     floraUniforms,
     bushes,
+    solidObstacles,
+    campBoxColliders,
+    campCircleColliders,
+    campFenceSegments,
+    campChair,
     trees,
+    treePlacementMeshes,
+    stalkInstanceToTree,
     rainSystem,
     rainPositions,
     spores,
     shootingStars,
     campBeacon,
+    tentDoorPos: { x: OUTPOST_POS.x, z: OUTPOST_POS.z + doorZ },
+    setTentFlapsOpen(open) {
+      tentFlapsOpen = open;
+    },
+    isTentFlapsOpen() {
+      return tentFlapsOpen;
+    },
+    syncNeedZoneVisibility(zones) {
+      for (const z of zones) {
+        const grp = needZoneGroups.get(z.id);
+        if (grp) grp.visible = Boolean(z.discovered);
+      }
+    },
     updateEnvironment(
       dt,
       elapsed,
@@ -1346,21 +3669,45 @@ export function buildAlienWorld(
       floraUniforms.uWindStrength.value = (0.75 + windSpeed * 0.14) * weatherWindBoost;
       floraUniforms.uCameraPos.value.copy(cameraPos);
 
-      // Keep sky dome centered on player
-      skyMesh.position.copy(playerPos);
-      skyMesh.rotation.y = elapsed * 0.003;
-
-      // Day-Night Cycle (0..24h): Sun arc from 5:30 to 19:30
+      // Day-Night Cycle (0..24h): Sun rises at 06:00 East, peaks 12:00, sets 18:00 West; Moon runs opposite
       const sunAngle = ((timeOfDayHours - 6) / 24) * Math.PI * 2;
       const sunY = Math.sin(sunAngle);
       const sunX = Math.cos(sunAngle);
       const daylight = THREE.MathUtils.clamp((sunY + 0.22) / 0.9, 0, 1);
       const twilight = THREE.MathUtils.clamp(1 - Math.abs(sunY) * 3.2, 0, 1);
 
+      // Keep sky dome, celestial sphere & auroras centered on player;
+      // rotate celestial sphere (stars, gas giant, moons) in exact planetary lockstep with Sun & Moon!
+      skyMesh.position.copy(playerPos);
+      skyCelestialGroup.position.copy(playerPos);
+      skyCelestialGroup.rotation.z = sunAngle;
+      skyAuroraGroup.position.copy(playerPos);
+      skyAuroraGroup.rotation.y = Math.sin(elapsed * 0.04) * 0.05;
+      skyOrbitGroup.position.copy(playerPos);
+      planetMesh.rotation.y = elapsed * 0.004;
+
+      // Position live 3D Sun & Moon along the exact same planetary rotation plane
+      skySunGroup.position.set(sunX * 820, sunY * 820, -240);
+      skySunGroup.visible = sunY > -0.14;
+      sunCoreMat.color.setHex(twilight > 0.25 ? 0xff9f68 : 0xffdfad);
+      const weatherSkyFade = weather === 'rain' ? 0.5 : weather === 'mist' ? 0.72 : 1.0;
+      sunCoronaMat.opacity = (0.7 + daylight * 0.3) * weatherSkyFade;
+
+      const moonY = -sunY;
+      const moonX = -sunX;
+      skyMoonGroup.position.set(moonX * 800, moonY * 800, 220);
+      skyMoonGroup.visible = moonY > -0.14;
+      moonHaloMat.opacity = (0.65 + (1 - daylight) * 0.35) * weatherSkyFade;
+      liveMoonMesh.rotation.y = elapsed * 0.01;
+
+      // Subtle day/night shift on stars and auroras while preserving cosmic sky
+      starMat.opacity = (0.48 + (1 - daylight) * 0.52) * weatherSkyFade;
+      auroraMat.opacity = (0.36 + (1 - daylight) * 0.44) * weatherSkyFade;
+
       sunLight.position.set(
         playerPos.x + sunX * 160,
         Math.max(18, sunY * 180),
-        playerPos.z + 65
+        playerPos.z - 50
       );
       sunLight.target.position.copy(playerPos);
       sunLight.target.updateMatrixWorld();
@@ -1371,27 +3718,30 @@ export function buildAlienWorld(
       } else {
         sunLight.color.setHex(0xfff0db);
       }
-      const weatherDim = weather === 'rain' ? 0.68 : weather === 'mist' ? 0.82 : 1.0;
-      sunLight.intensity = (0.18 + daylight * 1.45) * weatherDim;
+      const weatherDim = weather === 'rain' ? 0.74 : weather === 'mist' ? 0.86 : 1.0;
+      // Dim alien sun: daytime illumination is ~30% brighter than night
+      sunLight.intensity = (0.12 + daylight * 0.52) * weatherDim;
 
-      // Moon / Nebula Rim Light (fills in night cleanly so you always see!)
+      // Moon / Nebula Rim Light tracks the live orbital Moon
       moonLight.position.set(
-        playerPos.x - sunX * 130,
-        115,
-        playerPos.z - 80
+        playerPos.x + moonX * 150,
+        Math.max(24, moonY * 170),
+        playerPos.z + 50
       );
-      moonLight.intensity = (0.35 + (1 - daylight) * 0.72) * weatherDim;
+      moonLight.target.position.copy(playerPos);
+      moonLight.target.updateMatrixWorld();
+      moonLight.intensity = (0.68 - daylight * 0.14) * weatherDim;
 
-      // Never-too-dark Night Floor on Hemisphere + Ambient
-      hemiLight.intensity = (0.58 + daylight * 0.45) * (weather === 'rain' ? 0.88 : 1.0);
-      ambientLight.intensity = 0.46 + (1 - daylight) * 0.22;
+      // Perpetual cosmic twilight floor; Day only ~30% brighter than Night
+      hemiLight.intensity = (0.82 + daylight * 0.26) * (weather === 'rain' ? 0.9 : 1.0);
+      ambientLight.intensity = 0.62 + daylight * 0.12;
 
-      // Sky brightness shifts day -> dusk -> luminous cosmic night
-      const skyBrightness = 0.48 + daylight * 0.52;
+      // Skybox stays vibrant & cosmic day and night (~30% brighter during day)
+      const skyBrightness = 0.86 + daylight * 0.26;
       (skyMesh.material as THREE.MeshBasicMaterial).color.setRGB(
-        skyBrightness * 0.92,
+        skyBrightness * 0.94,
         skyBrightness * 0.98,
-        Math.min(1, skyBrightness * 1.08)
+        Math.min(1.18, skyBrightness * 1.05)
       );
 
       // Fog transitions (extended render distance!)
@@ -1403,28 +3753,98 @@ export function buildAlienWorld(
       fog.color.copy(activeFogColor);
       fog.density = weather === 'rain' ? 0.0024 : weather === 'mist' ? 0.0019 : 0.00125;
 
-      // Bioluminescent water shimmer
-      waterMat.emissiveIntensity = 0.35 + (1 - daylight) * 0.45 + Math.sin(elapsed * 1.5) * 0.05;
+      // Animated liquid water surface uniforms (waves, sky Fresnel, sun/moon glints, fog)
+      waterUniforms.uTime.value = elapsed;
+      waterUniforms.uWindDir.value.copy(floraUniforms.uWindDir.value);
+      waterUniforms.uWindStrength.value = floraUniforms.uWindStrength.value;
+      waterUniforms.uCameraPos.value.copy(cameraPos);
+      waterUniforms.uSunDir.value.set(sunX * 820, sunY * 820, -240).normalize();
+      waterUniforms.uMoonDir.value.set(moonX * 800, moonY * 800, 220).normalize();
+      waterUniforms.uDaylight.value = daylight;
+      waterUniforms.uFogColor.value.copy(fog.color);
+      waterUniforms.uFogDensity.value = fog.density;
 
-      // Outpost beacon brighter at night + flickering stove flame & subtle holo-pulse
+      // Outpost beacon & alien firepit flicker + rising sparks & subtle holo-pulse
       campBeacon.intensity = 1.4 + (1 - daylight) * 2.2 + Math.sin(elapsed * 14) * 0.12;
       stoveFlame.scale.set(
         1 + Math.sin(elapsed * 19) * 0.14,
-        1 + Math.cos(elapsed * 23) * 0.2,
+        1 + Math.cos(elapsed * 23) * 0.22,
         1 + Math.sin(elapsed * 17) * 0.14
       );
-      holoCyanMat.opacity = 0.22 + Math.sin(elapsed * 2.4) * 0.04;
+      stoveFlame.rotation.y = elapsed * 2.4;
+      firePitLight.intensity = 1.8 + (1 - daylight) * 1.4 + Math.sin(elapsed * 18) * 0.28;
 
-      // Drifting spores follow local region around player
+      const eAttr = fireEmbers.geometry.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < fireEmberCount; i++) {
+        let ex = eAttr.getX(i) + Math.sin(elapsed * 3.2 + i * 1.9) * 0.18 * dt;
+        let ey = eAttr.getY(i) + (0.65 + (i % 4) * 0.16) * dt;
+        let ez = eAttr.getZ(i) + Math.cos(elapsed * 2.8 + i * 2.3) * 0.18 * dt;
+        if (ey > 1.75) {
+          ey = 0.22;
+          ex = ((i % 7) - 3) * 0.055;
+          ez = (((i * 3) % 7) - 3) * 0.055;
+        }
+        eAttr.setXYZ(i, ex, ey, ez);
+      }
+      eAttr.needsUpdate = true;
+      holoCyanMat.opacity = 0.22 + Math.sin(elapsed * 2.4) * 0.04;
+      fenceBarrierMat.opacity = 0.72 + Math.sin(elapsed * 3.1) * 0.08;
+      dishSweepGroup.rotation.y = Math.sin(elapsed * 0.45) * 0.62;
+      whipBeacon.visible = Math.sin(elapsed * 5.2) > 0;
+
+      // Roll curved canvas tent door cleanly along the exact geodesic dome contour
+      const flapTarget = tentFlapsOpen ? 1 : 0;
+      tentFlapAnim += (flapTarget - tentFlapAnim) * Math.min(1, dt * 6.5);
+      const curtainRemain = Math.max(0.001, 1 - tentFlapAnim);
+      const rollEdgeTheta = THREE.MathUtils.lerp(flapBotTheta, flapTopTheta + 0.01, tentFlapAnim);
+
+      // Clamp vertices cleanly up the curved sphere surface as curtain rolls upward
+      const posAttr = curtainGeo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < posAttr.count; i++) {
+        const vc = curtainVertCoords[i];
+        const th = Math.min(vc.theta, rollEdgeTheta);
+        posAttr.setXYZ(
+          i,
+          -vc.r * Math.cos(vc.phi) * Math.sin(th),
+          vc.r * Math.cos(th),
+          vc.r * Math.sin(vc.phi) * Math.sin(th)
+        );
+      }
+      posAttr.needsUpdate = true;
+      curtainGeo.computeVertexNormals();
+      curtainMesh.visible = tentFlapAnim < 0.985;
+      zipTrack.visible = tentFlapAnim < 0.14;
+
+      // Ride the rolled canvas bundle smoothly along the curved doorway arc & match horizontal chord width
+      const rollR = flapRadius + 0.055;
+      canvasRollHolder.position.set(
+        0,
+        tentCenterY + rollR * Math.cos(rollEdgeTheta),
+        rollR * Math.sin(rollEdgeTheta)
+      );
+      const rollWidthRatio = THREE.MathUtils.clamp(
+        Math.sin(rollEdgeTheta) / Math.sin(flapBotTheta),
+        0.78,
+        1.05
+      );
+      const rollRadScale = 0.28 + (1 - curtainRemain) * 0.85;
+      rollMesh.scale.set(rollRadScale, rollWidthRatio, rollRadScale);
+      rollMesh.rotation.y = -tentFlapAnim * Math.PI * 5;
+
+      // Drifting mushroom/dandelion spores flutter gently in the wind around player
       const sAttr = spores.geometry.attributes.position as THREE.BufferAttribute;
+      const windDx = Math.cos(windAngle) * windSpeed * 0.14;
+      const windDz = Math.sin(windAngle) * windSpeed * 0.14;
       for (let i = 0; i < sporeCount; i++) {
-        let sx = sAttr.getX(i) + Math.cos(windAngle) * windSpeed * 0.12 * dt;
-        let sz = sAttr.getZ(i) + Math.sin(windAngle) * windSpeed * 0.12 * dt;
-        let sy = sAttr.getY(i) + Math.sin(elapsed * 1.2 + i) * 0.25 * dt;
-        if (sx - playerPos.x > 130) sx -= 260;
-        if (sx - playerPos.x < -130) sx += 260;
-        if (sz - playerPos.z > 130) sz -= 260;
-        if (sz - playerPos.z < -130) sz += 260;
+        const flutterX = Math.sin(elapsed * 0.75 + i * 1.9) * 0.14;
+        const flutterZ = Math.cos(elapsed * 0.65 + i * 2.3) * 0.14;
+        let sx = sAttr.getX(i) + (windDx + flutterX) * dt;
+        let sz = sAttr.getZ(i) + (windDz + flutterZ) * dt;
+        let sy = sAttr.getY(i) + Math.sin(elapsed * 1.15 + i * 0.8) * 0.24 * dt;
+        if (sx - playerPos.x > 100) sx -= 200;
+        if (sx - playerPos.x < -100) sx += 200;
+        if (sz - playerPos.z > 100) sz -= 200;
+        if (sz - playerPos.z < -100) sz += 200;
         sAttr.setXYZ(i, sx, sy, sz);
       }
       sAttr.needsUpdate = true;
@@ -1451,10 +3871,10 @@ export function buildAlienWorld(
         rAttr.needsUpdate = true;
       }
 
-      // Occasional Shooting Stars across cosmic skybox
+      // Shooting stars across cosmic skybox (doubled spawn rate)
       starTimer -= dt;
       if (starTimer <= 0) {
-        starTimer = 4 + Math.random() * 8;
+        starTimer = 2 + Math.random() * 4;
         const idle = shootingStars.find((s) => !s.line.visible);
         if (idle) {
           const ang = Math.random() * Math.PI * 2;

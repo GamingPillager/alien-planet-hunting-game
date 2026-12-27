@@ -9,6 +9,7 @@ import {
   SpeciesId,
   TrackNode,
   TrackType,
+  WoundLethality,
 } from './types';
 
 interface VisualTrack {
@@ -17,19 +18,21 @@ interface VisualTrack {
   decal: THREE.Mesh;
   ring: THREE.Mesh;
   chevron: THREE.Mesh;
+  baseScale: number;
 }
 
-const MAX_TRACKS = 260;
+const MAX_TRACKS = 380;
 
 export class TrackManager {
   private scene: THREE.Scene;
   private tracks: VisualTrack[] = [];
   private idCounter = 1;
   private focusedAnimalId: string | null = null;
+  private highlightedAnimalIds = new Set<string>();
   private textures: Record<TrackType, THREE.CanvasTexture>;
   private decalGeo = new THREE.PlaneGeometry(1.15, 1.15);
   private ringGeo = new THREE.RingGeometry(0.45, 0.62, 12);
-  private chevGeo = new THREE.ConeGeometry(0.18, 0.42, 4);
+  private chevGeo = new THREE.ConeGeometry(0.2, 0.52, 4);
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -56,6 +59,39 @@ export class TrackManager {
     return found ? SPECIES_CONFIGS[found.node.speciesId].name : null;
   }
 
+  public spawnBloodSplatter(
+    animalId: string,
+    speciesId: SpeciesId,
+    x: number,
+    z: number,
+    dirX: number,
+    dirZ: number,
+    activity: AnimalActivity,
+    lethality: WoundLethality,
+    bleedRate: number,
+    simTime: number
+  ): void {
+    const scaleByLethality: Record<WoundLethality, number> = {
+      very_lethal: 2.85,
+      medium: 1.95,
+      low: 1.35,
+      non_lethal: 0.82,
+    };
+    this.spawnTrack(
+      animalId,
+      speciesId,
+      'blood',
+      x,
+      z,
+      dirX,
+      dirZ,
+      activity,
+      simTime,
+      bleedRate,
+      scaleByLethality[lethality]
+    );
+  }
+
   public spawnTrack(
     animalId: string,
     speciesId: SpeciesId,
@@ -66,20 +102,20 @@ export class TrackManager {
     dirZ: number,
     activity: AnimalActivity,
     simTime: number,
-    bleedRate?: number
+    bleedRate?: number,
+    baseScale = 1.0
   ): void {
-    // Enforce cap by pruning oldest unfocused tracks first
+    // Enforce cap only on oldest unhighlighted tracks; highlighted/focused trails stay permanent
     if (this.tracks.length >= MAX_TRACKS) {
-      const idx = this.tracks.findIndex((t) => !t.node.focused);
+      const idx = this.tracks.findIndex((t) => !t.node.focused && !t.node.inspected);
       if (idx !== -1) {
         this.removeAt(idx);
-      } else {
-        this.removeAt(0);
       }
     }
 
     const y = getTerrainHeight(x, z) + 0.06;
     const isFocused = this.focusedAnimalId === animalId;
+    const isHighlighted = isFocused || this.highlightedAnimalIds.has(animalId);
     const node: TrackNode = {
       id: `trk-${this.idCounter++}`,
       animalId,
@@ -91,11 +127,11 @@ export class TrackManager {
       dirX,
       dirZ,
       createdAt: simTime,
-      // Normal tracks last 210s unless focused; focused tracks persist until trophy collected!
-      expiresAt: simTime + (type === 'blood' ? 300 : 210),
+      // Tracks are permanent until trophy collection
+      expiresAt: Number.MAX_SAFE_INTEGER,
       activity,
       bleedRate,
-      inspected: isFocused,
+      inspected: isHighlighted,
       focused: isFocused,
     };
 
@@ -104,44 +140,55 @@ export class TrackManager {
     const yaw = Math.atan2(dirX, dirZ);
     group.rotation.y = yaw;
 
-    const baseColor = this.getTrackColor(type, isFocused);
     const decalMat = new THREE.MeshBasicMaterial({
       map: this.textures[type],
-      color: baseColor,
+      color: 0xffffff,
       transparent: true,
-      opacity: isFocused ? 0.96 : 0.72,
+      opacity: 0.26,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -3,
     });
     const decal = new THREE.Mesh(this.decalGeo, decalMat);
+    decal.scale.setScalar(baseScale);
     group.add(decal);
 
     const ringMat = new THREE.MeshBasicMaterial({
-      color: isFocused ? 0xffd24c : type === 'blood' ? 0xff3b5c : 0x52f2ff,
+      color: 0x52f2ff,
       transparent: true,
-      opacity: isFocused ? 0.92 : 0.35,
+      opacity: 0.0,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
     const ring = new THREE.Mesh(this.ringGeo, ringMat);
     ring.position.y = 0.03;
+    ring.scale.setScalar(Math.min(1.85, baseScale));
     group.add(ring);
 
     const chevMat = new THREE.MeshBasicMaterial({
-      color: isFocused ? 0xffd24c : 0x62f5ff,
+      color: 0x62f5ff,
       transparent: true,
-      opacity: isFocused ? 0.92 : 0.3,
+      opacity: 0.0,
     });
     const chevron = new THREE.Mesh(this.chevGeo, chevMat);
-    chevron.position.set(0, 0.14, 0.72);
+    chevron.position.set(0, 0.16, 0.65 * Math.min(1.5, baseScale));
     group.add(chevron);
 
+    const vt: VisualTrack = { node, group, decal, ring, chevron, baseScale };
+    this.refreshTrackVisual(vt);
     this.scene.add(group);
-    this.tracks.push({ node, group, decal, ring, chevron });
+    this.tracks.push(vt);
   }
 
-  private getTrackColor(type: TrackType, focused: boolean): number {
+  private getDullTrackColor(type: TrackType): number {
+    if (type === 'blood') return 0x5e1c24;
+    if (type === 'feed') return 0x355240;
+    if (type === 'bed') return 0x453854;
+    if (type === 'scat') return 0x4b4030;
+    return 0x3f4754;
+  }
+
+  private getGlowingTrackColor(type: TrackType, focused: boolean): number {
     if (focused) return 0xffd24c;
     if (type === 'blood') return 0xff3658;
     if (type === 'feed') return 0x6affad;
@@ -151,28 +198,35 @@ export class TrackManager {
   }
 
   private refreshTrackVisual(vt: VisualTrack): void {
-    const col = this.getTrackColor(vt.node.type, vt.node.focused);
-    (vt.decal.material as THREE.MeshBasicMaterial).color.setHex(col);
-    (vt.decal.material as THREE.MeshBasicMaterial).opacity = vt.node.focused
-      ? 0.98
-      : 0.76;
+    const highlighted = vt.node.inspected || vt.node.focused;
+    const decalMat = vt.decal.material as THREE.MeshBasicMaterial;
+    const ringMat = vt.ring.material as THREE.MeshBasicMaterial;
+    const chevMat = vt.chevron.material as THREE.MeshBasicMaterial;
 
-    const ringCol = vt.node.focused
+    if (!highlighted) {
+      // Very dull and subtle until interacted with ([E])
+      decalMat.color.setHex(this.getDullTrackColor(vt.node.type));
+      decalMat.opacity = vt.node.type === 'blood' ? 0.36 : 0.24;
+      vt.ring.visible = false;
+      vt.chevron.visible = false;
+      return;
+    }
+
+    const glowCol = this.getGlowingTrackColor(vt.node.type, vt.node.focused);
+    decalMat.color.setHex(glowCol);
+    decalMat.opacity = 0.96;
+
+    const guideCol = vt.node.focused
       ? 0xffd24c
       : vt.node.type === 'blood'
-        ? 0xff3b5c
-        : 0x52f2ff;
-    (vt.ring.material as THREE.MeshBasicMaterial).color.setHex(ringCol);
-    (vt.ring.material as THREE.MeshBasicMaterial).opacity = vt.node.focused
-      ? 0.95
-      : vt.node.inspected
-        ? 0.72
-        : 0.32;
-
-    (vt.chevron.material as THREE.MeshBasicMaterial).color.setHex(ringCol);
-    (vt.chevron.material as THREE.MeshBasicMaterial).opacity = vt.node.focused
-      ? 0.95
-      : 0.32;
+        ? 0xff4060
+        : 0x58f4ff;
+    ringMat.color.setHex(guideCol);
+    ringMat.opacity = vt.node.focused ? 0.94 : 0.82;
+    chevMat.color.setHex(guideCol);
+    chevMat.opacity = vt.node.focused ? 0.96 : 0.88;
+    vt.ring.visible = true;
+    vt.chevron.visible = true;
   }
 
   private removeAt(index: number): void {
@@ -185,7 +239,7 @@ export class TrackManager {
   }
 
   /**
-   * Finds the track the player is currently looking at within inspect range.
+   * Finds the track the player is standing near or looking directly at within inspect range.
    */
   public findLookedAtTrack(
     cameraPos: THREE.Vector3,
@@ -203,11 +257,13 @@ export class TrackManager {
         vt.node.z - cameraPos.z
       );
       const dist = toTrack.length();
-      if (dist > maxRange || dist < 0.4) continue;
+      if (dist > maxRange || dist < 0.25) continue;
       toTrack.divideScalar(dist);
       const dot = toTrack.dot(cameraDir);
-      if (dot < 0.94) continue; // within ~20 deg cone of crosshair
-      const score = dist * (1.02 - dot);
+      // Generous close-up cone when running right up to tracks/blood splatters
+      const minDot = dist < 3.6 ? 0.72 : 0.92;
+      if (dot < minDot) continue;
+      const score = dist * (1.04 - dot);
       if (score < bestScore) {
         bestScore = score;
         best = vt;
@@ -216,16 +272,25 @@ export class TrackManager {
     return best;
   }
 
+  /**
+   * Highlights the interacted track and reveals its glowing direction & matching trail!
+   */
   public inspectTrack(trackId: string): TrackNode | null {
-    const vt = this.tracks.find((t) => t.node.id === trackId);
-    if (!vt) return null;
-    vt.node.inspected = true;
-    this.refreshTrackVisual(vt);
-    return vt.node;
+    const target = this.tracks.find((t) => t.node.id === trackId);
+    if (!target) return null;
+    const animalId = target.node.animalId;
+    this.highlightedAnimalIds.add(animalId);
+    for (const vt of this.tracks) {
+      if (vt.node.animalId === animalId) {
+        vt.node.inspected = true;
+        this.refreshTrackVisual(vt);
+      }
+    }
+    return target.node;
   }
 
   /**
-   * Focus/Pin all tracks of this animal so they stay visible indefinitely
+   * Focus/Pin all tracks of this animal so they stay highlighted gold
    * and appear on the Mini-map until the trophy is collected!
    */
   public focusAnimalTracksByTrackId(trackId: string): {
@@ -239,12 +304,19 @@ export class TrackManager {
     const animalId = target.node.animalId;
     const toggleOff = this.focusedAnimalId === animalId;
     this.focusedAnimalId = toggleOff ? null : animalId;
+    if (!toggleOff) {
+      this.highlightedAnimalIds.add(animalId);
+    }
 
     for (const vt of this.tracks) {
-      const shouldFocus = !toggleOff && vt.node.animalId === animalId;
-      vt.node.focused = shouldFocus;
-      if (shouldFocus) vt.node.inspected = true;
-      this.refreshTrackVisual(vt);
+      if (vt.node.animalId === animalId) {
+        vt.node.focused = !toggleOff;
+        if (!toggleOff) vt.node.inspected = true;
+        this.refreshTrackVisual(vt);
+      } else if (vt.node.focused) {
+        vt.node.focused = false;
+        this.refreshTrackVisual(vt);
+      }
     }
 
     return {
@@ -256,9 +328,10 @@ export class TrackManager {
 
   /**
    * Called when the player harvests a downed animal trophy:
-   * Removes all tracks belonging to that animal and clears focus if it was pinned.
+   * Removes all tracks belonging to that animal and clears focus/highlight if it was tracked.
    */
   public clearTracksForAnimal(animalId: string): void {
+    this.highlightedAnimalIds.delete(animalId);
     if (this.focusedAnimalId === animalId) {
       this.focusedAnimalId = null;
     }
@@ -269,18 +342,22 @@ export class TrackManager {
     }
   }
 
-  public update(simTime: number, elapsed: number): void {
+  public clearAllTracks(): void {
+    this.highlightedAnimalIds.clear();
+    this.focusedAnimalId = null;
     for (let i = this.tracks.length - 1; i >= 0; i--) {
-      const vt = this.tracks[i];
-      // Focused tracks NEVER disappear until trophy is collected!
-      if (!vt.node.focused && simTime >= vt.node.expiresAt) {
-        this.removeAt(i);
-        continue;
-      }
+      this.removeAt(i);
+    }
+  }
 
-      if (vt.node.focused) {
-        const pulse = 1 + Math.sin(elapsed * 4.5) * 0.14;
+  public update(_simTime: number, elapsed: number): void {
+    for (const vt of this.tracks) {
+      if (vt.node.inspected || vt.node.focused) {
+        const ringBase = Math.min(1.85, vt.baseScale);
+        const pulse = ringBase * (1 + Math.sin(elapsed * 4.2) * 0.12);
         vt.ring.scale.setScalar(pulse);
+        vt.chevron.position.z =
+          0.65 * Math.min(1.5, vt.baseScale) + Math.sin(elapsed * 5.0) * 0.08;
       }
     }
   }
@@ -315,7 +392,6 @@ export class TrackManager {
     const out: MinimapTrackPoint[] = [];
     for (const vt of this.tracks) {
       const d = Math.hypot(vt.node.x - playerX, vt.node.z - playerZ);
-      // Show all focused tracks on the minimap + nearby inspected tracks
       if (vt.node.focused || (vt.node.inspected && d < maxRadius)) {
         out.push({
           x: vt.node.x,

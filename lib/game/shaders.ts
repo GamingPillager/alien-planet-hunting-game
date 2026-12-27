@@ -74,6 +74,189 @@ export function createDitherPostMaterial(
   });
 }
 
+export interface WaterShaderUniforms {
+  uTime: { value: number };
+  uWindDir: { value: THREE.Vector2 };
+  uWindStrength: { value: number };
+  uCameraPos: { value: THREE.Vector3 };
+  uSunDir: { value: THREE.Vector3 };
+  uMoonDir: { value: THREE.Vector3 };
+  uDaylight: { value: number };
+  uFogColor: { value: THREE.Color };
+  uFogDensity: { value: number };
+}
+
+/**
+ * Animated Pandora-style bioluminescent liquid water shader:
+ * - Multi-octave 3D vertex swells + high-frequency analytical fragment ripples
+ * - Depth-based absorption (translucent aqua shallows -> rich abyssal teal-blue)
+ * - Fresnel sky/aurora reflections & live Sun/Moon specular glints
+ * - Animated underwater caustics and lapping shoreline foam
+ */
+export function createAlienWaterMaterial(
+  uniforms: WaterShaderUniforms
+): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: uniforms as unknown as Record<string, THREE.IUniform>,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    vertexShader: /* glsl */ `
+      attribute float aDepth;
+      uniform float uTime;
+      uniform vec2 uWindDir;
+      uniform float uWindStrength;
+
+      varying float vDepth;
+      varying float vWaveH;
+      varying vec3 vWorldPos;
+      varying vec3 vVertexNormal;
+
+      float waveHeight(vec2 p, float t, vec2 wDir, float wStr) {
+        vec2 d1 = normalize(wDir + vec2(0.25, 0.15));
+        vec2 d2 = vec2(-d1.y, d1.x);
+        float s1 = sin(dot(p, d1) * 0.42 + t * 1.65) * 0.042;
+        float s2 = sin(dot(p, d2) * 0.68 - t * 1.25) * 0.028;
+        float s3 = sin((p.x * 0.95 - p.y * 0.72) + t * 2.1) * 0.018;
+        return (s1 + s2 + s3) * clamp(0.75 + wStr * 0.3, 0.75, 1.5);
+      }
+
+      void main() {
+        vec4 worldBase = modelMatrix * vec4(position, 1.0);
+        float shoreMask = smoothstep(-0.05, 0.85, aDepth);
+        float h = waveHeight(worldBase.xz, uTime, uWindDir, uWindStrength) * shoreMask;
+
+        // Analytical finite-difference normal for vertex swell tilt
+        float eps = 0.45;
+        float hx = waveHeight(worldBase.xz + vec2(eps, 0.0), uTime, uWindDir, uWindStrength) * shoreMask;
+        float hz = waveHeight(worldBase.xz + vec2(0.0, eps), uTime, uWindDir, uWindStrength) * shoreMask;
+        vVertexNormal = normalize(vec3(h - hx, eps, h - hz));
+
+        vec3 displaced = position;
+        displaced.y += h;
+        vec4 worldPos = modelMatrix * vec4(displaced, 1.0);
+
+        vDepth = aDepth;
+        vWaveH = h;
+        vWorldPos = worldPos.xyz;
+        gl_Position = projectionMatrix * viewMatrix * worldPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec2 uWindDir;
+      uniform float uWindStrength;
+      uniform vec3 uCameraPos;
+      uniform vec3 uSunDir;
+      uniform vec3 uMoonDir;
+      uniform float uDaylight;
+      uniform vec3 uFogColor;
+      uniform float uFogDensity;
+
+      varying float vDepth;
+      varying float vWaveH;
+      varying vec3 vWorldPos;
+      varying vec3 vVertexNormal;
+
+      float rippleSurface(vec2 p, float t, vec2 flow) {
+        vec2 p1 = p + flow * (t * 0.72);
+        vec2 p2 = p - vec2(-flow.y, flow.x) * (t * 0.48);
+        float r = 0.0;
+        r += sin(p1.x * 1.45 + p1.y * 0.85 + t * 1.9) * 0.42;
+        r += cos(p2.x * 2.15 - p2.y * 1.75 - t * 2.3) * 0.30;
+        r += sin(p1.x * 3.70 - p1.y * 2.95 + t * 3.1) * 0.16;
+        r += cos(p2.x * 5.60 + p2.y * 4.85 - t * 3.8) * 0.09;
+        return r;
+      }
+
+      float causticPattern(vec2 p, float t) {
+        vec2 uv1 = p * 0.46 + vec2(t * 0.18, -t * 0.14);
+        vec2 uv2 = p * 0.58 + vec2(-t * 0.15, t * 0.21);
+        float a = sin(uv1.x * 2.4 + sin(uv1.y * 2.1 + t)) * cos(uv1.y * 2.5 - t * 0.8);
+        float b = sin(uv2.x * 2.9 - cos(uv2.y * 2.2 - t)) * cos(uv2.y * 2.6 + t * 0.9);
+        float web = 1.0 - abs(a + b) * 0.55;
+        return pow(clamp(web, 0.0, 1.0), 4.2);
+      }
+
+      void main() {
+        // Strictly discard dry-hill fragments buried below ground mesh
+        if (vDepth < -0.18) discard;
+
+        vec2 flow = normalize(uWindDir + vec2(0.35, 0.2));
+        float eps = 0.12;
+        float r0 = rippleSurface(vWorldPos.xz, uTime, flow);
+        float rx = rippleSurface(vWorldPos.xz + vec2(eps, 0.0), uTime, flow);
+        float rz = rippleSurface(vWorldPos.xz + vec2(0.0, eps), uTime, flow);
+
+        float rippleAmp = 0.19 * smoothstep(-0.02, 0.55, vDepth);
+        vec3 rippleN = normalize(vec3((r0 - rx) * rippleAmp, eps, (r0 - rz) * rippleAmp));
+        vec3 N = normalize(mix(vVertexNormal, rippleN, 0.78));
+        if (!gl_FrontFacing) N = -N;
+
+        vec3 V = normalize(uCameraPos - vWorldPos);
+        float NdotV = clamp(dot(N, V), 0.02, 1.0);
+        float fresnel = pow(1.0 - NdotV, 3.1);
+
+        // Depth-based liquid color absorption (aqua shallows -> deep sapphire/cobalt)
+        float depthClean = max(0.0, vDepth);
+        float deepFactor = 1.0 - exp(-depthClean * 0.78);
+        vec3 shallowColor = mix(vec3(0.06, 0.34, 0.44), vec3(0.11, 0.52, 0.64), uDaylight);
+        vec3 deepColor = mix(vec3(0.015, 0.09, 0.18), vec3(0.03, 0.18, 0.30), uDaylight);
+        vec3 bodyColor = mix(shallowColor, deepColor, deepFactor);
+
+        // Animated underwater caustics shimmering in shallow & mid-depth water
+        float causticMask = smoothstep(0.03, 0.35, depthClean) * exp(-depthClean * 0.26);
+        float caustics = causticPattern(vWorldPos.xz, uTime);
+        bodyColor += vec3(0.10, 0.48, 0.58) * caustics * causticMask * 0.55;
+
+        // Sky & bioluminescent aurora reflection on Fresnel grazing angles
+        vec3 R = reflect(-V, N);
+        float skyPitch = clamp(R.y * 0.5 + 0.5, 0.0, 1.0);
+        vec3 horizonReflect = mix(vec3(0.07, 0.18, 0.28), vec3(0.18, 0.34, 0.48), uDaylight);
+        vec3 zenithReflect = mix(vec3(0.03, 0.10, 0.22), vec3(0.09, 0.22, 0.38), uDaylight);
+        float auroraBand = 0.5 + 0.5 * sin(R.x * 5.0 + R.z * 3.5 + uTime * 0.25);
+        vec3 auroraTint = vec3(0.08, 0.36, 0.42) * auroraBand * (1.0 - uDaylight * 0.45);
+        vec3 skyColor = mix(horizonReflect, zenithReflect, skyPitch) + auroraTint;
+
+        vec3 waterCol = mix(bodyColor, skyColor, clamp(0.14 + fresnel * 0.78, 0.0, 0.92));
+
+        // Crisp Sun & Moon specular glints across moving wave ripples
+        vec3 sunDir = normalize(uSunDir);
+        vec3 moonDir = normalize(uMoonDir);
+        float sunSpec = pow(max(dot(R, sunDir), 0.0), 96.0) * step(-0.08, sunDir.y);
+        float moonSpec = pow(max(dot(R, moonDir), 0.0), 68.0) * step(-0.08, moonDir.y);
+        waterCol += vec3(1.0, 0.92, 0.78) * sunSpec * (0.55 + uDaylight * 0.85);
+        waterCol += vec3(0.55, 0.86, 1.0) * moonSpec * (0.85 - uDaylight * 0.35);
+
+        // Animated lapping shoreline foam right along banks & islands
+        float shoreZone = (1.0 - smoothstep(0.02, 0.52, depthClean)) * smoothstep(-0.03, 0.05, vDepth);
+        float lapWave = sin(depthClean * 24.0 - uTime * 2.5 + r0 * 3.2);
+        float foamEdge = smoothstep(0.28, 0.85, shoreZone + lapWave * 0.24 * shoreZone);
+        float bankLine = smoothstep(0.14, 0.01, abs(depthClean - 0.06)) * (0.65 + 0.35 * sin(vWorldPos.x * 1.4 + vWorldPos.z * 1.2 + uTime * 2.2));
+        float foam = clamp(foamEdge * 0.75 + bankLine * 0.55, 0.0, 1.0) * smoothstep(-0.02, 0.03, vDepth);
+        vec3 foamColor = mix(vec3(0.52, 0.85, 0.96), vec3(0.84, 0.96, 1.0), 0.5 + 0.5 * uDaylight);
+        waterCol = mix(waterCol, foamColor, foam * 0.88);
+
+        // Gentle specular sparkle on taller wave crests
+        float crestSparkle = smoothstep(0.035, 0.085, vWaveH) * (0.35 + 0.65 * max(0.0, r0));
+        waterCol += vec3(0.32, 0.72, 0.84) * crestSparkle * 0.25;
+
+        // Smooth shoreline alpha feathering -> rich translucent deep water
+        float edgeAlpha = smoothstep(-0.02, 0.07, vDepth);
+        float bodyAlpha = mix(0.56, 0.93, clamp(deepFactor * 0.75 + fresnel * 0.55, 0.0, 1.0));
+        float finalAlpha = clamp(max(bodyAlpha, foam * 0.92) * edgeAlpha, 0.0, 0.97);
+
+        // Apply scene exponential distance fog
+        float dist = length(uCameraPos - vWorldPos);
+        float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
+        waterCol = mix(waterCol, uFogColor, clamp(fogFactor, 0.0, 1.0));
+
+        gl_FragColor = vec4(waterCol, finalAlpha);
+      }
+    `,
+  });
+}
+
 export interface FloraShaderUniforms {
   uTime: { value: number };
   uWindDir: { value: THREE.Vector2 };

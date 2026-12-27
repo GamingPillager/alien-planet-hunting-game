@@ -3,37 +3,78 @@ import { AnimalEntity, FaunaManager } from './animals';
 import { SoundSynth } from './audio';
 import {
   AMMO_DEFS,
+  ATTACHMENT_DEFS,
+  createDefaultWeaponAttachments,
+  DEFAULT_OWNED_ATTACHMENTS,
   EQUIPMENT_DEFS,
+  getEffectiveWeaponStats,
+  isValidToolbarItemId,
   OUTPOST_POS,
   PERK_DEFS,
   PLAYABLE_LIMIT,
   RENDER_FAR_DISTANCE,
+  STOCK_WEAPON_ATTACHMENTS,
+  TOOLBAR_ITEM_META,
   WEAPON_DEFS,
 } from './config';
+import {
+  applyDeadzone,
+  CLEAN_DEFAULT_GAMEPAD_BINDINGS,
+  GamepadAction,
+  GamepadBindings,
+  getFirstConnectedGamepad,
+  isGamepadButtonDown,
+} from './gamepad';
 import { createDitherPostMaterial } from './shaders';
 import { createNeedZones, getTerrainHeight, WATER_LEVEL } from './terrain';
 import { TrackManager } from './tracking';
 import {
   AmmoTypeId,
+  AttachmentId,
+  AttachmentSlot,
+  CROSSHAIR_OPTIONS,
+  CrosshairStyle,
+  DEFAULT_KEYBINDINGS,
+  DEFAULT_TOOLBAR_SLOTS,
   EquipmentId,
   GameSettings,
   HarvestReport,
   HUDState,
+  KeybindAction,
+  Keybindings,
+  LETHALITY_DISPLAY_NAMES,
   NeedZone,
+  ORGAN_DISPLAY_NAMES,
   PerkId,
   ResolutionPreset,
+  SaveGameData,
+  SaveSummary,
+  SCOPE_RETICLE_OPTIONS,
+  ScopeReticleStyle,
   Stance,
+  TOOLBAR_SLOT_COUNT,
+  ToolbarItemId,
   TreeStandPrompt,
   TrophyMedal,
   VitalOrgan,
+  WeaponAttachmentsState,
   WeaponId,
   WeatherType,
+  WoundLethality,
 } from './types';
-import { BallisticsSystem, buildWeaponViewModels } from './weapons';
+import {
+  BallisticsSystem,
+  buildWeaponViewModels,
+  syncWeaponAttachmentVisuals,
+  updateBowDrawAnimation,
+  updateWeaponReloadAnimation,
+} from './weapons';
 import {
   AlienWorld,
   buildAlienWorld,
   createTreeStandMesh,
+  getTreeStalkRadius,
+  getTreeStandMetrics,
   TallTree,
 } from './world';
 
@@ -45,13 +86,25 @@ const RESOLUTION_SCALES: Record<ResolutionPreset, number> = {
 };
 
 const SETTINGS_STORAGE_KEY = 'xeno_reserve_settings_v1';
+const SAVE_STORAGE_KEY = 'xeno_reserve_save_v1';
 
 export interface EngineCallbacks {
   onHudUpdate: (hud: HUDState) => void;
   onHarvestOpened: (report: HarvestReport) => void;
   onOpenMenu: (
-    menu: 'shop' | 'perks' | 'rest' | 'inventory' | 'settings' | null
+    menu:
+      | 'maps'
+      | 'shop'
+      | 'perks'
+      | 'rest'
+      | 'inventory'
+      | 'settings'
+      | 'pause'
+      | 'field_inventory'
+      | 'field_map'
+      | null
   ) => void;
+  onSaveChanged?: (summary: SaveSummary | null) => void;
 }
 
 export class HuntingGameEngine {
@@ -91,6 +144,7 @@ export class HuntingGameEngine {
   private isSwimming = false;
   private waterDepth = 0;
   private activeTreeStandId: string | null = null;
+  private isSeatedInChair = false;
 
   // Input state
   private keys = new Set<string>();
@@ -99,6 +153,7 @@ export class HuntingGameEngine {
   private fireCooldown = 0;
   private isReloading = false;
   private reloadTimer = 0;
+  private reloadDuration = 1.0;
   private recoilKick = 0;
 
   // World simulation
@@ -117,6 +172,11 @@ export class HuntingGameEngine {
   private harvestCount = 0;
   private ownedWeapons: WeaponId[] = ['viper7', 'binoculars'];
   private activeWeaponId: WeaponId | null = 'viper7';
+  private toolbarSlots: (ToolbarItemId | null)[] = [...DEFAULT_TOOLBAR_SLOTS];
+  private ownedAttachments: AttachmentId[] = [...DEFAULT_OWNED_ATTACHMENTS];
+  private weaponAttachments: WeaponAttachmentsState = createDefaultWeaponAttachments();
+  private isDrawingBow = false;
+  private bowDrawProgress = 0;
   private ownedEquipment: Record<EquipmentId, number> = {
     tree_stand: 0,
     ghillie_cloak: 0,
@@ -125,7 +185,20 @@ export class HuntingGameEngine {
     tree_stand: false,
     ghillie_cloak: false,
   };
-  private deployedStands = new Map<string, { tree: TallTree; mesh: THREE.Group }>();
+  private deployedStands = new Map<
+    string,
+    { tree: TallTree; standHeight: number; trunkRadius: number; mesh: THREE.Group }
+  >();
+  private treeStandInHand = false;
+  private standPreviewGroup: THREE.Group | null = null;
+  private standPreviewKey = '';
+  private standPreviewTarget: {
+    tree: TallTree;
+    standHeight: number;
+    trunkRadius: number;
+  } | null = null;
+  private standPlacementIssue: 'cap' | 'occupied' | null = null;
+  private placementRaycaster = new THREE.Raycaster();
   private activeAmmoByWeapon: Record<WeaponId, AmmoTypeId> = {
     viper7: 'soft_point',
     solstice_bow: 'standard_arrow',
@@ -153,21 +226,39 @@ export class HuntingGameEngine {
     soft_step: 0,
     vital_eye: 0,
     steady_breath: 0,
+    optic_telemetry: 0,
   };
 
   private bannerText: string | null = null;
   private bannerTimer = 0;
-  private hitMarker: { organ: VitalOrgan; time: number } | null = null;
+  private hitMarker: { organ: VitalOrgan; lethality: WoundLethality; time: number } | null = null;
   private pendingHarvestAnimal: AnimalEntity | null = null;
   private settings: GameSettings = {
     resolutionPreset: 'native',
     cameraSensitivity: 1.0,
+    gamepadSensitivity: 1.0,
+    crosshairStyle: 'retro_cross',
+    scopeReticleStyle: 'ballistic_grid',
+    keybindings: { ...DEFAULT_KEYBINDINGS },
+    gamepadBindings: { ...CLEAN_DEFAULT_GAMEPAD_BINDINGS },
   };
+  private gamepadMoveX = 0;
+  private gamepadMoveY = 0;
+  private gamepadSprintHeld = false;
+  private gamepadAimActive = false;
+  private gamepadFireHeld = false;
+  private prevGamepadButtons: boolean[] = [];
+  private connectedPadName: string | null = null;
 
   private rafId = 0;
   private lastFrameMs = 0;
   private hudEmitAccum = 0;
   private disposed = false;
+  private inReserve = false;
+  private menuOpen = true;
+  private intentionalMenuUnlock = false;
+  private lastBlurTime = 0;
+  private autoSaveTimer = 25;
 
   private spotRaycaster = new THREE.Raycaster();
 
@@ -216,17 +307,23 @@ export class HuntingGameEngine {
 
     // Weapon viewmodel mount
     this.viewModels = buildWeaponViewModels();
+    syncWeaponAttachmentVisuals(this.viewModels, this.weaponAttachments);
     this.camera.add(this.weaponMount);
     for (const key of Object.keys(this.viewModels) as WeaponId[]) {
       this.viewModels[key].visible = key === this.activeWeaponId;
       this.weaponMount.add(this.viewModels[key]);
     }
 
-    // Snap player exactly to terrain at spawn
+    // Snap player exactly to terrain at spawn, or auto-load prior expedition save
     this.playerY = getTerrainHeight(this.playerX, this.playerZ);
+    const loadedExisting = this.loadGame(true);
 
     this.bindEvents();
-    this.showBanner('Welcome to Pandora Reserve — Inspect tracks [E] & Pin with [F]');
+    this.showBanner(
+      loadedExisting
+        ? `Restored Saved Expedition — Day ${this.dayCount} (${this.credits}₡)`
+        : 'Welcome to Pandora Reserve — Inspect tracks [E] & Pin with [F]'
+    );
     this.emitHud();
     this.lastFrameMs = performance.now();
     this.loop(this.lastFrameMs);
@@ -237,12 +334,42 @@ export class HuntingGameEngine {
     this.bannerTimer = duration;
   }
 
+  public setReserveState(inReserve: boolean, menuOpen: boolean): void {
+    const wasInReserve = this.inReserve;
+    const wasMenuOpen = this.menuOpen;
+    this.inReserve = inReserve;
+    this.menuOpen = menuOpen;
+    if (menuOpen) {
+      this.keys.clear();
+      this.isAiming = false;
+      if (wasInReserve && !wasMenuOpen) {
+        this.saveGame(true);
+      }
+    }
+    if (wasInReserve && !inReserve) {
+      this.saveGame(true);
+    }
+  }
+
   public requestPointerLock(): void {
     this.audio.initRainLoop();
-    this.renderer.domElement.requestPointerLock();
+    try {
+      const maybePromise = this.renderer.domElement.requestPointerLock() as unknown;
+      if (
+        maybePromise &&
+        typeof (maybePromise as Promise<void>).catch === 'function'
+      ) {
+        (maybePromise as Promise<void>).catch(() => {
+          // Ignore browser pointer-lock cooldown rejections (click canvas resumes look)
+        });
+      }
+    } catch {
+      // Ignore browser pointer-lock errors
+    }
   }
 
   public releasePointerLock(): void {
+    this.intentionalMenuUnlock = true;
     if (document.pointerLockElement) {
       document.exitPointerLock();
     }
@@ -250,6 +377,8 @@ export class HuntingGameEngine {
 
   private bindEvents(): void {
     window.addEventListener('resize', this.onResize);
+    window.addEventListener('blur', this.onWindowBlur);
+    window.addEventListener('beforeunload', this.onBeforeUnload);
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('mousemove', this.onMouseMove);
@@ -257,13 +386,21 @@ export class HuntingGameEngine {
     window.addEventListener('mouseup', this.onMouseUp);
     window.addEventListener('wheel', this.onWheel, { passive: true });
     window.addEventListener('contextmenu', this.onContextMenu);
+    window.addEventListener('gamepadconnected', this.onGamepadConnected);
+    window.addEventListener('gamepaddisconnected', this.onGamepadDisconnected);
+    this.renderer.domElement.addEventListener('click', this.onCanvasClick);
     document.addEventListener('pointerlockchange', this.onPointerLockChange);
   }
 
   public dispose(): void {
+    if (this.inReserve) {
+      this.saveGame(true);
+    }
     this.disposed = true;
     cancelAnimationFrame(this.rafId);
     window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('blur', this.onWindowBlur);
+    window.removeEventListener('beforeunload', this.onBeforeUnload);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('mousemove', this.onMouseMove);
@@ -271,6 +408,9 @@ export class HuntingGameEngine {
     window.removeEventListener('mouseup', this.onMouseUp);
     window.removeEventListener('wheel', this.onWheel);
     window.removeEventListener('contextmenu', this.onContextMenu);
+    window.removeEventListener('gamepadconnected', this.onGamepadConnected);
+    window.removeEventListener('gamepaddisconnected', this.onGamepadDisconnected);
+    this.renderer.domElement.removeEventListener('click', this.onCanvasClick);
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
     this.renderTarget.dispose();
     this.renderer.dispose();
@@ -278,6 +418,380 @@ export class HuntingGameEngine {
       this.container.removeChild(this.renderer.domElement);
     }
   }
+
+  private onWindowBlur = (): void => {
+    this.lastBlurTime = performance.now();
+    this.keys.clear();
+  };
+
+  private onBeforeUnload = (): void => {
+    if (this.inReserve || this.harvestCount > 0 || this.credits !== 450) {
+      this.saveGame(true);
+    }
+  };
+
+  public getSaveSummary(): SaveSummary | null {
+    try {
+      const raw = window.localStorage.getItem(SAVE_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Partial<SaveGameData>;
+      if (parsed.version !== 1 || typeof parsed.savedAt !== 'number') return null;
+      return {
+        savedAt: parsed.savedAt,
+        dayCount: typeof parsed.dayCount === 'number' ? parsed.dayCount : 1,
+        timeOfDayHours: typeof parsed.timeOfDayHours === 'number' ? parsed.timeOfDayHours : 6.2,
+        credits: typeof parsed.credits === 'number' ? parsed.credits : 450,
+        harvestCount: typeof parsed.harvestCount === 'number' ? parsed.harvestCount : 0,
+        perkPoints: typeof parsed.perkPoints === 'number' ? parsed.perkPoints : 0,
+        deployedStands: Array.isArray(parsed.deployedStandTreeIds)
+          ? parsed.deployedStandTreeIds.length
+          : 0,
+        discoveredZones: Array.isArray(parsed.discoveredZoneIds)
+          ? parsed.discoveredZoneIds.length
+          : 0,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  public saveGame(silent = false): SaveSummary | null {
+    const discoveredZoneIds = this.needZones
+      .filter((z) => z.discovered)
+      .map((z) => z.id);
+    const deployedStandTreeIds = Array.from(this.deployedStands.keys());
+    const data: SaveGameData = {
+      version: 1,
+      savedAt: Date.now(),
+      dayCount: this.dayCount,
+      timeOfDayHours: this.timeOfDayHours,
+      credits: this.credits,
+      harvestCount: this.harvestCount,
+      perkPoints: this.perkPoints,
+      deployedStands: deployedStandTreeIds.length,
+      discoveredZones: discoveredZoneIds.length,
+      playerX: this.playerX,
+      playerY: this.playerY,
+      playerZ: this.playerZ,
+      yaw: this.yaw,
+      pitch: this.pitch,
+      stance: this.stance,
+      health: this.health,
+      stamina: this.stamina,
+      isSeatedInChair: this.isSeatedInChair,
+      tentFlapsOpen: this.world.isTentFlapsOpen(),
+      weather: this.weather,
+      windAngle: this.windAngle,
+      windSpeed: this.windSpeed,
+      xp: this.xp,
+      ownedWeapons: [...this.ownedWeapons],
+      activeWeaponId: this.activeWeaponId,
+      toolbarSlots: [...this.toolbarSlots],
+      ownedAttachments: [...this.ownedAttachments],
+      weaponAttachments: {
+        viper7: { ...this.weaponAttachments.viper7 },
+        solstice_bow: { ...this.weaponAttachments.solstice_bow },
+        thumper_carbine: { ...this.weaponAttachments.thumper_carbine },
+        obsidian_magnum: { ...this.weaponAttachments.obsidian_magnum },
+        binoculars: { ...this.weaponAttachments.binoculars },
+      },
+      ownedEquipment: { ...this.ownedEquipment },
+      equippedEquipment: { ...this.equippedEquipment },
+      deployedStandTreeIds,
+      deployedStandsData: Array.from(this.deployedStands.values()).map((s) => ({
+        treeId: s.tree.id,
+        standHeight: s.standHeight,
+        trunkRadius: s.trunkRadius,
+      })),
+      activeTreeStandId: this.activeTreeStandId,
+      activeAmmoByWeapon: { ...this.activeAmmoByWeapon },
+      magAmmo: { ...this.magAmmo },
+      ammoReserve: { ...this.ammoReserve },
+      perks: { ...this.perks },
+      discoveredZoneIds,
+    };
+
+    try {
+      window.localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(data));
+      const summary: SaveSummary = {
+        savedAt: data.savedAt,
+        dayCount: data.dayCount,
+        timeOfDayHours: data.timeOfDayHours,
+        credits: data.credits,
+        harvestCount: data.harvestCount,
+        perkPoints: data.perkPoints,
+        deployedStands: data.deployedStands,
+        discoveredZones: data.discoveredZones,
+      };
+      this.callbacks.onSaveChanged?.(summary);
+      if (!silent) {
+        this.audio.playChime(780);
+        this.showBanner(`Expedition Saved (Day ${data.dayCount} • ${data.credits}₡)`);
+      }
+      return summary;
+    } catch {
+      return null;
+    }
+  }
+
+  public loadGame(silent = false): boolean {
+    try {
+      const raw = window.localStorage.getItem(SAVE_STORAGE_KEY);
+      if (!raw) return false;
+      const d = JSON.parse(raw) as Partial<SaveGameData>;
+      if (d.version !== 1) return false;
+
+      if (typeof d.playerX === 'number' && typeof d.playerZ === 'number') {
+        this.playerX = THREE.MathUtils.clamp(d.playerX, -PLAYABLE_LIMIT, PLAYABLE_LIMIT);
+        this.playerZ = THREE.MathUtils.clamp(d.playerZ, -PLAYABLE_LIMIT, PLAYABLE_LIMIT);
+      }
+      this.playerY =
+        typeof d.playerY === 'number'
+          ? d.playerY
+          : getTerrainHeight(this.playerX, this.playerZ);
+      this.verticalVel = 0;
+      this.isGrounded = true;
+      if (typeof d.yaw === 'number') this.yaw = d.yaw;
+      if (typeof d.pitch === 'number') this.pitch = THREE.MathUtils.clamp(d.pitch, -1.42, 1.42);
+      if (d.stance === 'standing' || d.stance === 'crouching' || d.stance === 'prone') {
+        this.stance = d.stance;
+      }
+      if (typeof d.health === 'number') this.health = THREE.MathUtils.clamp(d.health, 1, 100);
+      if (typeof d.stamina === 'number') this.stamina = THREE.MathUtils.clamp(d.stamina, 0, 1);
+      this.isSeatedInChair = Boolean(d.isSeatedInChair);
+      this.world.setTentFlapsOpen(Boolean(d.tentFlapsOpen));
+
+      if (typeof d.timeOfDayHours === 'number') this.timeOfDayHours = d.timeOfDayHours;
+      if (typeof d.dayCount === 'number') this.dayCount = Math.max(1, d.dayCount);
+      if (d.weather === 'clear' || d.weather === 'mist' || d.weather === 'rain') {
+        this.weather = d.weather;
+      }
+      if (typeof d.windAngle === 'number') this.windAngle = d.windAngle;
+      if (typeof d.windSpeed === 'number') this.windSpeed = d.windSpeed;
+
+      if (typeof d.credits === 'number') this.credits = Math.max(0, d.credits);
+      if (typeof d.xp === 'number') this.xp = Math.max(0, d.xp);
+      if (typeof d.perkPoints === 'number') this.perkPoints = Math.max(0, d.perkPoints);
+      if (typeof d.harvestCount === 'number') this.harvestCount = Math.max(0, d.harvestCount);
+
+      if (Array.isArray(d.ownedWeapons) && d.ownedWeapons.length > 0) {
+        this.ownedWeapons = d.ownedWeapons.filter((w) => w in WEAPON_DEFS);
+      }
+      if (Array.isArray(d.ownedAttachments)) {
+        this.ownedAttachments = d.ownedAttachments.filter((a) => a in ATTACHMENT_DEFS);
+      }
+      if (d.weaponAttachments) {
+        const base = createDefaultWeaponAttachments();
+        for (const wid of Object.keys(base) as WeaponId[]) {
+          if (d.weaponAttachments[wid]) {
+            base[wid] = { ...base[wid], ...d.weaponAttachments[wid] };
+          }
+        }
+        this.weaponAttachments = base;
+      }
+      syncWeaponAttachmentVisuals(this.viewModels, this.weaponAttachments);
+      if (d.ownedEquipment) {
+        this.ownedEquipment = { ...this.ownedEquipment, ...d.ownedEquipment };
+      }
+      if (d.equippedEquipment) {
+        this.equippedEquipment = { ...this.equippedEquipment, ...d.equippedEquipment };
+      }
+      if (d.activeAmmoByWeapon) {
+        this.activeAmmoByWeapon = { ...this.activeAmmoByWeapon, ...d.activeAmmoByWeapon };
+      }
+      if (d.magAmmo) {
+        this.magAmmo = { ...this.magAmmo, ...d.magAmmo };
+      }
+      if (d.ammoReserve) {
+        this.ammoReserve = { ...this.ammoReserve, ...d.ammoReserve };
+      }
+      if (d.perks) {
+        this.perks = { ...this.perks, ...d.perks };
+      }
+
+      // Restore deployed hunting stands cleanly onto world trees (preserving placed stalk heights)
+      for (const [, entry] of this.deployedStands) {
+        this.scene.remove(entry.mesh);
+      }
+      this.deployedStands.clear();
+      const standRecords =
+        Array.isArray(d.deployedStandsData) && d.deployedStandsData.length > 0
+          ? d.deployedStandsData
+          : Array.isArray(d.deployedStandTreeIds)
+            ? d.deployedStandTreeIds.map((treeId) => ({ treeId, standHeight: -1, trunkRadius: -1 }))
+            : [];
+      for (const rec of standRecords) {
+        const tree = this.world.trees.find((t) => t.id === rec.treeId);
+        if (tree) {
+          const standH =
+            rec.standHeight >= 1.4 && rec.standHeight <= tree.maxStalkHeight
+              ? rec.standHeight
+              : tree.standHeight;
+          const trunkR =
+            rec.trunkRadius > 0.2 ? rec.trunkRadius : getTreeStalkRadius(tree, standH);
+          const mesh = createTreeStandMesh(tree, {
+            height: standH,
+            trunkRadiusAtHeight: trunkR,
+          });
+          this.scene.add(mesh);
+          this.deployedStands.set(tree.id, {
+            tree,
+            standHeight: standH,
+            trunkRadius: trunkR,
+            mesh,
+          });
+        }
+      }
+      this.activeTreeStandId =
+        d.activeTreeStandId && this.deployedStands.has(d.activeTreeStandId)
+          ? d.activeTreeStandId
+          : null;
+
+      // Restore discovered need zones & sync 3D visibility
+      const discSet = new Set(Array.isArray(d.discoveredZoneIds) ? d.discoveredZoneIds : []);
+      for (const z of this.needZones) {
+        z.discovered = discSet.has(z.id);
+      }
+      this.world.syncNeedZoneVisibility(this.needZones);
+
+      // Sync equipped viewmodel visibility
+      this.activeWeaponId =
+        d.activeWeaponId && this.ownedWeapons.includes(d.activeWeaponId)
+          ? d.activeWeaponId
+          : this.ownedWeapons[0] ?? null;
+      for (const key of Object.keys(this.viewModels) as WeaponId[]) {
+        this.viewModels[key].visible = key === this.activeWeaponId;
+      }
+
+      // Restore customized 9-slot toolbar (or migrate legacy saves cleanly)
+      if (Array.isArray(d.toolbarSlots)) {
+        const nextSlots: (ToolbarItemId | null)[] = Array(TOOLBAR_SLOT_COUNT).fill(null);
+        const seen = new Set<ToolbarItemId>();
+        for (let i = 0; i < TOOLBAR_SLOT_COUNT; i++) {
+          const item = d.toolbarSlots[i];
+          if (isValidToolbarItemId(item) && !seen.has(item)) {
+            nextSlots[i] = item;
+            seen.add(item);
+          }
+        }
+        this.toolbarSlots = nextSlots;
+      } else {
+        const legacyItems: ToolbarItemId[] = [...this.ownedWeapons];
+        if (this.ownedEquipment.tree_stand > 0 || this.deployedStands.size > 0) {
+          legacyItems.push('tree_stand');
+        }
+        if (this.ownedEquipment.ghillie_cloak > 0) {
+          legacyItems.push('ghillie_cloak');
+        }
+        this.toolbarSlots = Array.from(
+          { length: TOOLBAR_SLOT_COUNT },
+          (_, idx) => legacyItems[idx] ?? null
+        );
+      }
+
+      if (!silent) {
+        this.audio.playChime(740);
+        this.showBanner(`Loaded Saved Expedition — Day ${this.dayCount} (${this.credits}₡)`);
+      }
+      this.callbacks.onSaveChanged?.(this.getSaveSummary());
+      this.emitHud();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public resetGameSave(): void {
+    try {
+      window.localStorage.removeItem(SAVE_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+
+    this.playerX = OUTPOST_POS.x + 8;
+    this.playerZ = OUTPOST_POS.z + 10;
+    this.playerY = getTerrainHeight(this.playerX, this.playerZ);
+    this.verticalVel = 0;
+    this.isGrounded = true;
+    this.yaw = -0.5;
+    this.pitch = 0;
+    this.stance = 'standing';
+    this.eyeHeight = 1.72;
+    this.stamina = 1.0;
+    this.health = 100;
+    this.isSeatedInChair = false;
+    this.activeTreeStandId = null;
+    this.world.setTentFlapsOpen(false);
+
+    this.timeOfDayHours = 6.2;
+    this.dayCount = 1;
+    this.weather = 'clear';
+    this.windAngle = 0.65;
+    this.windSpeed = 3.2;
+
+    this.credits = 450;
+    this.xp = 0;
+    this.perkPoints = 1;
+    this.harvestCount = 0;
+    this.ownedWeapons = ['viper7', 'binoculars'];
+    this.toolbarSlots = [...DEFAULT_TOOLBAR_SLOTS];
+    this.ownedAttachments = [...DEFAULT_OWNED_ATTACHMENTS];
+    this.weaponAttachments = createDefaultWeaponAttachments();
+    syncWeaponAttachmentVisuals(this.viewModels, this.weaponAttachments);
+    this.isDrawingBow = false;
+    this.bowDrawProgress = 0;
+    this.selectWeapon('viper7');
+    this.ownedEquipment = { tree_stand: 0, ghillie_cloak: 0 };
+    this.equippedEquipment = { tree_stand: false, ghillie_cloak: false };
+    for (const [, entry] of this.deployedStands) {
+      this.scene.remove(entry.mesh);
+    }
+    this.deployedStands.clear();
+    this.activeAmmoByWeapon = {
+      viper7: 'soft_point',
+      solstice_bow: 'standard_arrow',
+      thumper_carbine: 'soft_point',
+      obsidian_magnum: 'heavy_slug',
+      binoculars: 'soft_point',
+    };
+    this.magAmmo = {
+      viper7: 5,
+      solstice_bow: 1,
+      thumper_carbine: 6,
+      obsidian_magnum: 6,
+      binoculars: 0,
+    };
+    this.ammoReserve = {
+      soft_point: 20,
+      polymer_ap: 0,
+      standard_arrow: 12,
+      heavy_broadhead: 0,
+      heavy_slug: 12,
+    };
+    this.perks = {
+      scent_suppressor: 0,
+      brush_ghost: 0,
+      soft_step: 0,
+      vital_eye: 0,
+      steady_breath: 0,
+      optic_telemetry: 0,
+    };
+    for (const z of this.needZones) {
+      z.discovered = false;
+    }
+    this.world.syncNeedZoneVisibility(this.needZones);
+    this.tracks.clearAllTracks();
+    this.callbacks.onSaveChanged?.(null);
+    this.audio.playChime(460);
+    this.showBanner('Started Fresh Expedition — Save Reset');
+    this.emitHud();
+  }
+
+  private onCanvasClick = (): void => {
+    if (this.inReserve && !this.menuOpen && !this.isLocked) {
+      this.requestPointerLock();
+    }
+  };
 
   private onContextMenu = (e: MouseEvent): void => {
     if (this.isLocked) e.preventDefault();
@@ -287,7 +801,26 @@ export class HuntingGameEngine {
     this.isLocked = document.pointerLockElement === this.renderer.domElement;
     if (!this.isLocked) {
       this.keys.clear();
-      this.isAiming = false;
+      // Preserve ADS / scope state if user Alt+Tabbed or opened Snipping Tool for a screenshot
+      const wasIntentional = this.intentionalMenuUnlock;
+      this.intentionalMenuUnlock = false;
+      if (this.menuOpen || wasIntentional) {
+        this.isAiming = false;
+      } else if (this.inReserve) {
+        window.setTimeout(() => {
+          const recentlyBlurred = performance.now() - this.lastBlurTime < 300;
+          if (
+            !this.disposed &&
+            !this.isLocked &&
+            !this.menuOpen &&
+            this.inReserve &&
+            document.hasFocus() &&
+            !recentlyBlurred
+          ) {
+            this.callbacks.onOpenMenu('pause');
+          }
+        }, 95);
+      }
     }
     this.emitHud();
   };
@@ -313,13 +846,59 @@ export class HuntingGameEngine {
           2.5
         );
       }
+      if (
+        parsed.crosshairStyle &&
+        CROSSHAIR_OPTIONS.some((o) => o.id === parsed.crosshairStyle)
+      ) {
+        this.settings.crosshairStyle = parsed.crosshairStyle as CrosshairStyle;
+      }
+      if (
+        parsed.scopeReticleStyle &&
+        SCOPE_RETICLE_OPTIONS.some((o) => o.id === parsed.scopeReticleStyle)
+      ) {
+        this.settings.scopeReticleStyle = parsed.scopeReticleStyle as ScopeReticleStyle;
+      }
+      if (
+        typeof parsed.gamepadSensitivity === 'number' &&
+        Number.isFinite(parsed.gamepadSensitivity)
+      ) {
+        this.settings.gamepadSensitivity = THREE.MathUtils.clamp(
+          parsed.gamepadSensitivity,
+          0.4,
+          3.0
+        );
+      }
+      if (parsed.gamepadBindings && typeof parsed.gamepadBindings === 'object') {
+        const mergedPad: GamepadBindings = { ...CLEAN_DEFAULT_GAMEPAD_BINDINGS };
+        for (const action of Object.keys(CLEAN_DEFAULT_GAMEPAD_BINDINGS) as GamepadAction[]) {
+          const val = (parsed.gamepadBindings as Partial<GamepadBindings>)[action];
+          if (typeof val === 'number' && Number.isInteger(val) && val >= -1 && val <= 16) {
+            mergedPad[action] = val;
+          }
+        }
+        this.settings.gamepadBindings = mergedPad;
+      }
+      if (parsed.keybindings && typeof parsed.keybindings === 'object') {
+        const merged: Keybindings = { ...DEFAULT_KEYBINDINGS };
+        for (const action of Object.keys(DEFAULT_KEYBINDINGS) as KeybindAction[]) {
+          const val = (parsed.keybindings as Partial<Keybindings>)[action];
+          if (typeof val === 'string' && val.length > 0) {
+            merged[action] = val;
+          }
+        }
+        this.settings.keybindings = merged;
+      }
     } catch {
       // Ignore storage errors
     }
   }
 
   public getSettings(): GameSettings {
-    return { ...this.settings };
+    return {
+      ...this.settings,
+      keybindings: { ...this.settings.keybindings },
+      gamepadBindings: { ...this.settings.gamepadBindings },
+    };
   }
 
   public updateSettings(next: Partial<GameSettings>): GameSettings {
@@ -335,6 +914,48 @@ export class HuntingGameEngine {
         0.25,
         2.5
       );
+    }
+    if (
+      next.crosshairStyle &&
+      CROSSHAIR_OPTIONS.some((o) => o.id === next.crosshairStyle)
+    ) {
+      this.settings.crosshairStyle = next.crosshairStyle;
+    }
+    if (
+      next.scopeReticleStyle &&
+      SCOPE_RETICLE_OPTIONS.some((o) => o.id === next.scopeReticleStyle)
+    ) {
+      this.settings.scopeReticleStyle = next.scopeReticleStyle;
+    }
+    if (
+      typeof next.gamepadSensitivity === 'number' &&
+      Number.isFinite(next.gamepadSensitivity)
+    ) {
+      this.settings.gamepadSensitivity = THREE.MathUtils.clamp(
+        next.gamepadSensitivity,
+        0.4,
+        3.0
+      );
+    }
+    if (next.gamepadBindings && typeof next.gamepadBindings === 'object') {
+      const mergedPad: GamepadBindings = { ...this.settings.gamepadBindings };
+      for (const action of Object.keys(CLEAN_DEFAULT_GAMEPAD_BINDINGS) as GamepadAction[]) {
+        const val = next.gamepadBindings[action];
+        if (typeof val === 'number' && Number.isInteger(val) && val >= -1 && val <= 16) {
+          mergedPad[action] = val;
+        }
+      }
+      this.settings.gamepadBindings = mergedPad;
+    }
+    if (next.keybindings && typeof next.keybindings === 'object') {
+      const merged: Keybindings = { ...this.settings.keybindings };
+      for (const action of Object.keys(DEFAULT_KEYBINDINGS) as KeybindAction[]) {
+        const val = next.keybindings[action];
+        if (typeof val === 'string' && val.length > 0) {
+          merged[action] = val;
+        }
+      }
+      this.settings.keybindings = merged;
     }
     try {
       window.localStorage.setItem(
@@ -387,45 +1008,298 @@ export class HuntingGameEngine {
     if (e.button === 2) {
       this.isAiming = true;
     } else if (e.button === 0) {
-      this.tryFireWeapon();
+      if (this.activeWeaponId === 'solstice_bow') {
+        if (this.isSwimming) {
+          this.showBanner('Cannot draw bow while swimming');
+          return;
+        }
+        if (this.isReloading || this.fireCooldown > 0) return;
+        if (this.magAmmo.solstice_bow <= 0) {
+          this.startReload();
+          return;
+        }
+        this.isDrawingBow = true;
+      } else {
+        this.tryFireWeapon();
+      }
     }
   };
 
   private onMouseUp = (e: MouseEvent): void => {
-    if (e.button === 2) {
+    if (e.button === 2 && (this.isLocked || document.hasFocus())) {
       this.isAiming = false;
+    } else if (e.button === 0 && this.activeWeaponId === 'solstice_bow' && this.isDrawingBow) {
+      this.isDrawingBow = false;
+      if (this.bowDrawProgress >= 0.99) {
+        this.tryFireWeapon();
+        this.bowDrawProgress = 0;
+      } else {
+        this.showBanner('Hold LMB until bowstring is fully drawn to fire');
+      }
     }
   };
 
-  private onWheel = (e: WheelEvent): void => {
-    if (!this.isLocked || this.ownedWeapons.length === 0) return;
-    if (!this.activeWeaponId) {
-      this.selectWeapon(this.ownedWeapons[0]);
+  private onGamepadConnected = (e: GamepadEvent): void => {
+    this.connectedPadName = e.gamepad.id;
+    this.showBanner(`Controller Connected: ${e.gamepad.id}`);
+  };
+
+  private onGamepadDisconnected = (): void => {
+    this.connectedPadName = null;
+    this.gamepadMoveX = 0;
+    this.gamepadMoveY = 0;
+    this.gamepadSprintHeld = false;
+    this.gamepadAimActive = false;
+    this.gamepadFireHeld = false;
+    this.prevGamepadButtons = [];
+    this.showBanner('Controller Disconnected');
+  };
+
+  private cycleGear(delta: 1 | -1): void {
+    const belt: (WeaponId | 'tree_stand')[] = [];
+    for (const item of this.toolbarSlots) {
+      if (!item) continue;
+      if (item === 'tree_stand') {
+        if (this.ownedEquipment.tree_stand > 0 && !belt.includes('tree_stand')) {
+          belt.push('tree_stand');
+        }
+      } else if (item in WEAPON_DEFS) {
+        const wId = item as WeaponId;
+        if (this.ownedWeapons.includes(wId) && !belt.includes(wId)) {
+          belt.push(wId);
+        }
+      }
+    }
+    if (belt.length === 0) {
+      belt.push(...this.ownedWeapons);
+      if (this.ownedEquipment.tree_stand > 0) belt.push('tree_stand');
+    }
+    if (belt.length === 0) return;
+
+    const current: WeaponId | 'tree_stand' | null = this.treeStandInHand
+      ? 'tree_stand'
+      : this.activeWeaponId;
+    const idx = current ? belt.indexOf(current) : -1;
+    const nextIdx =
+      idx < 0 ? 0 : (idx + delta + belt.length) % belt.length;
+    const picked = belt[nextIdx];
+    if (picked === 'tree_stand') {
+      this.selectTreeStandTool();
+    } else {
+      this.selectWeapon(picked);
+    }
+  }
+
+  private pollGamepad(dt: number, simulationActive: boolean): void {
+    const pad = getFirstConnectedGamepad();
+    if (!pad) {
+      this.gamepadMoveX = 0;
+      this.gamepadMoveY = 0;
+      this.gamepadSprintHeld = false;
+      if (this.gamepadAimActive) {
+        this.gamepadAimActive = false;
+        this.isAiming = false;
+      }
+      this.prevGamepadButtons = [];
       return;
     }
-    const idx = this.ownedWeapons.indexOf(this.activeWeaponId);
-    const next =
-      (idx + (e.deltaY > 0 ? 1 : -1) + this.ownedWeapons.length) %
-      this.ownedWeapons.length;
-    this.selectWeapon(this.ownedWeapons[next]);
+    this.connectedPadName = pad.id;
+    const gb = this.settings.gamepadBindings;
+    const btnCount = Math.max(pad.buttons.length, 17);
+    const nowDown: boolean[] = [];
+    for (let i = 0; i < btnCount; i++) {
+      nowDown.push(isGamepadButtonDown(pad, i));
+    }
+    const justPressed = (idx: number) =>
+      idx >= 0 && nowDown[idx] && !this.prevGamepadButtons[idx];
+    const isDown = (idx: number) => idx >= 0 && nowDown[idx];
+
+    // Pause / Unpause works even when menu is open
+    if (this.inReserve && justPressed(gb.pause)) {
+      this.callbacks.onOpenMenu('pause');
+      this.prevGamepadButtons = nowDown;
+      return;
+    }
+
+    if (!simulationActive) {
+      this.gamepadMoveX = 0;
+      this.gamepadMoveY = 0;
+      this.gamepadSprintHeld = false;
+      this.prevGamepadButtons = nowDown;
+      return;
+    }
+
+    // Left stick: analog movement
+    this.gamepadMoveX = applyDeadzone(pad.axes[0] ?? 0, 0.16);
+    this.gamepadMoveY = applyDeadzone(pad.axes[1] ?? 0, 0.16);
+
+    // Right stick: smooth camera look
+    const lookX = applyDeadzone(pad.axes[2] ?? 0, 0.16);
+    const lookY = applyDeadzone(pad.axes[3] ?? 0, 0.16);
+    if (lookX !== 0 || lookY !== 0) {
+      const sens =
+        2.15 *
+        this.settings.gamepadSensitivity *
+        (this.isAiming ? 0.45 : 1.0);
+      this.yaw -= lookX * sens * dt;
+      this.pitch = THREE.MathUtils.clamp(
+        this.pitch - lookY * sens * dt,
+        -1.35,
+        1.35
+      );
+    }
+
+    // Sprint (LS click / hold)
+    this.gamepadSprintHeld = isDown(gb.sprint);
+
+    // Aim / Scope (hold LT)
+    const wantAim = isDown(gb.aim);
+    if (wantAim && !this.gamepadAimActive) {
+      this.gamepadAimActive = true;
+      this.isAiming = true;
+    } else if (!wantAim && this.gamepadAimActive) {
+      this.gamepadAimActive = false;
+      this.isAiming = false;
+    }
+
+    // Fire / Bow Draw (RT)
+    const fireDown = isDown(gb.fire);
+    if (fireDown && !this.gamepadFireHeld) {
+      if (this.activeWeaponId === 'solstice_bow') {
+        if (!this.isSwimming && !this.isReloading && this.fireCooldown <= 0) {
+          if (this.magAmmo.solstice_bow <= 0) {
+            this.startReload();
+          } else {
+            this.isDrawingBow = true;
+          }
+        }
+      } else {
+        this.tryFireWeapon();
+      }
+    } else if (!fireDown && this.gamepadFireHeld && this.activeWeaponId === 'solstice_bow' && this.isDrawingBow) {
+      const full = this.bowDrawProgress >= 0.99;
+      this.isDrawingBow = false;
+      if (full) {
+        this.tryFireWeapon();
+        this.bowDrawProgress = 0;
+      } else {
+        this.bowDrawProgress = 0;
+        this.showBanner('Hold RT until bowstring is fully drawn to fire');
+      }
+    }
+    this.gamepadFireHeld = fireDown;
+
+    // Edge-triggered actions
+    if (justPressed(gb.jump)) {
+      if (this.activeTreeStandId) {
+        this.dismountTreeStand();
+      } else if (this.isSwimming) {
+        this.verticalVel = 3.8;
+      } else if (!this.isSeatedInChair && this.isGrounded) {
+        if (this.stance !== 'standing') {
+          this.stance = 'standing';
+        } else {
+          this.verticalVel = 6.4;
+          this.isGrounded = false;
+        }
+      }
+    }
+    if (justPressed(gb.crouch) && !this.isSwimming && !this.isSeatedInChair) {
+      this.stance = this.stance === 'crouching' ? 'standing' : 'crouching';
+    }
+    if (justPressed(gb.prone) && !this.isSwimming && !this.activeTreeStandId && !this.isSeatedInChair) {
+      this.stance = this.stance === 'prone' ? 'standing' : 'prone';
+    }
+    if (justPressed(gb.interact)) this.handleInteract();
+    if (justPressed(gb.reload)) this.startReload();
+    if (justPressed(gb.swapAmmo)) this.cycleAmmoForActiveWeapon();
+    if (justPressed(gb.holster)) this.selectWeapon(null);
+    if (justPressed(gb.binoculars)) this.selectWeapon('binoculars');
+    if (justPressed(gb.pinTrack)) this.handleFocusTrackHotkey();
+    if (justPressed(gb.packStand)) this.handlePackStand();
+    if (justPressed(gb.prevSlot)) this.cycleGear(-1);
+    if (justPressed(gb.nextSlot)) this.cycleGear(1);
+    if (justPressed(gb.rest) && this.isNearOutpost()) {
+      this.releasePointerLock();
+      this.callbacks.onOpenMenu('rest');
+    }
+    if (justPressed(gb.inventory)) {
+      this.releasePointerLock();
+      this.callbacks.onOpenMenu('field_inventory');
+    }
+    if (justPressed(gb.map)) {
+      this.releasePointerLock();
+      this.callbacks.onOpenMenu('field_map');
+    }
+
+    this.prevGamepadButtons = nowDown;
+  }
+
+  private onWheel = (e: WheelEvent): void => {
+    if (!this.isLocked) return;
+    this.cycleGear(e.deltaY > 0 ? 1 : -1);
   };
 
   private onKeyDown = (e: KeyboardEvent): void => {
-    if (!this.isLocked) return;
     const code = e.code;
+    const kb = this.settings.keybindings;
+    const isInventoryKey =
+      code === kb.inventory || (kb.inventory === 'Tab' && code === 'KeyI');
+    const isProneKey =
+      code === kb.prone || (kb.prone === 'KeyZ' && code === 'KeyX');
+
+    // Allow opening Pause / Shop / Perks / Inventory / Settings when unlocked inside the reserve
+    if (!this.isLocked) {
+      if (!this.inReserve || this.menuOpen) return;
+      if (code === 'Escape') {
+        this.callbacks.onOpenMenu('pause');
+      } else if (isInventoryKey) {
+        if (code === 'Tab') e.preventDefault();
+        this.callbacks.onOpenMenu('field_inventory');
+      } else if (code === kb.map) {
+        this.callbacks.onOpenMenu('field_map');
+      } else if (code === kb.shop) {
+        this.callbacks.onOpenMenu('shop');
+      } else if (code === kb.perks) {
+        if (this.isNearOutpost()) {
+          this.callbacks.onOpenMenu('perks');
+        } else {
+          this.showBanner('Perks can only be upgraded at the Outpost Camp');
+        }
+      } else if (code === kb.settings) {
+        this.callbacks.onOpenMenu('settings');
+      }
+      return;
+    }
+
     this.keys.add(code);
 
-    if (code === 'KeyC') {
-      if (!this.isSwimming) {
+    if (isInventoryKey) {
+      if (code === 'Tab') e.preventDefault();
+      this.releasePointerLock();
+      this.callbacks.onOpenMenu('field_inventory');
+      return;
+    }
+    if (code === kb.map) {
+      this.releasePointerLock();
+      this.callbacks.onOpenMenu('field_map');
+      return;
+    }
+
+    if (code === kb.crouch) {
+      if (!this.isSwimming && !this.isSeatedInChair) {
         this.stance = this.stance === 'crouching' ? 'standing' : 'crouching';
       }
-    } else if (code === 'KeyZ' || code === 'KeyX') {
-      if (!this.isSwimming && !this.activeTreeStandId) {
+    } else if (isProneKey) {
+      if (!this.isSwimming && !this.activeTreeStandId && !this.isSeatedInChair) {
         this.stance = this.stance === 'prone' ? 'standing' : 'prone';
       }
-    } else if (code === 'Space') {
+    } else if (code === kb.jump) {
+      if (code === 'Space') e.preventDefault();
       if (this.activeTreeStandId) {
         this.dismountTreeStand();
+      } else if (this.isSeatedInChair) {
+        return;
       } else if (this.isSwimming) {
         this.verticalVel = 3.8;
       } else if (this.isGrounded) {
@@ -436,47 +1310,43 @@ export class HuntingGameEngine {
           this.isGrounded = false;
         }
       }
-    } else if (code === 'KeyE') {
+    } else if (code === kb.interact) {
       this.handleInteract();
-    } else if (code === 'KeyG') {
+    } else if (code === kb.packStand) {
       this.handlePackStand();
-    } else if (code === 'KeyF') {
+    } else if (code === kb.pinTrack) {
       this.handleFocusTrackHotkey();
-    } else if (code === 'KeyR') {
+    } else if (code === kb.rest) {
       if (this.isNearOutpost()) {
         this.releasePointerLock();
         this.callbacks.onOpenMenu('rest');
       } else {
         this.startReload();
       }
-    } else if (code === 'KeyT') {
+    } else if (code === kb.reload) {
       this.startReload();
-    } else if (code === 'KeyQ') {
+    } else if (code === kb.swapAmmo) {
       this.cycleAmmoForActiveWeapon();
-    } else if (code === 'KeyB') {
+    } else if (code === kb.shop) {
       this.releasePointerLock();
       this.callbacks.onOpenMenu('shop');
-    } else if (code === 'KeyI') {
-      this.releasePointerLock();
-      this.callbacks.onOpenMenu('inventory');
-    } else if (code === 'KeyP') {
-      this.releasePointerLock();
-      this.callbacks.onOpenMenu('perks');
-    } else if (code === 'KeyO') {
+    } else if (code === kb.perks) {
+      if (this.isNearOutpost()) {
+        this.releasePointerLock();
+        this.callbacks.onOpenMenu('perks');
+      } else {
+        this.showBanner('Perks can only be upgraded at the Outpost Camp');
+      }
+    } else if (code === kb.settings) {
       this.releasePointerLock();
       this.callbacks.onOpenMenu('settings');
-    } else if (code === 'KeyH') {
+    } else if (code === kb.holster) {
       this.selectWeapon(null);
-    } else if (code === 'Digit1') {
-      this.selectWeaponByIndex(0);
-    } else if (code === 'Digit2') {
-      this.selectWeaponByIndex(1);
-    } else if (code === 'Digit3') {
-      this.selectWeaponByIndex(2);
-    } else if (code === 'Digit4') {
-      this.selectWeaponByIndex(3);
-    } else if (code === 'Digit5' || code === 'KeyV') {
+    } else if (code === kb.binoculars) {
       this.selectWeapon('binoculars');
+    } else if (code >= 'Digit1' && code <= 'Digit9') {
+      const slotIdx = Number(code.charAt(5)) - 1;
+      this.activateToolbarSlot(slotIdx);
     }
   };
 
@@ -484,25 +1354,153 @@ export class HuntingGameEngine {
     this.keys.delete(e.code);
   };
 
-  private selectWeaponByIndex(idx: number): void {
-    const order: WeaponId[] = [
-      'viper7',
-      'solstice_bow',
-      'thumper_carbine',
-      'obsidian_magnum',
-      'binoculars',
-    ];
-    const target = order[idx];
-    if (target && this.ownedWeapons.includes(target)) {
-      this.selectWeapon(target);
+  private clearStandPreview(): void {
+    if (this.standPreviewGroup) {
+      this.scene.remove(this.standPreviewGroup);
+      this.standPreviewGroup = null;
     }
+    this.standPreviewKey = '';
+    this.standPreviewTarget = null;
+    this.standPlacementIssue = null;
+  }
+
+  public assignToolbarSlot(slotIndex: number, itemId: ToolbarItemId | null): void {
+    if (slotIndex < 0 || slotIndex >= TOOLBAR_SLOT_COUNT) return;
+    if (itemId !== null && !isValidToolbarItemId(itemId)) return;
+
+    const existingAtTarget = this.toolbarSlots[slotIndex];
+    if (itemId !== null) {
+      const prevIdx = this.toolbarSlots.indexOf(itemId);
+      if (prevIdx !== -1 && prevIdx !== slotIndex) {
+        this.toolbarSlots[prevIdx] = existingAtTarget;
+      }
+    }
+    this.toolbarSlots[slotIndex] = itemId;
+    this.audio.playChime(itemId ? 700 : 480);
+    this.saveGame(true);
+    this.emitHud();
+  }
+
+  public moveOrSwapToolbarSlot(fromIndex: number, toIndex: number): void {
+    if (
+      fromIndex < 0 ||
+      fromIndex >= TOOLBAR_SLOT_COUNT ||
+      toIndex < 0 ||
+      toIndex >= TOOLBAR_SLOT_COUNT ||
+      fromIndex === toIndex
+    ) {
+      return;
+    }
+    const temp = this.toolbarSlots[fromIndex];
+    this.toolbarSlots[fromIndex] = this.toolbarSlots[toIndex];
+    this.toolbarSlots[toIndex] = temp;
+    this.audio.playChime(680);
+    this.saveGame(true);
+    this.emitHud();
+  }
+
+  public activateToolbarSlot(slotIndex: number): void {
+    if (slotIndex < 0 || slotIndex >= TOOLBAR_SLOT_COUNT) return;
+    const itemId = this.toolbarSlots[slotIndex];
+    if (!itemId) {
+      this.showBanner(`Tool Belt Slot ${slotIndex + 1} is empty — Assign items in Inventory [I]`);
+      return;
+    }
+
+    const meta = TOOLBAR_ITEM_META[itemId];
+    if (meta.kind === 'weapon') {
+      const wId = itemId as WeaponId;
+      if (!this.ownedWeapons.includes(wId)) {
+        this.showBanner(`${meta.name} is not in your Inventory`);
+        return;
+      }
+      this.selectWeapon(wId);
+      return;
+    }
+
+    if (itemId === 'tree_stand') {
+      this.selectTreeStandTool();
+      return;
+    }
+
+    if (itemId === 'ghillie_cloak') {
+      if (this.ownedEquipment.ghillie_cloak <= 0) {
+        this.showBanner('No Bio-Weave Ghillie Cloak in Inventory');
+        return;
+      }
+      this.toggleEquipEquipment('ghillie_cloak');
+      this.showBanner(
+        this.equippedEquipment.ghillie_cloak
+          ? 'Bio-Weave Ghillie Cloak Equipped'
+          : 'Bio-Weave Ghillie Cloak Stowed'
+      );
+      return;
+    }
+
+    if (meta.kind === 'ammo') {
+      const ammoId = itemId as AmmoTypeId;
+      const ammoDef = AMMO_DEFS[ammoId];
+      const compatibleOwned = ammoDef.weaponIds.filter((wid) =>
+        this.ownedWeapons.includes(wid)
+      );
+      if (compatibleOwned.length === 0) {
+        this.showBanner(`No compatible owned weapon for ${ammoDef.name}`);
+        return;
+      }
+      const targetWeapon =
+        this.activeWeaponId && compatibleOwned.includes(this.activeWeaponId)
+          ? this.activeWeaponId
+          : compatibleOwned[0];
+
+      if (this.activeWeaponId !== targetWeapon) {
+        this.selectWeapon(targetWeapon);
+      }
+      if (this.activeAmmoByWeapon[targetWeapon] === ammoId) {
+        this.showBanner(`${ammoDef.name} already loaded in ${WEAPON_DEFS[targetWeapon].name}`);
+        return;
+      }
+      if (this.ammoReserve[ammoId] <= 0 && this.magAmmo[targetWeapon] <= 0) {
+        this.showBanner(`Out of ${ammoDef.name} — Buy more at Camp Shop [B]`);
+        return;
+      }
+      this.equipAmmo(targetWeapon, ammoId);
+      this.showBanner(`Loaded ${ammoDef.name} into ${WEAPON_DEFS[targetWeapon].name}`);
+    }
+  }
+
+  public selectTreeStandTool(): void {
+    if (this.ownedEquipment.tree_stand <= 0) {
+      if (this.deployedStands.size > 0) {
+        this.showBanner(
+          'All Hunting Stands deployed — Pack nearby [G] or Recall in Inventory [I]'
+        );
+      } else {
+        this.showBanner('No Hunting Tree Stand in bag — Buy one in Shop [B]');
+      }
+      return;
+    }
+    this.treeStandInHand = true;
+    this.equippedEquipment.tree_stand = true;
+    this.activeWeaponId = null;
+    this.isReloading = false;
+    this.isAiming = false;
+    for (const key of Object.keys(this.viewModels) as WeaponId[]) {
+      this.viewModels[key].visible = false;
+    }
+    this.audio.playChime(640);
+    this.showBanner('Hunting Stand Equipped — Aim at Mushroom Stalk / Tree Trunk & Press [E]');
+    this.emitHud();
   }
 
   public selectWeapon(id: WeaponId | null): void {
     if (id !== null && !this.ownedWeapons.includes(id)) return;
+    this.treeStandInHand = false;
+    this.clearStandPreview();
     this.activeWeaponId = id;
     this.isReloading = false;
     this.isAiming = false;
+    this.isDrawingBow = false;
+    this.bowDrawProgress = 0;
     for (const key of Object.keys(this.viewModels) as WeaponId[]) {
       this.viewModels[key].visible = key === id;
     }
@@ -530,17 +1528,21 @@ export class HuntingGameEngine {
 
   private startReload(): void {
     if (!this.activeWeaponId) return;
-    const def = WEAPON_DEFS[this.activeWeaponId];
-    if (def.magSize === 0 || this.isReloading) return;
+    const eff = getEffectiveWeaponStats(
+      this.activeWeaponId,
+      this.weaponAttachments[this.activeWeaponId]
+    );
+    if (eff.magSize === 0 || this.isReloading) return;
     const ammoId = this.activeAmmoByWeapon[this.activeWeaponId];
     if (
-      this.magAmmo[this.activeWeaponId] >= def.magSize ||
+      this.magAmmo[this.activeWeaponId] >= eff.magSize ||
       this.ammoReserve[ammoId] <= 0
     ) {
       return;
     }
     this.isReloading = true;
-    this.reloadTimer = def.reloadTime;
+    this.reloadTimer = eff.reloadTime;
+    this.reloadDuration = Math.max(0.1, eff.reloadTime);
     this.audio.playChime(320);
   }
 
@@ -552,6 +1554,10 @@ export class HuntingGameEngine {
     }
     if (this.fireCooldown > 0 || this.isReloading) return;
     const def = WEAPON_DEFS[this.activeWeaponId];
+    const eff = getEffectiveWeaponStats(
+      this.activeWeaponId,
+      this.weaponAttachments[this.activeWeaponId]
+    );
     if (this.magAmmo[this.activeWeaponId] <= 0) {
       this.startReload();
       return;
@@ -565,9 +1571,15 @@ export class HuntingGameEngine {
     const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
     const origin = this.camera.position.clone().addScaledVector(dir, 0.55);
 
-    this.ballistics.spawnProjectile(this.activeWeaponId, ammoId, origin, dir);
+    this.ballistics.spawnProjectile(this.activeWeaponId, ammoId, origin, dir, {
+      muzzleVelocity: eff.muzzleVelocity,
+      windDriftScale: eff.windDriftScale,
+      baseDamage: eff.baseDamage,
+      baseBleed: eff.baseBleed,
+      penetration: eff.penetration,
+    });
     this.audio.playWeaponFire(this.activeWeaponId);
-    this.fauna.notifyGunshot(this.playerX, this.playerZ, def.soundRadius);
+    this.fauna.notifyGunshot(this.playerX, this.playerZ, eff.soundRadius);
 
     if (this.magAmmo[this.activeWeaponId] === 0) {
       this.startReload();
@@ -589,6 +1601,7 @@ export class HuntingGameEngine {
   }
 
   private getTreeStandPrompt(): TreeStandPrompt | null {
+    if (this.isSeatedInChair) return null;
     if (this.activeTreeStandId) {
       const deployed = this.deployedStands.get(this.activeTreeStandId);
       if (deployed) {
@@ -596,67 +1609,184 @@ export class HuntingGameEngine {
           action: 'dismount',
           treeId: deployed.tree.id,
           canPack: false,
-          standHeight: deployed.tree.standHeight,
+          standHeight: deployed.standHeight,
         };
       }
     }
     if (this.isSwimming) return null;
 
+    if (this.treeStandInHand && this.ownedEquipment.tree_stand > 0) {
+      if (this.standPreviewTarget) {
+        return {
+          action: 'mount',
+          treeId: this.standPreviewTarget.tree.id,
+          canPack: false,
+          standHeight: this.standPreviewTarget.standHeight,
+        };
+      }
+      if (this.standPlacementIssue === 'cap') {
+        return {
+          action: 'invalid_cap',
+          treeId: '',
+          canPack: false,
+          standHeight: 0,
+        };
+      }
+      return {
+        action: 'aim_stalk',
+        treeId: '',
+        canPack: false,
+        standHeight: 0,
+      };
+    }
+
     const nearTree = this.findNearbyTallTree();
     if (!nearTree) return null;
 
-    const hasStand = this.deployedStands.has(nearTree.id);
-    if (hasStand) {
+    const deployed = this.deployedStands.get(nearTree.id);
+    if (deployed) {
       return {
         action: 'climb',
         treeId: nearTree.id,
         canPack: true,
-        standHeight: nearTree.standHeight,
-      };
-    }
-
-    if (this.ownedEquipment.tree_stand > 0 && this.equippedEquipment.tree_stand) {
-      return {
-        action: 'mount',
-        treeId: nearTree.id,
-        canPack: false,
-        standHeight: nearTree.standHeight,
+        standHeight: deployed.standHeight,
       };
     }
     return null;
   }
 
-  private mountTreeStand(tree: TallTree): void {
+  private updateStandPlacementPreview(): void {
+    const canAimPlace =
+      this.inReserve &&
+      !this.menuOpen &&
+      this.treeStandInHand &&
+      this.ownedEquipment.tree_stand > 0 &&
+      !this.isSwimming &&
+      !this.isSeatedInChair &&
+      !this.activeTreeStandId;
+
+    if (!canAimPlace) {
+      this.clearStandPreview();
+      return;
+    }
+
+    const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    this.placementRaycaster.set(this.camera.position, dir);
+    this.placementRaycaster.far = 16;
+
+    const hits = this.placementRaycaster.intersectObjects(
+      this.world.treePlacementMeshes,
+      false
+    );
+    if (hits.length === 0) {
+      this.clearStandPreview();
+      return;
+    }
+
+    const hit = hits[0];
+    if (hit.object.userData?.isCapOrCanopy) {
+      this.clearStandPreview();
+      this.standPlacementIssue = 'cap';
+      return;
+    }
+
+    if (hit.object.userData?.isStalk && typeof hit.instanceId === 'number') {
+      const vIdx = hit.object.userData.variantIdx as number;
+      const tree = this.world.stalkInstanceToTree[vIdx]?.[hit.instanceId];
+      if (!tree) {
+        this.clearStandPreview();
+        return;
+      }
+
+      if (this.deployedStands.has(tree.id)) {
+        this.clearStandPreview();
+        this.standPlacementIssue = 'occupied';
+        return;
+      }
+
+      const rawLocalY = hit.point.y - tree.y;
+      if (rawLocalY > tree.maxStalkHeight) {
+        this.clearStandPreview();
+        this.standPlacementIssue = 'cap';
+        return;
+      }
+
+      const placeH = THREE.MathUtils.clamp(rawLocalY, 1.5, tree.maxStalkHeight);
+      const rAtH = getTreeStalkRadius(tree, placeH);
+      const bucket = Math.round(placeH * 6);
+      const key = `${tree.id}:${bucket}`;
+
+      this.standPlacementIssue = null;
+      this.standPreviewTarget = { tree, standHeight: placeH, trunkRadius: rAtH };
+
+      if (key !== this.standPreviewKey) {
+        if (this.standPreviewGroup) {
+          this.scene.remove(this.standPreviewGroup);
+        }
+        this.standPreviewGroup = createTreeStandMesh(tree, {
+          height: placeH,
+          trunkRadiusAtHeight: rAtH,
+          holographic: true,
+        });
+        this.scene.add(this.standPreviewGroup);
+        this.standPreviewKey = key;
+      }
+      return;
+    }
+
+    this.clearStandPreview();
+  }
+
+  private mountTreeStand(tree: TallTree, standHeight: number, trunkRadius: number): void {
     if (this.deployedStands.has(tree.id)) return;
     if (this.ownedEquipment.tree_stand <= 0) return;
 
     this.ownedEquipment.tree_stand--;
-    if (this.ownedEquipment.tree_stand === 0) {
+    if (this.ownedEquipment.tree_stand <= 0) {
       this.equippedEquipment.tree_stand = false;
+      this.treeStandInHand = false;
+      this.selectWeapon(this.ownedWeapons[0] ?? null);
     }
+    this.clearStandPreview();
 
-    const mesh = createTreeStandMesh(tree);
+    const mesh = createTreeStandMesh(tree, {
+      height: standHeight,
+      trunkRadiusAtHeight: trunkRadius,
+    });
     this.scene.add(mesh);
-    this.deployedStands.set(tree.id, { tree, mesh });
+    this.deployedStands.set(tree.id, { tree, standHeight, trunkRadius, mesh });
     this.audio.playChime(740);
     this.showBanner(
-      `Mounted Hunting Stand (${tree.standHeight.toFixed(1)}m up) — Press [E] to Climb`
+      `Placed Hunting Stand at ${standHeight.toFixed(1)}m on Stalk — Press [E] to Climb`
     );
+    this.saveGame(true);
     this.emitHud();
   }
 
-  private climbTreeStand(tree: TallTree): void {
+  private climbTreeStand(deployed: {
+    tree: TallTree;
+    standHeight: number;
+    trunkRadius: number;
+  }): void {
+    const { tree, standHeight, trunkRadius } = deployed;
+    const { centerX, centerZ, innerR, outerR } = getTreeStandMetrics(
+      tree,
+      standHeight,
+      trunkRadius
+    );
     this.activeTreeStandId = tree.id;
+    this.treeStandInHand = false;
+    this.clearStandPreview();
     this.stance = 'standing';
     this.isGrounded = true;
     this.verticalVel = 0;
-    const perchR = tree.trunkRadius + 0.65;
-    this.playerX = tree.x;
-    this.playerZ = tree.z + perchR;
-    this.playerY = tree.y + tree.standHeight + 0.1;
+    const perchR = innerR + (outerR - innerR) * 0.52;
+    this.playerX = centerX;
+    this.playerZ = centerZ + perchR;
+    this.playerY = tree.y + standHeight + 0.08;
     this.audio.playChime(820);
     this.showBanner(
-      `Perched in Tree Stand (${tree.standHeight.toFixed(1)}m) — Press [E] to Climb Down`
+      `Perched on Hunting Stand (${standHeight.toFixed(1)}m) — Press [E] to Climb Down`
     );
     this.emitHud();
   }
@@ -674,7 +1804,7 @@ export class HuntingGameEngine {
     this.isGrounded = true;
     this.verticalVel = 0;
     this.audio.playChime(480);
-    this.showBanner('Climbed down from Tree Stand');
+    this.showBanner('Climbed down from Hunting Stand');
     this.emitHud();
   }
 
@@ -693,11 +1823,28 @@ export class HuntingGameEngine {
     this.ownedEquipment.tree_stand++;
     this.equippedEquipment.tree_stand = true;
     this.audio.playChime(580);
-    this.showBanner('Packed Tree Hunting Stand back into Inventory');
+    const standSlot = this.toolbarSlots.indexOf('tree_stand');
+    this.showBanner(
+      standSlot >= 0
+        ? `Packed Hunting Stand back into Hotkey Slot [${standSlot + 1}]`
+        : 'Packed Hunting Stand back into Inventory [I]'
+    );
+    this.saveGame(true);
     this.emitHud();
   }
 
   private handleInteract(): void {
+    // 0. If seated in the camp chair, [E] stands the player back up cleanly in front of chair
+    if (this.isSeatedInChair) {
+      this.isSeatedInChair = false;
+      this.playerX = this.world.campChair.standX;
+      this.playerZ = this.world.campChair.standZ;
+      this.playerY = getTerrainHeight(this.playerX, this.playerZ);
+      this.audio.playChime(420);
+      this.showBanner('Stood up from Camp Chair');
+      return;
+    }
+
     // 1. Check downed animal harvest first
     const harvestable = this.findNearbyDeadAnimal();
     if (harvestable) {
@@ -711,9 +1858,9 @@ export class HuntingGameEngine {
       return;
     }
 
-    // 3. Check looked-at track
+    // 3. Check looked-at track (run up within ~6.5m & press [E] to highlight track + direction)
     const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
-    const inspectRange = 14 * (1 + this.perks.vital_eye * 0.45);
+    const inspectRange = 6.5 * (1 + this.perks.vital_eye * 0.3);
     const trk = this.tracks.findLookedAtTrack(
       this.camera.position,
       dir,
@@ -722,31 +1869,108 @@ export class HuntingGameEngine {
     if (trk) {
       const node = this.tracks.inspectTrack(trk.node.id);
       if (node) {
+        let revealedZoneLabel: string | null = null;
+        for (const z of this.needZones) {
+          if (!z.discovered && Math.hypot(z.x - node.x, z.z - node.z) < z.radius + 4) {
+            z.discovered = true;
+            revealedZoneLabel = z.label;
+          }
+        }
+        if (revealedZoneLabel) {
+          this.world.syncNeedZoneVisibility(this.needZones);
+          this.saveGame(true);
+        }
         this.audio.playChime(660);
-        this.xp += 12;
+        this.xp += revealedZoneLabel ? 32 : 12;
         this.checkPerkLevelUp();
         this.showBanner(
-          `Inspected ${node.type.toUpperCase()} — Press [F] to Pin Trail to Mini-map`
+          revealedZoneLabel
+            ? `Highlighted ${node.type.toUpperCase()} Trail & Need Zone: ${revealedZoneLabel}!`
+            : `Highlighted ${node.type.toUpperCase()} Trail — Glowing direction revealed! ([F] Pin to Mini-map)`
         );
       }
       return;
     }
 
-    // 4. Nearby Tall Tree: Climb existing stand or Mount equipped stand
+    // 3.5. Highlight / discover an undiscovered Need Zone directly with [E]
+    const nearZone = this.findNearbyUndiscoveredZone();
+    if (nearZone) {
+      nearZone.discovered = true;
+      this.world.syncNeedZoneVisibility(this.needZones);
+      this.xp += 20;
+      this.checkPerkLevelUp();
+      this.audio.playChime(720);
+      this.showBanner(`Need Zone Highlighted: ${nearZone.label}`);
+      this.saveGame(true);
+      this.emitHud();
+      return;
+    }
+
+    // 4. Hunting Stand: Place via red hologram on stalk OR Climb nearby deployed stand
+    if (this.treeStandInHand && this.ownedEquipment.tree_stand > 0 && !this.isSwimming) {
+      if (this.standPreviewTarget) {
+        this.mountTreeStand(
+          this.standPreviewTarget.tree,
+          this.standPreviewTarget.standHeight,
+          this.standPreviewTarget.trunkRadius
+        );
+        return;
+      }
+      if (this.standPlacementIssue === 'cap') {
+        this.showBanner('Cannot place Hunting Stand on Mushroom Cap or Tree Canopy!');
+        return;
+      }
+      if (this.standPlacementIssue === 'occupied') {
+        this.showBanner('This tree already has a Hunting Stand mounted');
+        return;
+      }
+    }
+
     const nearTree = this.findNearbyTallTree();
     if (nearTree && !this.isSwimming) {
-      if (this.deployedStands.has(nearTree.id)) {
-        this.climbTreeStand(nearTree);
+      const deployed = this.deployedStands.get(nearTree.id);
+      if (deployed) {
+        this.climbTreeStand(deployed);
         return;
       }
-      if (this.ownedEquipment.tree_stand > 0) {
-        if (this.equippedEquipment.tree_stand) {
-          this.mountTreeStand(nearTree);
-        } else {
-          this.showBanner('Equip Tree Hunting Stand in Inventory [I] to mount on tree');
-        }
-        return;
-      }
+    }
+
+    // 4.5. Tent Flap toggle when standing near the geodesic tent doorway
+    const tentDoorDist = Math.hypot(
+      this.playerX - this.world.tentDoorPos.x,
+      this.playerZ - this.world.tentDoorPos.z
+    );
+    if (tentDoorDist < 2.65) {
+      const nextOpen = !this.world.isTentFlapsOpen();
+      this.world.setTentFlapsOpen(nextOpen);
+      this.audio.playChime(nextOpen ? 520 : 390);
+      this.showBanner(
+        nextOpen
+          ? 'Tent Flaps Unzipped Open — Step Inside Shelter'
+          : 'Tent Flaps Zipped Closed'
+      );
+      return;
+    }
+
+    // 4.6. Camp Chair sit-down interaction (when near tactical chair & not swimming)
+    const chairDist = Math.hypot(
+      this.playerX - this.world.campChair.x,
+      this.playerZ - this.world.campChair.z
+    );
+    if (chairDist < 2.15 && !this.isSwimming) {
+      this.isSeatedInChair = true;
+      this.stance = 'standing';
+      this.playerX = this.world.campChair.x;
+      this.playerZ = this.world.campChair.z;
+      this.playerY = getTerrainHeight(this.playerX, this.playerZ);
+      this.verticalVel = 0;
+      this.isGrounded = true;
+      // Face comfortably forward toward the fire pit while allowing 360° free mouse panning
+      this.yaw = this.world.campChair.yaw + Math.PI;
+      this.pitch = -0.06;
+      this.audio.playChime(540);
+      this.showBanner('Seated in Camp Chair — Move Mouse to Look Around • [E] Stand Up');
+      return;
     }
 
     // 5. Outpost Rest/Shop shortcut
@@ -795,26 +2019,36 @@ export class HuntingGameEngine {
     this.pendingHarvestAnimal = a;
     this.releasePointerLock();
 
-    const vitalHit =
-      a.lastHitOrgan === 'heart' ||
-      a.lastHitOrgan === 'brain' ||
-      a.lastHitOrgan === 'lungs' ||
-      a.lastHitOrgan === 'spine';
-    const quickKillBonus = a.killedByPredator ? 0 : vitalHit ? 140 : 40;
-    const score = a.trophyScore + (vitalHit ? 15 : 0);
-    const medal: TrophyMedal =
-      score >= 135
-        ? 'Diamond'
-        : score >= 115
-          ? 'Gold'
-          : score >= 95
-            ? 'Silver'
-            : 'Bronze';
+    // Medal strictly tied to shot lethality: Very Lethal = Gold, Medium = Silver, Low = Bronze
+    const medal: TrophyMedal = a.killedByPredator
+      ? 'Bronze'
+      : a.woundLethality === 'very_lethal'
+        ? 'Gold'
+        : a.woundLethality === 'medium'
+          ? 'Silver'
+          : 'Bronze';
 
-    const creditsEarned = a.killedByPredator
+    // Previous Bronze cash formula now serves as the Silver tier baseline:
+    // Bronze = -33%, Silver = baseline, Gold = +33%
+    const score =
+      a.trophyScore +
+      (a.woundLethality === 'very_lethal'
+        ? 15
+        : a.woundLethality === 'medium'
+          ? 8
+          : 0);
+    const silverCredits = a.killedByPredator
       ? Math.round(a.config.baseCredits * 0.35)
-      : Math.round(a.config.baseCredits * (score / 100) + quickKillBonus);
-    const xpEarned = a.killedByPredator ? 35 : 85 + (vitalHit ? 45 : 0);
+      : Math.round(a.config.baseCredits * (a.trophyScore / 100) + 40);
+    const tierMul =
+      medal === 'Gold' ? 1.33 : medal === 'Bronze' && !a.killedByPredator ? 0.67 : 1.0;
+    const creditsEarned = Math.round(silverCredits * tierMul);
+    const quickKillBonus = a.killedByPredator
+      ? 0
+      : Math.max(0, creditsEarned - Math.round(a.config.baseCredits * (a.trophyScore / 100)));
+
+    // XP leveling gain directly mirrors trophy Cash earned
+    const xpEarned = creditsEarned;
 
     const report: HarvestReport = {
       animalId: a.id,
@@ -825,6 +2059,7 @@ export class HuntingGameEngine {
       medal,
       weightKg: a.weightKg,
       hitOrgan: a.lastHitOrgan,
+      lethality: a.woundLethality,
       weaponName: a.killedByPredator ? 'Predator Kill' : a.lastHitWeapon,
       ammoName: a.killedByPredator ? 'Natural Ecosystem' : a.lastHitAmmo,
       shotDistance: a.lastHitDistance,
@@ -854,41 +2089,133 @@ export class HuntingGameEngine {
     this.showBanner(
       `Trophy Collected (+${report.creditsEarned}₡) — Animal tracks cleared`
     );
+    this.saveGame(true);
     this.emitHud();
   }
 
   private checkPerkLevelUp(): void {
-    const required = (this.harvestCount + 1) * 90;
-    if (this.xp >= required) {
+    let leveledUp = false;
+    let required = Math.max(350, (this.harvestCount + 1) * 280);
+    while (this.xp >= required) {
       this.xp -= required;
       this.perkPoints++;
+      leveledUp = true;
+      required = Math.max(350, (this.harvestCount + this.perkPoints + 1) * 280);
+    }
+    if (leveledUp) {
       this.showBanner('Level Up! +1 Hunting Perk Point available [P]');
     }
   }
 
   // Shop / Perk / Rest Actions
   public buyWeapon(id: WeaponId): boolean {
+    if (!this.inReserve || !this.isNearOutpost()) {
+      this.showBanner('Shop purchases are only allowed near Outpost Camp');
+      return false;
+    }
     const def = WEAPON_DEFS[id];
     if (this.ownedWeapons.includes(id) || this.credits < def.price) return false;
     this.credits -= def.price;
     this.ownedWeapons.push(id);
+    // Grant and mount stock attachments shipped with the weapon (e.g., Bow sight & stabilizer)
+    const stock = STOCK_WEAPON_ATTACHMENTS[id];
+    if (stock) {
+      for (const slot of ['optic', 'barrel', 'magazine'] as AttachmentSlot[]) {
+        const attId = stock[slot];
+        if (attId) {
+          if (!this.ownedAttachments.includes(attId)) {
+            this.ownedAttachments.push(attId);
+          }
+          this.weaponAttachments[id][slot] = attId;
+        }
+      }
+      syncWeaponAttachmentVisuals(this.viewModels, this.weaponAttachments);
+    }
     this.selectWeapon(id);
     this.audio.playChime(760);
+    this.saveGame(true);
     this.emitHud();
     return true;
   }
 
+  public buyAttachment(id: AttachmentId): boolean {
+    if (!this.inReserve || !this.isNearOutpost()) {
+      this.showBanner('Shop purchases are only allowed near Outpost Camp');
+      return false;
+    }
+    const def = ATTACHMENT_DEFS[id];
+    if (this.ownedAttachments.includes(id) || this.credits < def.price) return false;
+    this.credits -= def.price;
+    this.ownedAttachments.push(id);
+    this.audio.playChime(790);
+    this.showBanner(`Purchased ${def.name} — Mount in Inventory [I]`);
+    this.saveGame(true);
+    this.emitHud();
+    return true;
+  }
+
+  public equipAttachment(weaponId: WeaponId, attachmentId: AttachmentId): boolean {
+    if (!this.ownedWeapons.includes(weaponId)) return false;
+    if (!this.ownedAttachments.includes(attachmentId)) return false;
+    const def = ATTACHMENT_DEFS[attachmentId];
+    if (!def.compatibleWeapons.includes(weaponId)) return false;
+
+    this.weaponAttachments[weaponId] = {
+      ...this.weaponAttachments[weaponId],
+      [def.slot]: attachmentId,
+    };
+    const eff = getEffectiveWeaponStats(weaponId, this.weaponAttachments[weaponId]);
+    if (this.magAmmo[weaponId] > eff.magSize) {
+      const overflow = this.magAmmo[weaponId] - eff.magSize;
+      this.magAmmo[weaponId] = eff.magSize;
+      this.ammoReserve[this.activeAmmoByWeapon[weaponId]] += overflow;
+    }
+    syncWeaponAttachmentVisuals(this.viewModels, this.weaponAttachments);
+    this.audio.playChime(660);
+    this.saveGame(true);
+    this.emitHud();
+    return true;
+  }
+
+  public removeAttachment(weaponId: WeaponId, slot: AttachmentSlot): void {
+    if (!this.ownedWeapons.includes(weaponId)) return;
+    if (!this.weaponAttachments[weaponId]?.[slot]) return;
+    this.weaponAttachments[weaponId] = {
+      ...this.weaponAttachments[weaponId],
+      [slot]: null,
+    };
+    const eff = getEffectiveWeaponStats(weaponId, this.weaponAttachments[weaponId]);
+    if (this.magAmmo[weaponId] > eff.magSize) {
+      const overflow = this.magAmmo[weaponId] - eff.magSize;
+      this.magAmmo[weaponId] = eff.magSize;
+      this.ammoReserve[this.activeAmmoByWeapon[weaponId]] += overflow;
+    }
+    syncWeaponAttachmentVisuals(this.viewModels, this.weaponAttachments);
+    this.audio.playChime(440);
+    this.saveGame(true);
+    this.emitHud();
+  }
+
   public buyAmmo(ammoId: AmmoTypeId): boolean {
+    if (!this.inReserve || !this.isNearOutpost()) {
+      this.showBanner('Shop purchases are only allowed near Outpost Camp');
+      return false;
+    }
     const def = AMMO_DEFS[ammoId];
     if (this.credits < def.cost) return false;
     this.credits -= def.cost;
     this.ammoReserve[ammoId] += def.packSize;
     this.audio.playChime(680);
+    this.saveGame(true);
     this.emitHud();
     return true;
   }
 
   public buyEquipment(id: EquipmentId): boolean {
+    if (!this.inReserve || !this.isNearOutpost()) {
+      this.showBanner('Shop purchases are only allowed near Outpost Camp');
+      return false;
+    }
     const def = EQUIPMENT_DEFS[id];
     const totalOwned =
       this.ownedEquipment[id] + (id === 'tree_stand' ? this.deployedStands.size : 0);
@@ -898,6 +2225,7 @@ export class HuntingGameEngine {
     this.equippedEquipment[id] = true;
     this.audio.playChime(780);
     this.showBanner(`Purchased & Equipped ${def.name}`);
+    this.saveGame(true);
     this.emitHud();
     return true;
   }
@@ -905,7 +2233,18 @@ export class HuntingGameEngine {
   public toggleEquipEquipment(id: EquipmentId): void {
     if (this.ownedEquipment[id] <= 0) return;
     this.equippedEquipment[id] = !this.equippedEquipment[id];
+    if (id === 'tree_stand') {
+      if (this.equippedEquipment[id]) {
+        this.selectTreeStandTool();
+        this.saveGame(true);
+        return;
+      } else {
+        this.treeStandInHand = false;
+        this.clearStandPreview();
+      }
+    }
     this.audio.playChime(this.equippedEquipment[id] ? 700 : 420);
+    this.saveGame(true);
     this.emitHud();
   }
 
@@ -925,6 +2264,7 @@ export class HuntingGameEngine {
     this.magAmmo[weaponId] = take;
     this.ammoReserve[ammoId] -= take;
     this.audio.playChime(620);
+    this.saveGame(true);
     this.emitHud();
   }
 
@@ -941,6 +2281,7 @@ export class HuntingGameEngine {
     this.equippedEquipment.tree_stand = this.ownedEquipment.tree_stand > 0;
     this.audio.playChime(600);
     this.showBanner('Recalled all deployed Tree Stands into Inventory');
+    this.saveGame(true);
     this.emitHud();
   }
 
@@ -951,6 +2292,7 @@ export class HuntingGameEngine {
     this.perkPoints--;
     this.perks[perkId] = cur + 1;
     this.audio.playChime(880);
+    this.saveGame(true);
     this.emitHud();
     return true;
   }
@@ -972,6 +2314,7 @@ export class HuntingGameEngine {
     this.showBanner(
       `Rested until ${String(Math.floor(targetHour)).padStart(2, '0')}:00 — Wildlife routines shifted`
     );
+    this.saveGame(true);
     this.emitHud();
   }
 
@@ -996,7 +2339,9 @@ export class HuntingGameEngine {
     const dt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
     this.lastFrameMs = nowMs;
 
-    if (this.isLocked) {
+    const simulationActive = this.inReserve && !this.menuOpen;
+
+    if (simulationActive) {
       this.simTime += dt;
       // 24h cycle every ~14 minutes (1 hour = 35s)
       this.timeOfDayHours += dt / 35;
@@ -1025,21 +2370,36 @@ export class HuntingGameEngine {
         this.hitMarker = null;
       }
 
+      this.pollGamepad(dt, simulationActive);
       this.updatePlayer(dt);
       this.updateWeapons(dt);
+      this.updateStandPlacementPreview();
+
+      this.autoSaveTimer -= dt;
+      if (this.autoSaveTimer <= 0) {
+        this.autoSaveTimer = 25;
+        this.saveGame(true);
+      }
     }
 
     // Stealth physics readout
     const inBush = !this.activeTreeStandId && !this.isSwimming && this.computeBushConcealment();
     const inTreeStand = this.activeTreeStandId !== null;
+    const kb = this.settings.keybindings;
+    const padMoving =
+      Math.abs(this.gamepadMoveX) > 0.05 || Math.abs(this.gamepadMoveY) > 0.05;
     const isMoving =
-      this.isLocked &&
-      (this.keys.has('KeyW') ||
-        this.keys.has('KeyS') ||
-        this.keys.has('KeyA') ||
-        this.keys.has('KeyD'));
+      (this.isLocked &&
+        (this.keys.has(kb.moveForward) ||
+          this.keys.has(kb.moveBack) ||
+          this.keys.has(kb.moveLeft) ||
+          this.keys.has(kb.moveRight))) ||
+      padMoving;
     const isSprinting =
-      isMoving && this.keys.has('ShiftLeft') && this.stance !== 'prone' && this.stamina > 0.05;
+      isMoving &&
+      (this.keys.has(kb.sprint) || this.gamepadSprintHeld) &&
+      this.stance !== 'prone' &&
+      this.stamina > 0.05;
 
     const stanceVis = this.isSwimming
       ? 0.56
@@ -1110,7 +2470,7 @@ export class HuntingGameEngine {
     );
     this.ditherMat.uniforms.uNightLift.value = nightLift;
 
-    if (this.isLocked) {
+    if (simulationActive) {
       const showVitals = this.perks.vital_eye > 0 && this.isAiming;
       this.fauna.update(
         dt,
@@ -1123,6 +2483,7 @@ export class HuntingGameEngine {
         inBush,
         inTreeStand,
         this.world.bushes,
+        this.world.solidObstacles,
         this.perks,
         showVitals,
         (req) => {
@@ -1144,17 +2505,6 @@ export class HuntingGameEngine {
 
       this.tracks.update(this.simTime, this.simTime);
 
-      // Discover nearby Need Zones
-      for (const z of this.needZones) {
-        if (!z.discovered && Math.hypot(z.x - this.playerX, z.z - this.playerZ) < z.radius + 14) {
-          z.discovered = true;
-          this.xp += 20;
-          this.checkPerkLevelUp();
-          this.audio.playChime(720);
-          this.showBanner(`Discovered Zone: ${z.label}`);
-        }
-      }
-
       // Ballistics collision
       this.ballistics.update(
         dt,
@@ -1162,6 +2512,12 @@ export class HuntingGameEngine {
         this.windSpeed,
         this.fauna.getRaycastTargets(),
         (hit) => {
+          const hitAnimal = this.fauna.getById(hit.animalId);
+          const impactX = hitAnimal ? hitAnimal.x : this.playerX;
+          const impactZ = hitAnimal ? hitAnimal.z : this.playerZ;
+          const dirX = hitAnimal ? Math.sin(hitAnimal.yaw) : 0;
+          const dirZ = hitAnimal ? Math.cos(hitAnimal.yaw) : 1;
+
           const res = this.fauna.applyDamage(
             hit.animalId,
             hit.organ,
@@ -1170,21 +2526,51 @@ export class HuntingGameEngine {
             hit.penetration,
             hit.weaponName,
             hit.ammoName,
-            hit.distance
+            hit.distance,
+            hit.caliberClass
           );
-          const isVital =
-            hit.organ === 'heart' ||
-            hit.organ === 'brain' ||
-            hit.organ === 'lungs' ||
-            hit.organ === 'spine';
+
+          // Spawn impact blood splatter right below where the animal was shot, sized by lethality
+          if (hitAnimal) {
+            this.tracks.spawnBloodSplatter(
+              hitAnimal.id,
+              hitAnimal.speciesId,
+              impactX,
+              impactZ,
+              dirX,
+              dirZ,
+              hitAnimal.activity,
+              res.lethality,
+              hitAnimal.bleedRate,
+              this.simTime
+            );
+          }
+
+          const isVital = res.lethality === 'very_lethal' || res.lethality === 'medium';
           this.audio.playVitalHit(isVital);
-          this.hitMarker = { organ: hit.organ, time: this.simTime };
+          this.hitMarker = { organ: res.organ, lethality: res.lethality, time: this.simTime };
+          const organLabel = ORGAN_DISPLAY_NAMES[res.organ];
+          const lethLabel = LETHALITY_DISPLAY_NAMES[res.lethality];
+          const penTag = hit.deflectedByArmor
+            ? ' • Deflected by Hide'
+            : hit.overPenetrated
+              ? ' • Pass-Through!'
+              : hit.stoppedShallow
+                ? ' • Round Stopped'
+                : '';
           this.showBanner(
             res.diedNow
-              ? `Clean Takedown! (${hit.organ.toUpperCase()} hit at ${Math.round(hit.distance)}m)`
-              : `Hit ${hit.organ.toUpperCase()} at ${Math.round(hit.distance)}m — Track blood trail!`
+              ? `Instant Takedown! (${organLabel} • ${lethLabel}${penTag} at ${Math.round(hit.distance)}m)`
+              : hit.deflectedByArmor
+                ? `Hide Deflection! (${organLabel}${penTag} at ${Math.round(hit.distance)}m)`
+                : res.lethality === 'non_lethal'
+                  ? `${organLabel} (${lethLabel}${penTag}) at ${Math.round(hit.distance)}m — Leaves blood trail (will survive)`
+                  : res.organ === 'limb_bone'
+                    ? `Animal Staggered Down! (${organLabel} • ${lethLabel}${penTag} at ${Math.round(hit.distance)}m)`
+                    : `Hit ${organLabel} (${lethLabel}${penTag}) at ${Math.round(hit.distance)}m — Track blood trail!`
           );
-        }
+        },
+        (animalId) => this.fauna.getById(animalId)?.speciesId
       );
     }
 
@@ -1206,18 +2592,28 @@ export class HuntingGameEngine {
     const right = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
     const moveDir = new THREE.Vector3();
 
-    if (this.keys.has('KeyW')) moveDir.add(fwd);
-    if (this.keys.has('KeyS')) moveDir.sub(fwd);
-    if (this.keys.has('KeyD')) moveDir.add(right);
-    if (this.keys.has('KeyA')) moveDir.sub(right);
+    const kb = this.settings.keybindings;
+    if (this.keys.has(kb.moveForward)) moveDir.add(fwd);
+    if (this.keys.has(kb.moveBack)) moveDir.sub(fwd);
+    if (this.keys.has(kb.moveRight)) moveDir.add(right);
+    if (this.keys.has(kb.moveLeft)) moveDir.sub(right);
+    if (this.gamepadMoveY !== 0) moveDir.addScaledVector(fwd, -this.gamepadMoveY);
+    if (this.gamepadMoveX !== 0) moveDir.addScaledVector(right, this.gamepadMoveX);
 
     const moving = moveDir.lengthSq() > 0.001;
-    if (moving) moveDir.normalize();
+    if (moving && moveDir.lengthSq() > 1) moveDir.normalize();
 
-    const wantSprint = this.keys.has('ShiftLeft') && this.stance !== 'prone' && moving;
+    const holdingFullBowDraw =
+      this.activeWeaponId === 'solstice_bow' &&
+      this.isDrawingBow &&
+      this.bowDrawProgress >= 1.0;
+    const wantSprint =
+      (this.keys.has(kb.sprint) || this.gamepadSprintHeld) &&
+      this.stance !== 'prone' &&
+      moving;
     if (wantSprint && this.stamina > 0.02) {
       this.stamina = Math.max(0, this.stamina - dt * 0.22);
-    } else {
+    } else if (!holdingFullBowDraw) {
       this.stamina = Math.min(1, this.stamina + dt * 0.16);
     }
     const sprinting = wantSprint && this.stamina > 0.04;
@@ -1229,23 +2625,37 @@ export class HuntingGameEngine {
       this.stance = 'standing';
     }
 
-    if (this.activeTreeStandId) {
+    if (this.isSeatedInChair) {
+      // Locked to camp chair seat position; mouse panning remains completely free
+      this.playerX = this.world.campChair.x;
+      this.playerZ = this.world.campChair.z;
+      this.playerY = getTerrainHeight(this.playerX, this.playerZ);
+      this.isGrounded = true;
+      this.verticalVel = 0;
+    } else if (this.activeTreeStandId) {
       const deployed = this.deployedStands.get(this.activeTreeStandId);
       if (deployed) {
-        const tree = deployed.tree;
-        const platRadius = Math.max(1.85, tree.trunkRadius + 1.25);
+        const { tree, standHeight, trunkRadius } = deployed;
+        const { centerX, centerZ, innerR, outerR } = getTreeStandMetrics(
+          tree,
+          standHeight,
+          trunkRadius
+        );
+        const minWalkR = innerR + 0.16;
+        const maxWalkR = outerR - 0.16;
         if (moving) {
           const candX = this.playerX + moveDir.x * 2.2 * dt;
           const candZ = this.playerZ + moveDir.z * 2.2 * dt;
-          const dx = candX - tree.x;
-          const dz = candZ - tree.z;
+          const dx = candX - centerX;
+          const dz = candZ - centerZ;
           const d = Math.hypot(dx, dz);
-          if (d >= tree.trunkRadius + 0.28 && d <= platRadius - 0.25) {
-            this.playerX = candX;
-            this.playerZ = candZ;
+          if (d > 0.0001) {
+            const clampedR = THREE.MathUtils.clamp(d, minWalkR, maxWalkR);
+            this.playerX = centerX + (dx / d) * clampedR;
+            this.playerZ = centerZ + (dz / d) * clampedR;
           }
         }
-        this.playerY = tree.y + tree.standHeight + 0.1;
+        this.playerY = tree.y + standHeight + 0.08;
         this.isGrounded = true;
         this.verticalVel = 0;
       } else {
@@ -1278,16 +2688,105 @@ export class HuntingGameEngine {
         PLAYABLE_LIMIT
       );
 
-      // Gentle trunk collision against tall trees on the ground
-      for (const tree of this.world.trees) {
-        const dx = nextX - tree.x;
-        const dz = nextZ - tree.z;
-        const minD = tree.trunkRadius + 0.42;
+      // Solid collision against tall mushroom tree trunks, thorny bramble bushes & basalt boulders
+      for (const obs of this.world.solidObstacles) {
+        const dx = nextX - obs.x;
+        const dz = nextZ - obs.z;
+        const minD = obs.radius + 0.42;
         const dSq = dx * dx + dz * dz;
         if (dSq < minD * minD && dSq > 0.0001) {
           const d = Math.sqrt(dSq);
-          nextX = tree.x + (dx / d) * minD;
-          nextZ = tree.z + (dz / d) * minD;
+          nextX = obs.x + (dx / d) * minD;
+          nextZ = obs.z + (dz / d) * minD;
+        }
+      }
+
+      // Solid collision against round camp props (fire pit, floodlight tripods, fence pylons, tent door posts)
+      for (const obs of this.world.campCircleColliders) {
+        const dx = nextX - obs.x;
+        const dz = nextZ - obs.z;
+        const minD = obs.radius + 0.36;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < minD * minD && dSq > 0.0001) {
+          const d = Math.sqrt(dSq);
+          nextX = obs.x + (dx / d) * minD;
+          nextZ = obs.z + (dz / d) * minD;
+        }
+      }
+
+      // Oriented box collision against camp crates, map table, weapon rack, radar console, cooler, cot, desk & chair
+      const playerR = 0.36;
+      for (const box of this.world.campBoxColliders) {
+        const dx = nextX - box.x;
+        const dz = nextZ - box.z;
+        const cosY = Math.cos(box.yaw);
+        const sinY = Math.sin(box.yaw);
+        let lx = dx * cosY - dz * sinY;
+        let lz = dx * sinY + dz * cosY;
+        const limX = box.halfW + playerR;
+        const limZ = box.halfD + playerR;
+        if (Math.abs(lx) < limX && Math.abs(lz) < limZ) {
+          const penX = limX - Math.abs(lx);
+          const penZ = limZ - Math.abs(lz);
+          if (penX < penZ) {
+            lx = lx >= 0 ? limX : -limX;
+          } else {
+            lz = lz >= 0 ? limZ : -limZ;
+          }
+          nextX = box.x + lx * cosY + lz * sinY;
+          nextZ = box.z - lx * sinY + lz * cosY;
+        }
+      }
+
+      // Solid perimeter holographic barrier fence segments (open only at front SE gateway)
+      for (const seg of this.world.campFenceSegments) {
+        const abx = seg.bx - seg.ax;
+        const abz = seg.bz - seg.az;
+        const lenSq = abx * abx + abz * abz;
+        if (lenSq < 0.0001) continue;
+        const t = THREE.MathUtils.clamp(
+          ((nextX - seg.ax) * abx + (nextZ - seg.az) * abz) / lenSq,
+          0,
+          1
+        );
+        const cx = seg.ax + abx * t;
+        const cz = seg.az + abz * t;
+        const dx = nextX - cx;
+        const dz = nextZ - cz;
+        const dSq = dx * dx + dz * dz;
+        const minFenceD = 0.42;
+        if (dSq < minFenceD * minFenceD && dSq > 0.00001) {
+          const d = Math.sqrt(dSq);
+          nextX = cx + (dx / d) * minFenceD;
+          nextZ = cz + (dz / d) * minFenceD;
+        }
+      }
+
+      // Enterable Camp Geodesic Tent wall & zippered flap ring collision
+      const prevTentDx = this.playerX - OUTPOST_POS.x;
+      const prevTentDz = this.playerZ - OUTPOST_POS.z;
+      const wasInsideTent = Math.hypot(prevTentDx, prevTentDz) < 3.68;
+
+      const tentDx = nextX - OUTPOST_POS.x;
+      const tentDz = nextZ - OUTPOST_POS.z;
+      const tentDist = Math.hypot(tentDx, tentDz);
+      const tentWallR = 3.72;
+      const inDoorCorridor =
+        this.world.isTentFlapsOpen() &&
+        tentDz > 2.2 &&
+        Math.abs(tentDx) < 0.72;
+
+      if (!inDoorCorridor) {
+        if (!wasInsideTent && tentDist < tentWallR + 0.38 && tentDist > 0.001) {
+          // Keep outside player from clipping through closed flaps or exterior tent walls
+          const pushR = tentWallR + 0.38;
+          nextX = OUTPOST_POS.x + (tentDx / tentDist) * pushR;
+          nextZ = OUTPOST_POS.z + (tentDz / tentDist) * pushR;
+        } else if (wasInsideTent && tentDist > tentWallR - 0.45) {
+          // Keep inside player within interior floor unless exiting through open doorway
+          const maxR = tentWallR - 0.45;
+          nextX = OUTPOST_POS.x + (tentDx / tentDist) * maxR;
+          nextZ = OUTPOST_POS.z + (tentDz / tentDist) * maxR;
         }
       }
 
@@ -1323,18 +2822,22 @@ export class HuntingGameEngine {
     }
 
     // Stance eye height transition
-    const targetEye = this.isSwimming
-      ? 1.56
-      : this.stance === 'prone'
-        ? 0.42
-        : this.stance === 'crouching'
-          ? 1.05
-          : 1.72;
+    const targetEye = this.isSeatedInChair
+      ? 1.15
+      : this.isSwimming
+        ? 1.56
+        : this.stance === 'prone'
+          ? 0.42
+          : this.stance === 'crouching'
+            ? 1.05
+            : 1.72;
     this.eyeHeight = THREE.MathUtils.lerp(this.eyeHeight, targetEye, Math.min(1, dt * 11));
 
     // Footstep / swim stroke sound & subtle headbob
     let bobY = 0;
-    if (this.isSwimming) {
+    if (this.isSeatedInChair) {
+      bobY = 0;
+    } else if (this.isSwimming) {
       bobY = Math.sin(this.simTime * (moving ? 5.5 : 2.2)) * (moving ? 0.055 : 0.025);
       if (moving) {
         this.footstepTimer -= dt * 1.4;
@@ -1358,9 +2861,18 @@ export class HuntingGameEngine {
       }
     }
 
-    // Subtle optic sway reduced by Steady Breath perk
-    const swayMod = Math.max(0.1, 1 - this.perks.steady_breath * 0.45);
-    const swayAmt = this.isAiming ? 0.0018 * swayMod : 0;
+    // Subtle optic sway reduced by Steady Breath perk and weapon attachments
+    const activeEffSway = this.activeWeaponId
+      ? getEffectiveWeaponStats(
+          this.activeWeaponId,
+          this.weaponAttachments[this.activeWeaponId]
+        ).swayScale
+      : 1.0;
+    const stanceSwayMul =
+      this.stance === 'prone' ? 0.125 : this.stance === 'crouching' ? 0.25 : 1.0;
+    const swayMod = Math.max(0.1, (1 - this.perks.steady_breath * 0.45) * activeEffSway);
+    const swayAmt =
+      this.isAiming || this.isDrawingBow ? 0.0072 * stanceSwayMul * swayMod : 0;
     const swayX = Math.sin(this.simTime * 1.4) * swayAmt;
     const swayY = Math.cos(this.simTime * 2.1) * swayAmt;
 
@@ -1378,19 +2890,66 @@ export class HuntingGameEngine {
       this.reloadTimer -= dt;
       if (this.reloadTimer <= 0) {
         this.isReloading = false;
-        const def = WEAPON_DEFS[this.activeWeaponId];
+        const effReload = getEffectiveWeaponStats(
+          this.activeWeaponId,
+          this.weaponAttachments[this.activeWeaponId]
+        );
         const ammoId = this.activeAmmoByWeapon[this.activeWeaponId];
-        const needed = def.magSize - this.magAmmo[this.activeWeaponId];
+        const needed = effReload.magSize - this.magAmmo[this.activeWeaponId];
         const take = Math.min(needed, this.ammoReserve[ammoId]);
         this.magAmmo[this.activeWeaponId] += take;
         this.ammoReserve[ammoId] -= take;
       }
     }
 
+    // Slow compound bow draw pullback & full-draw stamina drain (0.5x sprint drain = 0.11/s)
+    if (
+      this.activeWeaponId !== 'solstice_bow' ||
+      this.isSwimming ||
+      this.isReloading ||
+      this.magAmmo.solstice_bow <= 0
+    ) {
+      this.isDrawingBow = false;
+      this.bowDrawProgress = Math.max(0, this.bowDrawProgress - dt * 3.5);
+    } else if (this.isDrawingBow) {
+      this.bowDrawProgress = Math.min(1, this.bowDrawProgress + dt / 1.15);
+      if (this.bowDrawProgress >= 1.0) {
+        this.stamina = Math.max(0, this.stamina - dt * (0.22 * 0.5));
+        if (this.stamina <= 0.005) {
+          this.isDrawingBow = false;
+          this.showBanner('Stamina depleted — Bow draw released');
+        }
+      }
+    } else {
+      this.bowDrawProgress = Math.max(0, this.bowDrawProgress - dt * 2.4);
+    }
+    const reloadProgress =
+      this.isReloading && this.reloadDuration > 0
+        ? THREE.MathUtils.clamp(1 - this.reloadTimer / this.reloadDuration, 0, 1)
+        : 0;
+    updateBowDrawAnimation(
+      this.viewModels.solstice_bow,
+      this.bowDrawProgress,
+      this.magAmmo.solstice_bow > 0 && !this.isReloading,
+      this.activeWeaponId === 'solstice_bow' && this.isReloading ? reloadProgress : 0
+    );
+    for (const wId of ['viper7', 'thumper_carbine', 'obsidian_magnum'] as WeaponId[]) {
+      updateWeaponReloadAnimation(
+        wId,
+        this.viewModels[wId],
+        this.activeWeaponId === wId && this.isReloading ? reloadProgress : 0
+      );
+    }
+
     this.recoilKick = THREE.MathUtils.lerp(this.recoilKick, 0, Math.min(1, dt * 12));
 
-    const def = this.activeWeaponId ? WEAPON_DEFS[this.activeWeaponId] : null;
-    const targetFov = this.isAiming && def ? def.adsFov : 72;
+    const eff = this.activeWeaponId
+      ? getEffectiveWeaponStats(
+          this.activeWeaponId,
+          this.weaponAttachments[this.activeWeaponId]
+        )
+      : null;
+    const targetFov = this.isAiming && eff ? eff.adsFov : 72;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, dt * 12));
       this.camera.updateProjectionMatrix();
@@ -1399,17 +2958,22 @@ export class HuntingGameEngine {
     const hideViewmodel =
       !this.activeWeaponId ||
       this.isSwimming ||
-      (this.isAiming && !!def?.hasScopeOverlay);
+      (this.isAiming && !!eff?.hasScopeOverlay);
     this.weaponMount.visible = !hideViewmodel;
 
-    const targetX = this.isAiming ? 0.0 : 0.23;
-    const targetY = this.isAiming ? -0.11 : -0.2;
-    const targetZ = (this.isAiming ? -0.24 : -0.34) + this.recoilKick;
+    const isBowAds = this.activeWeaponId === 'solstice_bow' && this.isAiming;
+    // Shift bow riser right (+0.088) so the frame stays clear of center POV while the offset sight (x=-0.088, y=0.08) aligns dead-center
+    const targetX = isBowAds ? 0.088 : this.isAiming ? 0.0 : 0.23;
+    const targetY = isBowAds ? -0.08 : this.isAiming ? -0.11 : -0.2;
+    const targetZ =
+      (isBowAds ? -0.26 : this.isAiming ? -0.24 : -0.34) +
+      this.recoilKick -
+      (this.activeWeaponId === 'solstice_bow' ? this.bowDrawProgress * 0.03 : 0);
     this.weaponMount.position.lerp(new THREE.Vector3(targetX, targetY, targetZ), Math.min(1, dt * 14));
   }
 
   private findSpottedAnimal(): HUDState['spotTarget'] {
-    if (!this.isAiming) return null;
+    if (!this.isAiming || this.perks.optic_telemetry <= 0) return null;
     const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
     this.spotRaycaster.set(this.camera.position, dir);
     this.spotRaycaster.far = 360;
@@ -1426,9 +2990,26 @@ export class HuntingGameEngine {
       speciesName: a.config.name,
       activity: a.activity,
       distance: Math.round(hits[0].distance),
-      healthPct: Math.round((a.health / a.maxHealth) * 100),
+      healthPct:
+        this.perks.optic_telemetry >= 2
+          ? Math.round((a.health / a.maxHealth) * 100)
+          : null,
       vitalHint: this.perks.vital_eye > 0,
     };
+  }
+
+  private findNearbyUndiscoveredZone(): NeedZone | null {
+    let best: NeedZone | null = null;
+    let bestD = Infinity;
+    for (const z of this.needZones) {
+      if (z.discovered) continue;
+      const d = Math.hypot(z.x - this.playerX, z.z - this.playerZ);
+      if (d < z.radius + 3.5 && d < bestD) {
+        best = z;
+        bestD = d;
+      }
+    }
+    return best;
   }
 
   private emitHud(
@@ -1440,7 +3021,7 @@ export class HuntingGameEngine {
     isMoving = false
   ): void {
     const camDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
-    const inspectRange = 14 * (1 + this.perks.vital_eye * 0.45);
+    const inspectRange = 6.5 * (1 + this.perks.vital_eye * 0.3);
     const trk = this.tracks.findLookedAtTrack(
       this.camera.position,
       camDir,
@@ -1448,7 +3029,12 @@ export class HuntingGameEngine {
     );
     const deadAnimal = this.findNearbyDeadAnimal();
 
-    const activeDef = this.activeWeaponId ? WEAPON_DEFS[this.activeWeaponId] : null;
+    const activeEff = this.activeWeaponId
+      ? getEffectiveWeaponStats(
+          this.activeWeaponId,
+          this.weaponAttachments[this.activeWeaponId]
+        )
+      : null;
     const activeAmmo = this.activeWeaponId
       ? this.activeAmmoByWeapon[this.activeWeaponId]
       : 'soft_point';
@@ -1469,7 +3055,7 @@ export class HuntingGameEngine {
       waterDepth: this.waterDepth,
       inBush,
       inTreeStand: this.activeTreeStandId !== null,
-      treeStandHeight: deployedStand ? deployedStand.tree.standHeight : 0,
+      treeStandHeight: deployedStand ? deployedStand.standHeight : 0,
       concealment,
       visibilityLevel,
       noiseLevel,
@@ -1481,23 +3067,68 @@ export class HuntingGameEngine {
       windAngle: this.windAngle,
       windSpeed: this.windSpeed,
       activeWeaponId: this.activeWeaponId,
+      activeToolbarSlot: (() => {
+        const idx = this.treeStandInHand
+          ? this.toolbarSlots.indexOf('tree_stand')
+          : this.activeWeaponId
+            ? this.toolbarSlots.indexOf(this.activeWeaponId)
+            : -1;
+        return idx >= 0 ? idx + 1 : 0;
+      })(),
+      toolbarSlots: [...this.toolbarSlots],
+      treeStandEquippedInHand: this.treeStandInHand,
       activeAmmoId: activeAmmo,
       ammoInMag: this.activeWeaponId ? this.magAmmo[this.activeWeaponId] : 0,
-      magSize: activeDef ? activeDef.magSize : 0,
+      magSize: activeEff ? activeEff.magSize : 0,
       ammoReserve: { ...this.ammoReserve },
       ownedWeapons: [...this.ownedWeapons],
       activeAmmoByWeapon: { ...this.activeAmmoByWeapon },
+      ownedAttachments: [...this.ownedAttachments],
+      weaponAttachments: {
+        viper7: { ...this.weaponAttachments.viper7 },
+        solstice_bow: { ...this.weaponAttachments.solstice_bow },
+        thumper_carbine: { ...this.weaponAttachments.thumper_carbine },
+        obsidian_magnum: { ...this.weaponAttachments.obsidian_magnum },
+        binoculars: { ...this.weaponAttachments.binoculars },
+      },
       ownedEquipment: { ...this.ownedEquipment },
       equippedEquipment: { ...this.equippedEquipment },
       deployedStandCount: this.deployedStands.size,
       isAiming: this.isAiming,
       isReloading: this.isReloading,
+      isDrawingBow: this.isDrawingBow,
+      bowDrawProgress: this.bowDrawProgress,
+      hasScopeOverlay: activeEff ? activeEff.hasScopeOverlay : false,
       spotTarget: this.findSpottedAnimal(),
       trackPrompt: this.tracks.buildPrompt(trk, this.simTime),
+      zonePrompt: (() => {
+        const nz = this.findNearbyUndiscoveredZone();
+        return nz ? { id: nz.id, label: nz.label, type: nz.type } : null;
+      })(),
       treePrompt: this.getTreeStandPrompt(),
       harvestPrompt: deadAnimal
         ? { animalId: deadAnimal.id, speciesName: deadAnimal.config.name }
         : null,
+      tentPrompt:
+        !this.isSeatedInChair &&
+        Math.hypot(
+          this.playerX - this.world.tentDoorPos.x,
+          this.playerZ - this.world.tentDoorPos.z
+        ) < 2.65
+          ? this.world.isTentFlapsOpen()
+            ? 'close'
+            : 'open'
+          : null,
+      chairPrompt: this.isSeatedInChair
+        ? 'stand'
+        : !this.isSwimming &&
+            !this.activeTreeStandId &&
+            Math.hypot(
+              this.playerX - this.world.campChair.x,
+              this.playerZ - this.world.campChair.z
+            ) < 2.15
+          ? 'sit'
+          : null,
       nearOutpost: this.isNearOutpost(),
       outpostPos: OUTPOST_POS,
       focusedAnimalId: this.tracks.getFocusedAnimalId(),

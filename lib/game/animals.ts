@@ -11,6 +11,7 @@ import {
   getTerrainNormal,
   WATER_LEVEL,
 } from './terrain';
+import { createMammalFurTexture, createReptileScaleTexture } from './textures';
 import {
   AnimalActivity,
   NeedZone,
@@ -20,7 +21,29 @@ import {
   TrackType,
   VitalOrgan,
   WeatherType,
+  WoundLethality,
 } from './types';
+
+export function getWoundLethality(organ: VitalOrgan): WoundLethality {
+  switch (organ) {
+    case 'brain':
+    case 'skull':
+    case 'heart':
+    case 'spine':
+    case 'neck':
+    case 'double_lung':
+      return 'very_lethal';
+    case 'single_lung':
+      return 'medium';
+    case 'limb_bone':
+    case 'stomach':
+    case 'intestines':
+      return 'low';
+    case 'flesh':
+    default:
+      return 'non_lethal';
+  }
+}
 
 export interface AnimalEntity {
   id: string;
@@ -42,6 +65,13 @@ export interface AnimalEntity {
   health: number;
   maxHealth: number;
   bleedRate: number;
+  woundLethality: WoundLethality;
+  bleedTimeRemaining: number;
+  maxBleedDuration: number;
+  bleedLethal: boolean;
+  bleedStartHealth: number;
+  stumbleTimer: number;
+  limpFactor: number;
   lastHitOrgan: VitalOrgan;
   lastHitWeapon: string;
   lastHitAmmo: string;
@@ -60,6 +90,12 @@ export interface AnimalEntity {
   callCooldown: number;
   isSwimming: boolean;
   waterPanicTimer: number;
+  lastBehaviorPhase: 'sleep' | 'drink' | 'eat' | 'rest' | 'breed' | null;
+  plannedPhase: 'sleep' | 'drink' | 'eat' | 'rest' | 'breed' | null;
+  /** Internal physiological needs (0 = depleted/urgent, 100 = full/rested) */
+  thirst: number; // drains fastest
+  hunger: number; // drains medium
+  stamina: number; // tiredness — drains slowest
 }
 
 export interface TrackSpawnRequest {
@@ -74,19 +110,43 @@ export interface TrackSpawnRequest {
   bleedRate?: number;
 }
 
+const _mammalFurCache = new Map<string, THREE.CanvasTexture>();
+let _reptileScaleTex: THREE.CanvasTexture | null = null;
+function getOrganicTexture(speciesId: SpeciesId): THREE.CanvasTexture {
+  if (speciesId === 'miredrake') {
+    if (!_reptileScaleTex) {
+      _reptileScaleTex = createReptileScaleTexture();
+    }
+    return _reptileScaleTex;
+  }
+  let tex = _mammalFurCache.get(speciesId);
+  if (!tex) {
+    tex = createMammalFurTexture(speciesId);
+    _mammalFurCache.set(speciesId, tex);
+  }
+  return tex;
+}
+
 function makeOrganicMat(
   color: number,
   emissive = 0x000000,
   emissiveIntensity = 0,
-  roughness = 0.64
+  roughness = 0.64,
+  surfaceMap: THREE.CanvasTexture | null = null,
+  bumpScale = 0.018
 ): THREE.MeshStandardMaterial {
+  const isGlowing = emissive !== 0 && emissiveIntensity > 0;
   return new THREE.MeshStandardMaterial({
     color,
-    emissive,
-    emissiveIntensity,
-    roughness,
-    metalness: 0.06,
+    map: surfaceMap ?? undefined,
+    bumpMap: surfaceMap ?? undefined,
+    bumpScale: surfaceMap ? bumpScale : 0,
+    emissive: isGlowing ? emissive : color,
+    emissiveIntensity: isGlowing ? emissiveIntensity : 0.1,
+    roughness: surfaceMap ? Math.max(roughness, 0.58) : roughness,
+    metalness: surfaceMap ? 0.08 : 0.06,
     flatShading: false,
+    side: THREE.DoubleSide,
   });
 }
 
@@ -96,11 +156,17 @@ function makeHitboxMat(organ: VitalOrgan): THREE.MeshBasicMaterial {
       ? 0xff294d
       : organ === 'brain'
         ? 0xffd24c
-        : organ === 'lungs'
-          ? 0xff6e7a
-          : organ === 'spine'
-            ? 0x70f5ff
-            : 0xffffff;
+        : organ === 'skull'
+          ? 0xfef08a
+          : organ === 'double_lung' || organ === 'single_lung'
+            ? 0xff6e7a
+            : organ === 'spine' || organ === 'neck'
+              ? 0x70f5ff
+              : organ === 'stomach' || organ === 'intestines'
+                ? 0xe09f3e
+                : organ === 'limb_bone'
+                  ? 0xe2e8f0
+                  : 0xffffff;
   return new THREE.MeshBasicMaterial({
     color,
     transparent: true,
@@ -120,9 +186,16 @@ function buildSculptedTorsoGeo(
   heightScale: number,
   radialSegments = 16
 ): THREE.BufferGeometry {
-  const lathePts = profile.map(
-    ([zNorm, r]) => new THREE.Vector2(Math.max(0.01, r), zNorm * (length * 0.5))
-  );
+  // Close both rear (-Z) and front (+Z) poles so torso is always a watertight solid shell
+  const rearZ = profile[0][0] * (length * 0.5);
+  const frontZ = profile[profile.length - 1][0] * (length * 0.5);
+  const lathePts: THREE.Vector2[] = [
+    new THREE.Vector2(0.0, rearZ - 0.02),
+    ...profile.map(
+      ([zNorm, r]) => new THREE.Vector2(Math.max(0.01, r), zNorm * (length * 0.5))
+    ),
+    new THREE.Vector2(0.0, frontZ + 0.02),
+  ];
   const geo = new THREE.LatheGeometry(lathePts, radialSegments);
   // Rotate so Y axis of lathe maps along +Z (rear -Z to chest +Z)
   geo.rotateX(Math.PI / 2);
@@ -188,7 +261,7 @@ function buildTaperedCurveGeo(
  * Builds sculpted, higher-polygon organic alien wildlife with distinct species silhouettes
  * and anatomical vital hitboxes (brain, heart, lungs, spine, flesh).
  */
-function buildAnimalMesh(
+export function buildAnimalMesh(
   id: string,
   speciesId: SpeciesId,
   isMale: boolean
@@ -205,13 +278,32 @@ function buildAnimalMesh(
   const bodyGroup = new THREE.Group();
   root.add(bodyGroup);
 
-  const primaryMat = makeOrganicMat(cfg.primaryColor, 0x000000, 0, 0.62);
-  const secondaryMat = makeOrganicMat(cfg.secondaryColor, 0x000000, 0, 0.68);
+  const surfaceTex = getOrganicTexture(speciesId);
+  const bumpAmt = speciesId === 'miredrake' ? 0.036 : 0.018;
+  const roughAmt = speciesId === 'miredrake' ? 0.56 : 0.84;
+  const primaryMat = makeOrganicMat(
+    cfg.primaryColor,
+    0x000000,
+    0,
+    roughAmt,
+    surfaceTex,
+    bumpAmt
+  );
+  const secondaryMat = makeOrganicMat(
+    cfg.secondaryColor,
+    0x000000,
+    0,
+    speciesId === 'miredrake' ? 0.52 : 0.84,
+    surfaceTex,
+    bumpAmt
+  );
   const underbellyMat = makeOrganicMat(
     new THREE.Color(cfg.primaryColor).lerp(new THREE.Color(0xcde8f5), 0.25).getHex(),
     0x000000,
     0,
-    0.7
+    roughAmt,
+    surfaceTex,
+    bumpAmt
   );
   const glowMat = makeOrganicMat(cfg.glowColor, cfg.glowColor, 0.9, 0.32);
   const eyeMat = new THREE.MeshBasicMaterial({ color: cfg.glowColor });
@@ -222,13 +314,15 @@ function buildAnimalMesh(
     parent: THREE.Object3D,
     geo: THREE.BufferGeometry,
     organ: VitalOrgan,
-    pos: [number, number, number]
-  ) => {
+    pos: [number, number, number],
+    extraData?: Record<string, string>
+  ): THREE.Mesh => {
     const m = new THREE.Mesh(geo, makeHitboxMat(organ));
     m.position.set(pos[0], pos[1], pos[2]);
-    m.userData = { animalId: id, vitalOrgan: organ };
+    m.userData = { animalId: id, vitalOrgan: organ, ...(extraData ?? {}) };
     parent.add(m);
     vitalMeshes.push({ mesh: m, organ });
+    return m;
   };
 
   // Species-tailored torso proportions & profiles
@@ -296,20 +390,20 @@ function buildAnimalMesh(
     torsoH = 0.86;
     torsoY = 0.92;
   } else {
-    // miredrake: sleek muscular drake torso
+    // miredrake: heavy low-slung 6-legged crocodilian predator torso
     torsoProfile = [
-      [-1.0, 0.12],
-      [-0.75, 0.32],
-      [-0.25, 0.44],
-      [0.25, 0.48],
-      [0.72, 0.44],
-      [0.94, 0.32],
-      [1.0, 0.14],
+      [-1.0, 0.14],
+      [-0.78, 0.34],
+      [-0.3, 0.48],
+      [0.2, 0.52],
+      [0.68, 0.48],
+      [0.92, 0.38],
+      [1.0, 0.16],
     ];
-    torsoLen = 1.85;
-    torsoW = 0.96;
-    torsoH = 0.76;
-    torsoY = 0.74;
+    torsoLen = 2.02;
+    torsoW = 1.12;
+    torsoH = 0.72;
+    torsoY = 0.64;
   }
 
   const torsoGeo = buildSculptedTorsoGeo(torsoProfile, torsoLen, torsoW, torsoH, 16);
@@ -325,6 +419,15 @@ function buildAnimalMesh(
   const belly = new THREE.Mesh(bellyGeo, underbellyMat);
   belly.position.set(0, torsoY - 0.14, 0.05);
   bodyGroup.add(belly);
+
+  // Solid brisket / chest core bridging torso front and neck base (prevents any hollow chest cavity)
+  const chestGeo = new THREE.SphereGeometry(0.44, 14, 10);
+  chestGeo.scale(torsoW * 0.82, torsoH * 0.84, 0.88);
+  const chestMesh = new THREE.Mesh(chestGeo, primaryMat);
+  chestMesh.position.set(0, torsoY + 0.06, torsoLen * 0.34);
+  chestMesh.castShadow = true;
+  chestMesh.receiveShadow = true;
+  bodyGroup.add(chestMesh);
 
   // Species-specific dorsal crests / flank bioluminescence
   if (speciesId === 'gloomboar') {
@@ -347,15 +450,51 @@ function buildAnimalMesh(
       bodyGroup.add(seam);
     }
   } else if (speciesId === 'miredrake') {
-    // Swept dorsal spine fins along drake back
-    for (let i = 0; i < 7; i++) {
-      const finH = 0.34 - Math.abs(i - 2.5) * 0.04;
-      const finGeo = new THREE.ConeGeometry(0.08, finH, 8);
-      finGeo.scale(0.5, 1, 1.8);
-      const fin = new THREE.Mesh(finGeo, i % 2 === 0 ? glowMat : secondaryMat);
-      fin.position.set(0, torsoY + 0.34, 0.62 - i * 0.24);
-      fin.rotation.x = -0.45;
-      bodyGroup.add(fin);
+    // Cluster of jagged amethyst-violet crystal dorsal ridges & cyan fissure bases
+    const drakeCrystalMat = new THREE.MeshStandardMaterial({
+      color: cfg.secondaryColor,
+      emissive: 0x341b66,
+      emissiveIntensity: 0.45,
+      roughness: 0.28,
+      metalness: 0.22,
+      flatShading: true,
+    });
+    for (let i = 0; i < 8; i++) {
+      const zPos = 0.68 - i * 0.21;
+      const midBoost = 1.15 - Math.abs(i - 3.2) * 0.12;
+      // Central tall crystal spire
+      const cGeo = new THREE.ConeGeometry(0.14 * midBoost, 0.44 * midBoost, 5);
+      const cMesh = new THREE.Mesh(cGeo, drakeCrystalMat);
+      cMesh.position.set((i % 2 === 0 ? 1 : -1) * 0.04, torsoY + torsoH * 0.42, zPos);
+      cMesh.rotation.set(-0.32, i * 0.7, (i % 2 === 0 ? -1 : 1) * 0.12);
+      cMesh.castShadow = true;
+      bodyGroup.add(cMesh);
+
+      // Flanking angled amethyst shoulder/back crystals + glowing cyan seam beads
+      for (const side of [-1, 1]) {
+        const sGeo = new THREE.ConeGeometry(0.105 * midBoost, 0.31 * midBoost, 5);
+        const sMesh = new THREE.Mesh(sGeo, drakeCrystalMat);
+        sMesh.position.set(
+          side * (0.22 + (i % 2) * 0.06),
+          torsoY + torsoH * 0.34,
+          zPos + 0.04
+        );
+        sMesh.rotation.set(-0.28, side * 0.4, -side * 0.46);
+        bodyGroup.add(sMesh);
+
+        if (i % 2 === 0) {
+          const gemNode = new THREE.Mesh(
+            new THREE.OctahedronGeometry(0.042, 0),
+            glowMat
+          );
+          gemNode.position.set(
+            side * 0.34,
+            torsoY + 0.06 + (i % 3) * 0.04,
+            zPos
+          );
+          bodyGroup.add(gemNode);
+        }
+      }
     }
   } else if (speciesId === 'sporewalker') {
     // Glowing emerald spore clusters across flanks, ribs & haunches + mini mushrooms along spine & shoulder
@@ -505,17 +644,30 @@ function buildAnimalMesh(
   neckMesh.castShadow = true;
   headGroup.add(neckMesh);
 
+  // Solid sphere cap sealing the bottom of the curved TubeGeometry neck into the chest
+  const neckBaseCap = new THREE.Mesh(
+    new THREE.SphereGeometry(neckRadBase * 1.05, 10, 8),
+    primaryMat
+  );
+  neckBaseCap.position.set(0, -0.04, 0);
+  headGroup.add(neckBaseCap);
+
   const headTip = neckCurvePts[neckCurvePts.length - 1];
   const skullY = headTip.y + 0.04;
   const skullZ = headTip.z + 0.08;
 
   // Rounded cranium + sculpted brow + tapered muzzle + lower jaw
   const skullGeo = new THREE.SphereGeometry(
-    speciesId === 'gloomboar' ? 0.3 : 0.24,
+    speciesId === 'gloomboar' ? 0.3 : speciesId === 'miredrake' ? 0.3 : 0.24,
     14,
     12
   );
-  skullGeo.scale(0.88, 0.84, 1.22);
+  if (speciesId === 'miredrake') {
+    // Broad, flattened crocodilian skull with heavy brow shelf
+    skullGeo.scale(1.18, 0.56, 1.18);
+  } else {
+    skullGeo.scale(0.88, 0.84, 1.22);
+  }
   const skull = new THREE.Mesh(skullGeo, primaryMat);
   skull.position.set(0, skullY, skullZ);
   skull.castShadow = true;
@@ -523,7 +675,7 @@ function buildAnimalMesh(
 
   const muzzleLen =
     speciesId === 'miredrake'
-      ? 0.56
+      ? 0.72
       : speciesId === 'sporewalker'
         ? 0.46
         : speciesId === 'voidhare'
@@ -531,43 +683,174 @@ function buildAnimalMesh(
           : speciesId === 'rimeprowler'
             ? 0.26
             : 0.38;
-  const muzzleGeo = new THREE.CylinderGeometry(
-    speciesId === 'gloomboar' ? 0.13 : 0.085,
-    0.19,
-    muzzleLen,
-    12
-  );
-  muzzleGeo.rotateX(Math.PI / 2);
-  const muzzle = new THREE.Mesh(muzzleGeo, secondaryMat);
-  muzzle.position.set(0, skullY - 0.04, skullZ + 0.18 + muzzleLen * 0.4);
-  muzzle.rotation.x = 0.12;
-  muzzle.castShadow = true;
-  headGroup.add(muzzle);
 
-  // Nose tip / boar snout disc
-  const noseGeo =
-    speciesId === 'gloomboar'
-      ? new THREE.CylinderGeometry(0.14, 0.14, 0.06, 12)
-      : new THREE.SphereGeometry(0.08, 10, 8);
-  if (speciesId === 'gloomboar') noseGeo.rotateX(Math.PI / 2);
-  const nose = new THREE.Mesh(noseGeo, speciesId === 'gloomboar' ? underbellyMat : secondaryMat);
-  nose.position.set(0, skullY - 0.06, skullZ + 0.2 + muzzleLen * 0.84);
-  headGroup.add(nose);
-
-  // Lower jaw contour
-  const jawGeo = new THREE.CapsuleGeometry(0.065, muzzleLen * 0.55, 6, 10);
-  jawGeo.rotateX(Math.PI / 2);
-  const jaw = new THREE.Mesh(jawGeo, underbellyMat);
-  jaw.position.set(0, skullY - 0.12, skullZ + 0.16 + muzzleLen * 0.32);
-  headGroup.add(jaw);
-
-  // Drake throat sac
   if (speciesId === 'miredrake') {
-    const sacGeo = new THREE.SphereGeometry(0.18, 12, 10);
-    sacGeo.scale(0.85, 0.72, 1.35);
-    const sac = new THREE.Mesh(sacGeo, glowMat);
-    sac.position.set(0, skullY - 0.18, skullZ + 0.08);
-    headGroup.add(sac);
+    // Sculpted broad, flattened armored alligator upper snout (charcoal scales, wide rounded tip)
+    const upperSnoutShape = new THREE.Shape();
+    upperSnoutShape.moveTo(-0.27, 0);
+    upperSnoutShape.quadraticCurveTo(-0.24, muzzleLen * 0.48, -0.175, muzzleLen * 0.82);
+    upperSnoutShape.quadraticCurveTo(-0.15, muzzleLen, 0, muzzleLen * 1.03);
+    upperSnoutShape.quadraticCurveTo(0.15, muzzleLen, 0.175, muzzleLen * 0.82);
+    upperSnoutShape.quadraticCurveTo(0.24, muzzleLen * 0.48, 0.27, 0);
+    upperSnoutShape.closePath();
+
+    const upperSnoutGeo = new THREE.ExtrudeGeometry(upperSnoutShape, {
+      depth: 0.11,
+      bevelEnabled: true,
+      bevelThickness: 0.032,
+      bevelSize: 0.025,
+      bevelSegments: 2,
+    });
+    upperSnoutGeo.rotateX(Math.PI / 2);
+    const upperSnout = new THREE.Mesh(upperSnoutGeo, primaryMat);
+    upperSnout.position.set(0, skullY + 0.055, skullZ + 0.1);
+    upperSnout.castShadow = true;
+    headGroup.add(upperSnout);
+
+    // Armored dorsal snout osteoderm ridges + twin raised alligator nostrils
+    for (let s = 0; s < 3; s++) {
+      for (const side of [-1, 1]) {
+        const scute = new THREE.Mesh(
+          new THREE.ConeGeometry(0.036, 0.055, 5),
+          primaryMat
+        );
+        scute.position.set(side * (0.095 - s * 0.014), skullY + 0.085, skullZ + 0.28 + s * 0.14);
+        scute.rotation.x = -0.35;
+        headGroup.add(scute);
+      }
+    }
+    const nostrilPitMat = new THREE.MeshBasicMaterial({ color: 0x090b10 });
+    for (const side of [-1, 1]) {
+      const nBump = new THREE.Mesh(
+        new THREE.SphereGeometry(0.052, 8, 6),
+        primaryMat
+      );
+      nBump.scale.set(1.05, 0.65, 1.15);
+      nBump.position.set(side * 0.075, skullY + 0.075, skullZ + muzzleLen * 0.94);
+      headGroup.add(nBump);
+      const nPit = new THREE.Mesh(new THREE.SphereGeometry(0.02, 6, 6), nostrilPitMat);
+      nPit.position.set(side * 0.075, skullY + 0.086, skullZ + muzzleLen * 0.98);
+      headGroup.add(nPit);
+    }
+
+    // Tapered, sculpted lower alligator jaw (no boxy rectangle!) angled down in open snarl
+    const lowerJawShape = new THREE.Shape();
+    lowerJawShape.moveTo(-0.23, 0);
+    lowerJawShape.quadraticCurveTo(-0.2, muzzleLen * 0.5, -0.145, muzzleLen * 0.8);
+    lowerJawShape.quadraticCurveTo(-0.11, muzzleLen * 0.94, 0, muzzleLen * 0.96);
+    lowerJawShape.quadraticCurveTo(0.11, muzzleLen * 0.94, 0.145, muzzleLen * 0.8);
+    lowerJawShape.quadraticCurveTo(0.2, muzzleLen * 0.5, 0.23, 0);
+    lowerJawShape.closePath();
+
+    const lowerJawGeo = new THREE.ExtrudeGeometry(lowerJawShape, {
+      depth: 0.068,
+      bevelEnabled: true,
+      bevelThickness: 0.022,
+      bevelSize: 0.018,
+      bevelSegments: 2,
+    });
+    lowerJawGeo.rotateX(Math.PI / 2);
+    const lowerJaw = new THREE.Mesh(lowerJawGeo, primaryMat);
+    lowerJaw.position.set(0, skullY - 0.065, skullZ + 0.06);
+    lowerJaw.rotation.x = 0.28;
+    lowerJaw.castShadow = true;
+    headGroup.add(lowerJaw);
+
+    // Glowing electric cyan inner mouth cavern & forked alien tongue
+    const throatCore = new THREE.Mesh(
+      new THREE.SphereGeometry(0.15, 10, 8),
+      glowMat
+    );
+    throatCore.scale.set(0.95, 0.42, 1.45);
+    throatCore.position.set(0, skullY - 0.09, skullZ + 0.26);
+    headGroup.add(throatCore);
+
+    const tongueMat = new THREE.MeshStandardMaterial({
+      color: 0x3b2a5e,
+      emissive: 0x2fd8ff,
+      emissiveIntensity: 0.55,
+      roughness: 0.35,
+    });
+    const tongue = new THREE.Mesh(
+      new THREE.BoxGeometry(0.13, 0.022, 0.34),
+      tongueMat
+    );
+    tongue.position.set(0, skullY - 0.125, skullZ + 0.4);
+    tongue.rotation.x = 0.28;
+    headGroup.add(tongue);
+
+    // Sharp interlocking ivory alligator fangs along both tapered jawlines
+    const fangMat = new THREE.MeshStandardMaterial({
+      color: 0xf1ebd8,
+      roughness: 0.38,
+      flatShading: true,
+    });
+    for (let f = 0; f < 6; f++) {
+      const t = f / 5;
+      const fz = skullZ + 0.22 + t * (muzzleLen * 0.68);
+      const halfW = THREE.MathUtils.lerp(0.22, 0.12, t);
+      const fScale = f === 1 || f === 3 ? 1.38 : 1.0;
+      const fangGeo = new THREE.ConeGeometry(0.017 * fScale, 0.072 * fScale, 5);
+      for (const side of [-1, 1]) {
+        const upFang = new THREE.Mesh(fangGeo, fangMat);
+        upFang.rotation.x = Math.PI;
+        upFang.position.set(side * halfW, skullY - 0.07, fz);
+        headGroup.add(upFang);
+
+        const lowFang = new THREE.Mesh(fangGeo, fangMat);
+        lowFang.rotation.x = 0.28;
+        lowFang.position.set(
+          side * (halfW * 0.88),
+          skullY - 0.09 - Math.sin(0.28) * (fz - (skullZ + 0.06)),
+          fz - 0.02
+        );
+        headGroup.add(lowFang);
+      }
+    }
+
+    // Heavy armored supraorbital brow ridges shielding the recessed eye clusters
+    for (const side of [-1, 1]) {
+      const brow = new THREE.Mesh(
+        new THREE.BoxGeometry(0.11, 0.055, 0.24),
+        primaryMat
+      );
+      brow.position.set(side * 0.21, skullY + 0.135, skullZ + 0.1);
+      brow.rotation.set(0.08, side * -0.14, side * -0.18);
+      headGroup.add(brow);
+    }
+  } else {
+    const muzzleGeo = new THREE.CylinderGeometry(
+      speciesId === 'gloomboar' ? 0.13 : 0.085,
+      0.19,
+      muzzleLen,
+      12
+    );
+    muzzleGeo.rotateX(Math.PI / 2);
+    const muzzle = new THREE.Mesh(muzzleGeo, secondaryMat);
+    muzzle.position.set(0, skullY - 0.04, skullZ + 0.18 + muzzleLen * 0.4);
+    muzzle.rotation.x = 0.12;
+    muzzle.castShadow = true;
+    headGroup.add(muzzle);
+
+    // Nose tip / boar snout disc
+    const noseGeo =
+      speciesId === 'gloomboar'
+        ? new THREE.CylinderGeometry(0.14, 0.14, 0.06, 12)
+        : new THREE.SphereGeometry(0.08, 10, 8);
+    if (speciesId === 'gloomboar') noseGeo.rotateX(Math.PI / 2);
+    const nose = new THREE.Mesh(
+      noseGeo,
+      speciesId === 'gloomboar' ? underbellyMat : secondaryMat
+    );
+    nose.position.set(0, skullY - 0.06, skullZ + 0.2 + muzzleLen * 0.84);
+    headGroup.add(nose);
+
+    // Lower jaw contour
+    const jawGeo = new THREE.CapsuleGeometry(0.065, muzzleLen * 0.55, 6, 10);
+    jawGeo.rotateX(Math.PI / 2);
+    const jaw = new THREE.Mesh(jawGeo, underbellyMat);
+    jaw.position.set(0, skullY - 0.12, skullZ + 0.16 + muzzleLen * 0.32);
+    headGroup.add(jaw);
   }
 
   // Sculpted Ears
@@ -622,18 +905,27 @@ function buildAnimalMesh(
     }
   }
 
-  // Glowing alien eyes with dark pupils
-  const eyeScale = speciesId === 'voidhare' ? 1.48 : 1.0;
+  // Glowing alien eyes with dark pupils (recessed 3-eye cluster under brow ridges on Mire-Drake!)
+  const eyeScale = speciesId === 'voidhare' ? 1.48 : speciesId === 'miredrake' ? 0.92 : 1.0;
   const eyeGeo = new THREE.SphereGeometry(0.044 * eyeScale, 10, 8);
   const pupilGeo = new THREE.SphereGeometry(0.022 * eyeScale, 8, 6);
   for (const side of [-1, 1]) {
+    const eyeX = speciesId === 'miredrake' ? side * 0.215 : side * 0.18;
+    const eyeY = speciesId === 'miredrake' ? skullY + 0.09 : skullY + 0.05;
+    const eyeZ = speciesId === 'miredrake' ? skullZ + 0.12 : skullZ + 0.15;
     const e1 = new THREE.Mesh(eyeGeo, eyeMat);
-    e1.position.set(side * 0.18, skullY + 0.05, skullZ + 0.15);
+    e1.position.set(eyeX, eyeY, eyeZ);
     headGroup.add(e1);
 
     const p1 = new THREE.Mesh(pupilGeo, pupilMat);
-    if (speciesId === 'voidhare') p1.scale.set(0.55, 1.35, 0.85);
-    p1.position.set(side * (0.18 + 0.025 * eyeScale), skullY + 0.05, skullZ + 0.15 + 0.025 * eyeScale);
+    if (speciesId === 'voidhare' || speciesId === 'miredrake') {
+      p1.scale.set(0.55, 1.35, 0.85);
+    }
+    p1.position.set(
+      eyeX + side * (0.022 * eyeScale),
+      eyeY,
+      eyeZ + 0.022 * eyeScale
+    );
     headGroup.add(p1);
 
     if (speciesId === 'rimeprowler') {
@@ -641,6 +933,17 @@ function buildAnimalMesh(
       e2.scale.setScalar(0.68);
       e2.position.set(side * 0.2, skullY - 0.01, skullZ + 0.07);
       headGroup.add(e2);
+    } else if (speciesId === 'miredrake') {
+      // Twin smaller glowing cyan satellite eyes tucked along the armored temple
+      for (const [ey, ez, sc] of [
+        [0.09, -0.01, 0.56],
+        [0.025, 0.0, 0.48],
+      ] as const) {
+        const satEye = new THREE.Mesh(eyeGeo, eyeMat);
+        satEye.scale.setScalar(sc);
+        satEye.position.set(side * 0.235, skullY + ey, skullZ + ez);
+        headGroup.add(satEye);
+      }
     }
   }
 
@@ -772,21 +1075,42 @@ function buildAnimalMesh(
       headGroup.add(tusk);
     }
   } else if (speciesId === 'miredrake') {
-    for (const side of [-1, 0, 1]) {
-      const hornPts = [
-        new THREE.Vector3(side * 0.1, skullY + 0.14, skullZ - 0.02),
-        new THREE.Vector3(side * 0.18, skullY + 0.26, skullZ - 0.24),
-        new THREE.Vector3(side * 0.22, skullY + 0.34, skullZ - 0.44),
+    // Sweeping glowing-tipped sensory crown antennae & cheek feeler barbels
+    const feelerBulbGeo = new THREE.SphereGeometry(0.026, 8, 6);
+    for (const side of [-1, 1]) {
+      const crownPts = [
+        new THREE.Vector3(side * 0.09, skullY + 0.14, skullZ - 0.02),
+        new THREE.Vector3(side * 0.19, skullY + 0.34, skullZ - 0.16),
+        new THREE.Vector3(side * 0.28, skullY + 0.42, skullZ - 0.38),
       ];
-      const horn = new THREE.Mesh(
-        buildTaperedCurveGeo(hornPts, 0.055, 0.012, 10, 8),
-        side === 0 ? glowMat : secondaryMat
+      headGroup.add(
+        new THREE.Mesh(
+          buildTaperedCurveGeo(crownPts, 0.022, 0.008, 10, 6),
+          primaryMat
+        )
       );
-      headGroup.add(horn);
+      const crownBulb = new THREE.Mesh(feelerBulbGeo, glowMat);
+      crownBulb.position.copy(crownPts[crownPts.length - 1]);
+      headGroup.add(crownBulb);
+
+      const cheekPts = [
+        new THREE.Vector3(side * 0.21, skullY - 0.06, skullZ - 0.04),
+        new THREE.Vector3(side * 0.38, skullY - 0.08, skullZ - 0.18),
+        new THREE.Vector3(side * 0.48, skullY - 0.04, skullZ - 0.38),
+      ];
+      headGroup.add(
+        new THREE.Mesh(
+          buildTaperedCurveGeo(cheekPts, 0.018, 0.007, 10, 6),
+          primaryMat
+        )
+      );
+      const cheekBulb = new THREE.Mesh(feelerBulbGeo, glowMat);
+      cheekBulb.position.copy(cheekPts[cheekPts.length - 1]);
+      headGroup.add(cheekBulb);
     }
   }
 
-  // Multi-Jointed Articulated Limbs (Shoulders/Haunches, Upper Limb, Knee, Lower Limb, Hoof/Paw)
+  // Multi-Jointed Articulated Limbs (6 muscular legs for Mire-Drake, 4 for other species)
   const legs: THREE.Group[] = [];
   const legPairs =
     speciesId === 'voidhare'
@@ -796,8 +1120,9 @@ function buildAnimalMesh(
         ]
       : speciesId === 'miredrake'
         ? [
-            [0.36, 0.54],
-            [0.36, -0.48],
+            [0.42, 0.62],
+            [0.46, 0.02],
+            [0.4, -0.58],
           ]
         : [
             [0.29, 0.5],
@@ -810,7 +1135,7 @@ function buildAnimalMesh(
       : speciesId === 'gloomboar'
         ? 0.64
         : speciesId === 'miredrake'
-          ? 0.58
+          ? 0.52
           : speciesId === 'sporewalker'
             ? 1.08
             : 0.92;
@@ -860,17 +1185,36 @@ function buildAnimalMesh(
 
       const foot = new THREE.Mesh(
         footGeo,
-        speciesId === 'rimeprowler' ? secondaryMat : glowMat
+        speciesId === 'rimeprowler' || speciesId === 'miredrake' ? primaryMat : glowMat
       );
-      foot.position.set(0, -legLen * 0.94, 0.03);
+      foot.position.set(0, -legLen * 0.98, 0.03);
       legPivot.add(foot);
+
+      // Forward-pointing clawed reptile toes on Mire-Drake
+      if (speciesId === 'miredrake') {
+        const clawGeo = new THREE.ConeGeometry(0.018, 0.095, 5);
+        clawGeo.rotateX(Math.PI * 0.42);
+        for (const cx of [-0.055, 0, 0.055]) {
+          const claw = new THREE.Mesh(clawGeo, underbellyMat);
+          claw.position.set(cx, -legLen * 0.99, 0.13);
+          legPivot.add(claw);
+        }
+      }
+
+      // Skeletal limb bone hitbox (causes fall-over animation + Low-Lethal 2m bleed)
+      addHitbox(
+        legPivot,
+        new THREE.CapsuleGeometry(midR * 0.9, legLen * 0.72, 4, 6),
+        'limb_bone',
+        [0, -legLen * 0.48, 0.01]
+      );
 
       bodyGroup.add(legPivot);
       legs.push(legPivot);
     }
   }
 
-  // Sculpted Curved Tail (or Fluffy Rabbit Cotton Tail)
+  // Sculpted Curved Tail (Forked Twin Stinger Tails for Mire-Drake, Cotton Tail for Hare)
   const tailGroup = new THREE.Group();
   tailGroup.position.set(0, torsoY + 0.08, -torsoLen * 0.47);
   if (speciesId === 'voidhare') {
@@ -887,8 +1231,44 @@ function buildAnimalMesh(
     cottonGlow.position.set(0, 0.06, -0.17);
     tailGroup.add(cottonGlow);
     bodyGroup.add(tailGroup);
+  } else if (speciesId === 'miredrake') {
+    // Twin sweeping forked crocodile tails with dorsal barbs & glowing cyan blade stinger tips
+    const bladeGeo = new THREE.ConeGeometry(0.055, 0.34, 4);
+    bladeGeo.scale(0.35, 1.0, 1.2);
+    for (const side of [-1, 1]) {
+      const twinPts = [
+        new THREE.Vector3(0, 0, 0),
+        new THREE.Vector3(side * 0.08, -0.14, -0.38),
+        new THREE.Vector3(side * 0.18, 0.06, -0.82),
+        new THREE.Vector3(side * 0.22, 0.56, -1.04),
+      ];
+      const twinGeo = buildTaperedCurveGeo(twinPts, 0.11, 0.025, 14, 8);
+      const twinMesh = new THREE.Mesh(twinGeo, primaryMat);
+      twinMesh.castShadow = true;
+      tailGroup.add(twinMesh);
+
+      for (let b = 1; b <= 3; b++) {
+        const idx = b * 0.24;
+        const p = new THREE.CatmullRomCurve3(twinPts).getPointAt(idx);
+        const barb = new THREE.Mesh(
+          new THREE.ConeGeometry(0.04, 0.12, 4),
+          secondaryMat
+        );
+        barb.position.set(p.x, p.y + 0.06, p.z);
+        barb.rotation.x = -0.5;
+        tailGroup.add(barb);
+      }
+
+      const tipPos = twinPts[twinPts.length - 1];
+      const blade = new THREE.Mesh(bladeGeo, glowMat);
+      blade.position.set(tipPos.x, tipPos.y + 0.12, tipPos.z - 0.04);
+      blade.rotation.x = -0.45;
+      blade.rotation.z = -side * 0.25;
+      tailGroup.add(blade);
+    }
+    bodyGroup.add(tailGroup);
   } else {
-    const longTail = speciesId === 'rimeprowler' || speciesId === 'miredrake';
+    const longTail = speciesId === 'rimeprowler';
     const tailPts = longTail
       ? [
           new THREE.Vector3(0, 0, 0),
@@ -919,38 +1299,91 @@ function buildAnimalMesh(
     bodyGroup.add(tailGroup);
   }
 
-  // Anatomical Vital Hitboxes (Heart, Lungs, Brain, Spine, Flesh)
+  // Anatomical Organ & Skeletal Hitboxes (Brain, Skull, Neck, Heart, Lungs, Stomach, Intestines, Spine, Outer Skin Graze)
   addHitbox(
     headGroup,
-    new THREE.SphereGeometry(0.26, 8, 6),
+    new THREE.SphereGeometry(0.18, 8, 6),
     'brain',
-    [0, skullY, skullZ + 0.05]
+    [0, skullY + 0.02, skullZ + 0.02]
   );
+
+  // Outer bony cranium & brow skull plate wrapping brain (Very-Lethal Instant Drop)
+  const skullHitGeo = new THREE.SphereGeometry(0.26, 8, 6);
+  skullHitGeo.scale(0.95, 0.92, 1.25);
+  addHitbox(
+    headGroup,
+    skullHitGeo,
+    'skull',
+    [0, skullY - 0.01, skullZ + 0.08]
+  );
+
+  // Cervical spine / major neck vessels along curved neck (Very-Lethal)
+  const neckMid = new THREE.Vector3(
+    0,
+    headTip.y * 0.48,
+    headTip.z * 0.48
+  );
+  const neckSegLen = Math.max(0.22, headTip.length() * 0.85);
+  const neckBoneMesh = addHitbox(
+    headGroup,
+    new THREE.CapsuleGeometry(0.115, neckSegLen, 4, 6),
+    'neck',
+    [neckMid.x, neckMid.y, neckMid.z]
+  );
+  neckBoneMesh.quaternion.setFromUnitVectors(
+    new THREE.Vector3(0, 1, 0),
+    headTip.clone().normalize()
+  );
+
+  // Heart (Very-Lethal)
   addHitbox(
     bodyGroup,
-    new THREE.SphereGeometry(0.24, 8, 6),
+    new THREE.SphereGeometry(0.22, 8, 6),
     'heart',
     [0, torsoY - 0.1, 0.42]
   );
-  addHitbox(
+
+  // Separate Left & Right Lungs (1 lung hit = Medium-Lethal ~35s; Both = Double Lung Very-Lethal)
+  for (const side of [-1, 1] as const) {
+    const lungGeo = new THREE.SphereGeometry(0.23, 8, 6);
+    lungGeo.scale(0.86, 1.04, 1.32);
+    addHitbox(
+      bodyGroup,
+      lungGeo,
+      'single_lung',
+      [side * 0.17 * torsoW, torsoY + 0.06, 0.3],
+      { lungSide: side < 0 ? 'left' : 'right' }
+    );
+  }
+
+  // Thoracic & Lumbar Spine (Very-Lethal)
+  const spineMesh = addHitbox(
     bodyGroup,
-    new THREE.SphereGeometry(0.42, 8, 6),
-    'lungs',
-    [0, torsoY + 0.05, 0.32]
-  );
-  addHitbox(
-    bodyGroup,
-    new THREE.CylinderGeometry(0.14, 0.14, torsoLen * 0.72, 6),
+    new THREE.CylinderGeometry(0.135, 0.135, torsoLen * 0.74, 6),
     'spine',
-    [0, torsoY + torsoH * 0.32, 0.04]
+    [0, torsoY + torsoH * 0.32, 0.02]
   );
-  vitalMeshes[vitalMeshes.length - 1].mesh.rotation.x = Math.PI / 2;
+  spineMesh.rotation.x = Math.PI / 2;
+
+  // Abdominal Digestive Organs: Stomach & Intestines (Low-Lethal ~2m bleed)
+  const stomachGeo = new THREE.SphereGeometry(0.26, 8, 6);
+  stomachGeo.scale(0.95, 0.88, 1.05);
+  addHitbox(bodyGroup, stomachGeo, 'stomach', [0, torsoY - 0.04, -0.05]);
+
+  const intestineGeo = new THREE.SphereGeometry(0.29, 8, 6);
+  intestineGeo.scale(0.92, 0.84, 1.25);
+  addHitbox(bodyGroup, intestineGeo, 'intestines', [0, torsoY - 0.06, -0.36]);
+
+  // Outer flesh / skin-graze shell covering exterior silhouette outside internal organs & bones
+  const torsoSkinGeo = new THREE.SphereGeometry(0.56, 10, 8);
+  torsoSkinGeo.scale(torsoW * 0.96, torsoH * 0.96, torsoLen * 1.02);
+  addHitbox(bodyGroup, torsoSkinGeo, 'flesh', [0, torsoY, 0.0]);
 
   addHitbox(
-    bodyGroup,
-    new THREE.SphereGeometry(0.68, 8, 6),
+    headGroup,
+    new THREE.SphereGeometry(0.2, 8, 6),
     'flesh',
-    [0, torsoY, -0.18]
+    [0, skullY - 0.05, skullZ + 0.28]
   );
 
   root.scale.setScalar(cfg.scale);
@@ -971,7 +1404,7 @@ function isSightOccludedByBush(
   const dx = px - ax;
   const dz = pz - az;
   const lenSq = dx * dx + dz * dz;
-  if (lenSq < 9) return false;
+  if (lenSq < 2.25) return false;
   const len = Math.sqrt(lenSq);
   const ux = dx / len;
   const uz = dz / len;
@@ -980,7 +1413,7 @@ function isSightOccludedByBush(
     const bx = b.x - ax;
     const bz = b.z - az;
     const proj = bx * ux + bz * uz;
-    if (proj <= 1.2 || proj >= len - 0.5) continue;
+    if (proj <= 0.45 || proj >= len - 0.25) continue;
     const perpSq = bx * bx + bz * bz - proj * proj;
     if (perpSq < b.radius * b.radius) {
       return true;
@@ -989,10 +1422,102 @@ function isSightOccludedByBush(
   return false;
 }
 
+export type BehaviorPhase = 'sleep' | 'drink' | 'eat' | 'rest' | 'breed';
+
+const ALL_BEHAVIOR_PHASES: BehaviorPhase[] = [
+  'rest',
+  'drink',
+  'eat',
+  'breed',
+  'sleep',
+];
+
+/**
+ * Distinct wander/dwell timings and preferred next-phase transitions per species.
+ * Ensures Spore-Walkers cycle calmly Rest -> Water -> Feed -> Breed, Void-Hares dash rapidly,
+ * Mire-Drakes linger slowly near water/basking zones, etc.
+ */
+const SPECIES_CYCLE_TIMING: Record<
+  SpeciesId,
+  {
+    travelMin: number;
+    travelMax: number;
+    dwellMin: number;
+    dwellMax: number;
+    preferredNext: Partial<Record<BehaviorPhase, BehaviorPhase[]>>;
+  }
+> = {
+  sporewalker: {
+    travelMin: 16,
+    travelMax: 24,
+    dwellMin: 18,
+    dwellMax: 28,
+    preferredNext: {
+      rest: ['drink', 'eat'],
+      sleep: ['drink', 'eat'],
+      drink: ['eat', 'breed'],
+      eat: ['breed', 'rest', 'drink'],
+      breed: ['rest', 'sleep', 'eat'],
+    },
+  },
+  voidhare: {
+    travelMin: 8,
+    travelMax: 13,
+    dwellMin: 9,
+    dwellMax: 15,
+    preferredNext: {
+      rest: ['eat', 'breed'],
+      sleep: ['eat', 'drink'],
+      eat: ['breed', 'drink', 'rest'],
+      drink: ['eat', 'rest'],
+      breed: ['eat', 'rest'],
+    },
+  },
+  gloomboar: {
+    travelMin: 12,
+    travelMax: 18,
+    dwellMin: 14,
+    dwellMax: 22,
+    preferredNext: {
+      rest: ['eat', 'drink'],
+      sleep: ['eat', 'drink'],
+      eat: ['drink', 'breed', 'rest'],
+      drink: ['eat', 'breed'],
+      breed: ['rest', 'eat'],
+    },
+  },
+  rimeprowler: {
+    travelMin: 13,
+    travelMax: 20,
+    dwellMin: 15,
+    dwellMax: 25,
+    preferredNext: {
+      rest: ['drink', 'eat'],
+      sleep: ['eat', 'drink'],
+      drink: ['rest', 'breed', 'eat'],
+      eat: ['rest', 'sleep', 'breed'],
+      breed: ['rest', 'drink'],
+    },
+  },
+  miredrake: {
+    travelMin: 14,
+    travelMax: 22,
+    dwellMin: 20,
+    dwellMax: 32,
+    preferredNext: {
+      rest: ['drink', 'eat'],
+      sleep: ['drink', 'eat'],
+      drink: ['eat', 'rest', 'breed'],
+      eat: ['sleep', 'rest', 'drink'],
+      breed: ['drink', 'rest'],
+    },
+  },
+};
+
 export function getScheduledActivity(
   cfg: SpeciesConfig,
   hour: number
-): 'sleep' | 'drink' | 'eat' | 'rest' {
+): BehaviorPhase {
   const h = ((hour % 24) + 24) % 24;
   for (const slot of cfg.schedule) {
     if (h >= slot.startHour && h < slot.endHour) {
@@ -1146,6 +1671,13 @@ export class FaunaManager {
       health: cfg.baseHealth,
       maxHealth: cfg.baseHealth,
       bleedRate: 0,
+      woundLethality: 'non_lethal',
+      bleedTimeRemaining: 0,
+      maxBleedDuration: 0,
+      bleedLethal: false,
+      bleedStartHealth: cfg.baseHealth,
+      stumbleTimer: 0,
+      limpFactor: 0,
       lastHitOrgan: 'flesh',
       lastHitWeapon: 'None',
       lastHitAmmo: 'None',
@@ -1164,6 +1696,11 @@ export class FaunaManager {
       callCooldown: 6 + Math.random() * 12,
       isSwimming: false,
       waterPanicTimer: 0,
+      lastBehaviorPhase: null,
+      plannedPhase: null,
+      thirst: 40 + Math.random() * 55,
+      hunger: 45 + Math.random() * 50,
+      stamina: 50 + Math.random() * 50,
     };
 
     this.animals.push(entity);
@@ -1193,48 +1730,119 @@ export class FaunaManager {
     penetration: number,
     weaponName: string,
     ammoName: string,
-    distance: number
-  ): { diedNow: boolean; organ: VitalOrgan } {
+    distance: number,
+    caliberClass = 4
+  ): { diedNow: boolean; organ: VitalOrgan; lethality: WoundLethality } {
     const a = this.getById(animalId);
     if (!a || a.activity === 'dead') {
-      return { diedNow: false, organ };
+      return { diedNow: false, organ, lethality: getWoundLethality(organ) };
     }
 
-    let dmgMult = 1.0;
-    let bleedMult = 1.0;
-    if (organ === 'brain') {
-      dmgMult = 3.2;
-      bleedMult = 2.5;
-    } else if (organ === 'heart') {
-      dmgMult = 2.4 * Math.min(1.35, penetration);
-      bleedMult = 3.6;
-    } else if (organ === 'lungs') {
-      dmgMult = 1.65 * Math.min(1.25, penetration);
-      bleedMult = 2.45;
-    } else if (organ === 'spine') {
-      dmgMult = 2.1 * Math.min(1.3, penetration);
-      bleedMult = 1.6;
+    const cfg = SPECIES_CONFIGS[a.speciesId];
+    const classDeficit = Math.max(0, cfg.bodyClass - caliberClass);
+    const caliberDamageMul =
+      classDeficit >= 3 ? 0.28 : classDeficit === 2 ? 0.52 : classDeficit === 1 ? 0.82 : 1.0;
+    const effDamage = baseDamage * caliberDamageMul;
+    const effBleed = baseBleed * Math.max(0.4, caliberDamageMul);
+
+    const incomingLethality = getWoundLethality(organ);
+    const lethalityRank: Record<WoundLethality, number> = {
+      non_lethal: 1,
+      low: 2,
+      medium: 3,
+      very_lethal: 4,
+    };
+
+    let initialDamage = effDamage;
+    let bleedDuration = 0;
+    let bleedRateDisplay = effBleed;
+    let lethalBleed = false;
+
+    if (incomingLethality === 'very_lethal') {
+      lethalBleed = true;
+      if (
+        organ === 'brain' ||
+        organ === 'skull' ||
+        organ === 'heart' ||
+        organ === 'double_lung'
+      ) {
+        // Instant Drop Dead on Brain, Skull, Heart, or Double Lung shots
+        initialDamage = a.maxHealth + 100;
+        bleedDuration = 0;
+        bleedRateDisplay = effBleed * 4.0;
+      } else if (organ === 'spine') {
+        initialDamage = Math.max(a.maxHealth, effDamage * 3.4);
+        bleedDuration = 1.5;
+        bleedRateDisplay = effBleed * 3.2;
+      } else {
+        // neck
+        initialDamage = effDamage * 2.6 * Math.min(1.35, Math.max(0.5, penetration));
+        bleedDuration = 3.2;
+        bleedRateDisplay = effBleed * 3.4;
+      }
+    } else if (incomingLethality === 'medium') {
+      // Single lung: ~35 seconds to bleed out while running away
+      lethalBleed = true;
+      initialDamage = Math.min(a.health * 0.42, effDamage * 0.95);
+      bleedDuration = 35;
+      bleedRateDisplay = Math.max(14, effBleed * 1.85);
+    } else if (incomingLethality === 'low') {
+      // Limb bone fracture (with fall-over) or Stomach / Intestines: slow ~2 minute (120s) bleed-out
+      lethalBleed = true;
+      initialDamage = Math.min(a.health * 0.25, effDamage * 0.55);
+      bleedDuration = 120;
+      bleedRateDisplay = Math.max(6, effBleed * 0.85);
+      if (organ === 'limb_bone') {
+        a.stumbleTimer = 1.65;
+        a.limpFactor = Math.max(a.limpFactor, 0.36);
+      }
     } else {
-      dmgMult = 0.65;
-      bleedMult = 0.45;
+      // Non-lethal skin graze / outer meat: never fatal, clots after 40s of surface blood tracks
+      lethalBleed = false;
+      initialDamage = Math.min(a.health * 0.14, effDamage * 0.28);
+      bleedDuration = 40;
+      bleedRateDisplay = Math.max(3, effBleed * 0.45);
     }
 
-    const totalDmg = baseDamage * dmgMult;
-    a.health = Math.max(0, a.health - totalDmg);
-    a.bleedRate = Math.max(a.bleedRate, baseBleed * bleedMult);
-    a.lastHitOrgan = organ;
-    a.lastHitWeapon = weaponName;
-    a.lastHitAmmo = ammoName;
-    a.lastHitDistance = Math.round(distance);
+    if (lethalBleed) {
+      a.health = Math.max(0, a.health - initialDamage);
+    } else if (!a.bleedLethal) {
+      // Keep non-lethal hits strictly above fatal threshold
+      a.health = Math.max(a.maxHealth * 0.3, a.health - initialDamage);
+    } else {
+      // Already fatally wounded: small shock chip without curing existing fatal bleed
+      a.health = Math.max(1, a.health - initialDamage * 0.35);
+    }
+
+    // Preserve most severe active wound & fastest fatal bleed timer
+    if (
+      lethalityRank[incomingLethality] >= lethalityRank[a.woundLethality] ||
+      a.bleedTimeRemaining <= 0
+    ) {
+      a.woundLethality = incomingLethality;
+      a.lastHitOrgan = organ;
+      a.lastHitWeapon = weaponName;
+      a.lastHitAmmo = ammoName;
+      a.lastHitDistance = Math.round(distance);
+      a.bleedLethal = a.bleedLethal || lethalBleed;
+      a.bleedRate = Math.max(a.bleedRate, bleedRateDisplay);
+      a.bleedStartHealth = Math.max(1, a.health);
+      a.bleedTimeRemaining =
+        a.bleedTimeRemaining > 0 && a.bleedLethal && lethalBleed
+          ? Math.min(a.bleedTimeRemaining, bleedDuration)
+          : bleedDuration;
+      a.maxBleedDuration = a.bleedTimeRemaining;
+    }
+
     a.alertness = 1;
 
-    if (a.health <= 0) {
+    if (a.health <= 0 && a.bleedLethal) {
       this.killAnimal(a, false);
-      return { diedNow: true, organ };
+      return { diedNow: true, organ, lethality: incomingLethality };
     } else {
       a.activity = 'flee';
-      a.stateTimer = 10 + Math.random() * 6;
-      return { diedNow: false, organ };
+      a.stateTimer = Math.max(12, Math.min(36, bleedDuration * 0.6));
+      return { diedNow: false, organ, lethality: incomingLethality };
     }
   }
 
@@ -1243,9 +1851,23 @@ export class FaunaManager {
     a.health = 0;
     a.bleedRate = 0;
     a.killedByPredator = byPredator;
+
+    const groundY = getTerrainHeight(a.x, a.z);
+    a.y = groundY;
+    a.root.position.set(a.x, groundY, a.z);
+    a.root.rotation.y = a.yaw;
+    a.bodyGroup.position.y = 0;
     a.bodyGroup.rotation.z = Math.PI / 2;
-    a.bodyGroup.position.y = 0.35;
-    a.headGroup.rotation.x = 0.2;
+    a.headGroup.rotation.x = 0.18;
+    a.root.updateMatrixWorld(true);
+
+    // Measure exact world lowest point of the fallen carcass so it always rests flush on the ground
+    const carcassBox = new THREE.Box3().setFromObject(a.bodyGroup);
+    if (Number.isFinite(carcassBox.min.y)) {
+      const dropOffset = groundY - carcassBox.min.y - 0.03;
+      a.root.position.y += dropOffset;
+      a.y = a.root.position.y;
+    }
   }
 
   public notifyGunshot(
@@ -1309,6 +1931,7 @@ export class FaunaManager {
     playerInBush: boolean,
     playerInTreeStand: boolean,
     bushes: { x: number; z: number; radius: number }[],
+    solidObstacles: { x: number; z: number; radius: number }[],
     perks: Record<PerkId, number>,
     showVitalHighlight: boolean,
     onSpawnTrack: (req: TrackSpawnRequest) => void,
@@ -1335,9 +1958,9 @@ export class FaunaManager {
         if (
           showVitalHighlight &&
           a.activity !== 'dead' &&
-          (v.organ === 'heart' || v.organ === 'lungs' || v.organ === 'brain')
+          v.organ !== 'flesh'
         ) {
-          mat.opacity = 0.34;
+          mat.opacity = v.organ === 'limb_bone' ? 0.2 : 0.34;
         } else {
           mat.opacity = 0.0;
         }
@@ -1345,12 +1968,19 @@ export class FaunaManager {
 
       if (a.activity === 'dead') continue;
 
-      // Bleed damage over time
-      if (a.bleedRate > 0) {
-        a.health -= a.bleedRate * dt;
+      // Wound bleed timer & tracking blood drops
+      if (a.bleedTimeRemaining > 0) {
+        a.bleedTimeRemaining = Math.max(0, a.bleedTimeRemaining - dt);
         a.bloodTimer -= dt;
         if (a.bloodTimer <= 0) {
-          a.bloodTimer = a.bleedRate > 12 ? 0.8 : 1.6;
+          a.bloodTimer =
+            a.woundLethality === 'very_lethal'
+              ? 0.45
+              : a.woundLethality === 'medium'
+                ? 0.95
+                : a.woundLethality === 'low'
+                  ? 1.55
+                  : 2.15;
           if (getTerrainHeight(a.x, a.z) >= WATER_LEVEL - 0.1) {
             onSpawnTrack({
               animalId: a.id,
@@ -1365,9 +1995,21 @@ export class FaunaManager {
             });
           }
         }
-        if (a.health <= 0) {
-          this.killAnimal(a, false);
-          continue;
+
+        if (a.bleedLethal && a.maxBleedDuration > 0) {
+          const frac = a.bleedTimeRemaining / a.maxBleedDuration;
+          a.health = Math.max(0, a.bleedStartHealth * frac);
+          // Keep fatal bleeding animals fleeing / staggering until they drop
+          if (a.activity !== 'flee' && a.stumbleTimer <= 0) {
+            a.activity = 'flee';
+          }
+          if (a.bleedTimeRemaining <= 0) {
+            this.killAnimal(a, false);
+            continue;
+          }
+        } else if (!a.bleedLethal && a.bleedTimeRemaining <= 0) {
+          // Non-lethal skin graze clots cleanly without killing the animal
+          a.bleedRate = 0;
         }
       }
 
@@ -1379,12 +2021,19 @@ export class FaunaManager {
         const fwdZ = Math.cos(a.yaw);
         const facingDot = fwdX * toPlayerX + fwdZ * toPlayerZ;
 
-        // Strong bush concealment & line-of-sight foliage check
-        const bushCoverSightMul = playerInBush
-          ? 0.36
-          : isSightOccludedByBush(a.x, a.z, playerPos.x, playerPos.z, bushes)
-            ? 0.52
-            : 1.0;
+        // Solid bramble bushes & giant mushroom tree trunks completely block animal line-of-sight
+        const fullyBlockedByCover =
+          !playerInTreeStand &&
+          isSightOccludedByBush(a.x, a.z, playerPos.x, playerPos.z, solidObstacles);
+
+        // Walk-through tendril bush concealment & soft foliage check
+        const bushCoverSightMul = fullyBlockedByCover
+          ? 0.0
+          : playerInBush
+            ? 0.36
+            : isSightOccludedByBush(a.x, a.z, playerPos.x, playerPos.z, bushes)
+              ? 0.52
+              : 1.0;
         const treeStandSightMul = playerInTreeStand ? 0.72 : 1.0;
 
         const sightCone =
@@ -1539,7 +2188,35 @@ export class FaunaManager {
         }
       }
 
-      // 3. Scheduled Life Cycle (Sleep / Drink / Eat / Rest)
+      // 2.5 Internal Needs Update (Thirst drains fastest > Hunger > Stamina/Tiredness)
+      const exertion =
+        a.activity === 'flee' || a.activity === 'stalk'
+          ? { thirst: 1.4, hunger: 1.25, stamina: 2.1 }
+          : a.activity === 'travel'
+            ? { thirst: 1.15, hunger: 1.08, stamina: 1.25 }
+            : { thirst: 1.0, hunger: 1.0, stamina: 1.0 };
+
+      if (a.activity === 'drink') {
+        a.thirst = Math.min(100, a.thirst + dt * 6.5);
+      } else {
+        a.thirst = Math.max(0, a.thirst - dt * 1.65 * exertion.thirst);
+      }
+
+      if (a.activity === 'eat') {
+        a.hunger = Math.min(100, a.hunger + dt * 5.0);
+      } else {
+        a.hunger = Math.max(0, a.hunger - dt * 0.95 * exertion.hunger);
+      }
+
+      if (a.activity === 'sleep') {
+        a.stamina = Math.min(100, a.stamina + dt * 5.8);
+      } else if (a.activity === 'rest') {
+        a.stamina = Math.min(100, a.stamina + dt * 3.2);
+      } else {
+        a.stamina = Math.max(0, a.stamina - dt * 0.5 * exertion.stamina);
+      }
+
+      // 3. Time-Cycle & Species-Specific Non-Repeating Zone Wander (Rest -> Water -> Feed -> Breed -> Sleep)
       const currentGroundH = getTerrainHeight(a.x, a.z);
       const inWater = currentGroundH < WATER_LEVEL - 0.15;
       a.isSwimming = currentGroundH < WATER_LEVEL - 0.35;
@@ -1550,24 +2227,141 @@ export class FaunaManager {
         const shore = findNearestDryLand(a.x, a.z, 0.65);
         a.targetX = shore.x;
         a.targetZ = shore.z;
-        if (a.activity === 'sleep' || a.activity === 'rest' || a.activity === 'eat') {
+        if (
+          a.activity === 'sleep' ||
+          a.activity === 'rest' ||
+          a.activity === 'eat' ||
+          a.activity === 'breed'
+        ) {
           a.activity = 'travel';
         }
       } else {
         a.waterPanicTimer = 0;
         a.stateTimer -= dt;
         if (a.stateTimer <= 0) {
-          const desired = getScheduledActivity(a.config, timeOfDayHours);
-          const zoneType =
-            desired === 'eat'
-              ? 'feed'
-              : desired === 'drink'
-                ? 'drink'
-                : desired === 'sleep'
-                  ? 'sleep'
-                  : null;
+          const timing = SPECIES_CYCLE_TIMING[a.speciesId];
+          const scheduled = getScheduledActivity(a.config, timeOfDayHours);
 
-          if (zoneType) {
+          // Decide whether we just finished dwelling in a phase and should pick a NEW non-repeating phase
+          const finishedDwell =
+            a.activity === 'sleep' ||
+            a.activity === 'drink' ||
+            a.activity === 'eat' ||
+            a.activity === 'rest' ||
+            a.activity === 'breed';
+
+          if (finishedDwell && a.plannedPhase) {
+            a.lastBehaviorPhase = a.plannedPhase;
+            a.plannedPhase = null;
+          }
+
+          if (!a.plannedPhase) {
+            // Strictly exclude the previous behavior phase so never Water->Water, Feed->Feed, etc.
+            const nonRepeat = ALL_BEHAVIOR_PHASES.filter(
+              (p) => p !== a.lastBehaviorPhase
+            );
+            const preferredList =
+              a.lastBehaviorPhase
+                ? (timing.preferredNext[a.lastBehaviorPhase] ?? []).filter(
+                    (p) => p !== a.lastBehaviorPhase
+                  )
+                : [];
+
+            // Drive next zone choice using internal needs (Thirst > Hunger > Stamina) while never repeating last phase
+            const needCandidates = (
+              [
+                { phase: 'drink', value: a.thirst },
+                { phase: 'eat', value: a.hunger },
+                { phase: 'sleep', value: a.stamina },
+              ] as { phase: BehaviorPhase; value: number }[]
+            )
+              .filter((c) => c.phase !== a.lastBehaviorPhase)
+              .sort((c1, c2) => c1.value - c2.value);
+
+            let picked: BehaviorPhase;
+            if (needCandidates.length > 0 && needCandidates[0].value < 52) {
+              picked = needCandidates[0].phase;
+            } else if (scheduled !== a.lastBehaviorPhase && Math.random() < 0.35) {
+              picked = scheduled;
+            } else if (preferredList.length > 0 && Math.random() < 0.65) {
+              picked =
+                preferredList[Math.floor(Math.random() * preferredList.length)];
+            } else {
+              picked = nonRepeat[Math.floor(Math.random() * nonRepeat.length)];
+            }
+            a.plannedPhase = picked;
+          }
+
+          const desired = a.plannedPhase;
+          const dwellDur =
+            timing.dwellMin + Math.random() * (timing.dwellMax - timing.dwellMin);
+          const travelDur =
+            timing.travelMin + Math.random() * (timing.travelMax - timing.travelMin);
+
+          if (desired === 'breed') {
+            // Seek other live pack members of the SAME species (preferring opposite sex if present)
+            const mates = this.animals.filter(
+              (o) =>
+                o.id !== a.id &&
+                o.speciesId === a.speciesId &&
+                o.activity !== 'dead' &&
+                !o.harvested &&
+                !o.isSwimming
+            );
+            const oppositeSex = mates.filter((m) => m.isMale !== a.isMale);
+            const packPool = oppositeSex.length > 0 ? oppositeSex : mates;
+            packPool.sort(
+              (m1, m2) =>
+                Math.hypot(m1.x - a.x, m1.z - a.z) -
+                Math.hypot(m2.x - a.x, m2.z - a.z)
+            );
+            const targetMate = packPool[0];
+
+            if (targetMate) {
+              const dMate = Math.hypot(targetMate.x - a.x, targetMate.z - a.z);
+              if (dMate > 9.5) {
+                a.activity = 'travel';
+                const dryMeet = findNearestDryLand(
+                  targetMate.x + (Math.random() - 0.5) * 6,
+                  targetMate.z + (Math.random() - 0.5) * 6,
+                  0.25
+                );
+                a.targetX = dryMeet.x;
+                a.targetZ = dryMeet.z;
+                a.stateTimer = travelDur;
+              } else {
+                a.activity = 'breed';
+                const dryMingle = findNearestDryLand(
+                  targetMate.x + (Math.random() - 0.5) * 4.5,
+                  targetMate.z + (Math.random() - 0.5) * 4.5,
+                  0.25
+                );
+                a.targetX = dryMingle.x;
+                a.targetZ = dryMingle.z;
+                a.stateTimer = dwellDur;
+                onSpawnTrack({
+                  animalId: a.id,
+                  speciesId: a.speciesId,
+                  type: 'scat',
+                  x: a.x,
+                  z: a.z,
+                  dirX: Math.sin(a.yaw),
+                  dirZ: Math.cos(a.yaw),
+                  activity: 'breed',
+                });
+              }
+            } else {
+              // No pack member nearby — gather at a quiet clearing then advance to next behavior
+              a.activity = 'breed';
+              a.stateTimer = dwellDur * 0.65;
+            }
+          } else {
+            const zoneType =
+              desired === 'eat'
+                ? 'feed'
+                : desired === 'drink'
+                  ? 'drink'
+                  : 'sleep'; // both 'sleep' and 'rest' map to sleep/rest hollows
             const preferred = this.needZones.filter(
               (z) => z.type === zoneType && z.speciesHint === a.speciesId
             );
@@ -1576,9 +2370,10 @@ export class FaunaManager {
                 ? preferred
                 : this.needZones.filter((z) => z.type === zoneType);
             const chosen = pool[Math.floor(Math.random() * pool.length)];
+
             if (chosen) {
               const dZone = Math.hypot(chosen.x - a.x, chosen.z - a.z);
-              if (dZone > chosen.radius * 0.9) {
+              if (dZone > chosen.radius * 0.95) {
                 a.activity = 'travel';
                 const dryTarget = findNearestDryLand(
                   chosen.x + (Math.random() - 0.5) * chosen.radius,
@@ -1587,7 +2382,7 @@ export class FaunaManager {
                 );
                 a.targetX = dryTarget.x;
                 a.targetZ = dryTarget.z;
-                a.stateTimer = 14 + Math.random() * 8;
+                a.stateTimer = travelDur;
               } else {
                 a.activity = desired;
                 const dryTarget = findNearestDryLand(
@@ -1597,14 +2392,14 @@ export class FaunaManager {
                 );
                 a.targetX = dryTarget.x;
                 a.targetZ = dryTarget.z;
-                a.stateTimer = 14 + Math.random() * 12;
+                a.stateTimer = dwellDur;
 
                 const signType: TrackType =
                   desired === 'eat'
                     ? Math.random() > 0.45
                       ? 'feed'
                       : 'scat'
-                    : desired === 'sleep'
+                    : desired === 'sleep' || desired === 'rest'
                       ? 'bed'
                       : 'scat';
                 onSpawnTrack({
@@ -1618,17 +2413,17 @@ export class FaunaManager {
                   activity: desired,
                 });
               }
+            } else {
+              a.activity = desired;
+              const dryTarget = findNearestDryLand(
+                THREE.MathUtils.clamp(a.x + (Math.random() - 0.5) * 45, -PLAYABLE_LIMIT, PLAYABLE_LIMIT),
+                THREE.MathUtils.clamp(a.z + (Math.random() - 0.5) * 45, -PLAYABLE_LIMIT, PLAYABLE_LIMIT),
+                0.35
+              );
+              a.targetX = dryTarget.x;
+              a.targetZ = dryTarget.z;
+              a.stateTimer = dwellDur;
             }
-          } else {
-            a.activity = 'rest';
-            const dryTarget = findNearestDryLand(
-              THREE.MathUtils.clamp(a.x + (Math.random() - 0.5) * 45, -PLAYABLE_LIMIT, PLAYABLE_LIMIT),
-              THREE.MathUtils.clamp(a.z + (Math.random() - 0.5) * 45, -PLAYABLE_LIMIT, PLAYABLE_LIMIT),
-              0.35
-            );
-            a.targetX = dryTarget.x;
-            a.targetZ = dryTarget.z;
-            a.stateTimer = 10 + Math.random() * 8;
           }
         }
       }
@@ -1639,21 +2434,28 @@ export class FaunaManager {
       const distToTarget = Math.hypot(dx, dz);
 
       let moveSpeed = 0;
-      if (a.isSwimming) {
+      if (a.stumbleTimer > 0) {
+        a.stumbleTimer = Math.max(0, a.stumbleTimer - dt);
+        moveSpeed = 0;
+      } else if (a.isSwimming) {
         moveSpeed = Math.max(a.config.walkSpeed * 1.15, a.config.runSpeed * 0.45);
       } else if (inWater) {
         moveSpeed = a.config.walkSpeed * 1.1;
       } else if (a.activity === 'flee') {
-        moveSpeed = a.config.runSpeed;
+        moveSpeed = a.config.runSpeed * (1 - a.limpFactor * 0.3);
       } else if (a.activity === 'stalk') {
         moveSpeed = distToTarget < 28 ? a.config.runSpeed * 1.05 : a.config.walkSpeed * 0.72;
       } else if (a.activity === 'travel') {
-        moveSpeed = a.config.walkSpeed;
+        moveSpeed = a.config.walkSpeed * (1 - a.limpFactor * 0.25);
       } else if (
-        (a.activity === 'eat' || a.activity === 'drink' || a.activity === 'rest') &&
-        distToTarget > 2.2
+        a.activity === 'eat' ||
+        a.activity === 'drink' ||
+        a.activity === 'sleep' ||
+        a.activity === 'rest' ||
+        a.activity === 'breed'
       ) {
-        moveSpeed = a.config.walkSpeed * 0.58;
+        // Animals stop walking while actively feeding, drinking, sleeping, resting, or breeding in a zone
+        moveSpeed = 0;
       }
 
       if (moveSpeed > 0.05 && distToTarget > 0.6) {
@@ -1676,21 +2478,42 @@ export class FaunaManager {
         );
         const nextH = getTerrainHeight(nextX, nextZ);
 
+        const isMammal = a.speciesId !== 'miredrake';
+        const panickedByPlayer = a.activity === 'flee' && a.alertness >= 0.85;
+        const lookDist = isMammal ? Math.max(stepDist, 2.8) : stepDist;
+        const lookX = THREE.MathUtils.clamp(
+          a.x + (dx / distToTarget) * lookDist,
+          -PLAYABLE_LIMIT,
+          PLAYABLE_LIMIT
+        );
+        const lookZ = THREE.MathUtils.clamp(
+          a.z + (dz / distToTarget) * lookDist,
+          -PLAYABLE_LIMIT,
+          PLAYABLE_LIMIT
+        );
+        const lookH = getTerrainHeight(lookX, lookZ);
+        const dryThreshold = isMammal ? WATER_LEVEL + 0.35 : WATER_LEVEL - 0.15;
+
         if (inWater) {
           // While in water, always allow moving toward shallower water or dry shore
           a.x = nextX;
           a.z = nextZ;
-        } else if (nextH >= WATER_LEVEL - 0.15) {
+        } else if (panickedByPlayer) {
+          // Scared for its life by the player: even mammals may flee across water!
           a.x = nextX;
           a.z = nextZ;
-        } else if (a.activity === 'flee' && nextH >= WATER_LEVEL - 0.95) {
-          // Fleeing animals may briefly splash through shallows, but not deep basins
+        } else if (nextH >= dryThreshold && (!isMammal || lookH >= WATER_LEVEL + 0.12)) {
+          a.x = nextX;
+          a.z = nextZ;
+        } else if (!isMammal && a.activity === 'flee' && nextH >= WATER_LEVEL - 0.95) {
+          // Reptilian Mire-Drake may splash through shallows while fleeing
           a.x = nextX;
           a.z = nextZ;
         } else {
-          // Steer along dry shoreline instead of walking into deep water
+          // Steer cleanly along dry shoreline (wider look-ahead for mammals)
           let steered = false;
-          for (const offset of [0.65, -0.65, 1.25, -1.25, 2.0, -2.0]) {
+          const steerMinH = isMammal ? WATER_LEVEL + 0.35 : WATER_LEVEL + 0.05;
+          for (const offset of [0.55, -0.55, 1.05, -1.05, 1.65, -1.65, 2.25, -2.25]) {
             const testYaw = desiredYaw + offset;
             const tx = THREE.MathUtils.clamp(
               a.x + Math.sin(testYaw) * stepDist,
@@ -1702,7 +2525,20 @@ export class FaunaManager {
               -PLAYABLE_LIMIT,
               PLAYABLE_LIMIT
             );
-            if (getTerrainHeight(tx, tz) >= WATER_LEVEL + 0.05) {
+            const tLookX = THREE.MathUtils.clamp(
+              a.x + Math.sin(testYaw) * lookDist,
+              -PLAYABLE_LIMIT,
+              PLAYABLE_LIMIT
+            );
+            const tLookZ = THREE.MathUtils.clamp(
+              a.z + Math.cos(testYaw) * lookDist,
+              -PLAYABLE_LIMIT,
+              PLAYABLE_LIMIT
+            );
+            if (
+              getTerrainHeight(tx, tz) >= steerMinH &&
+              (!isMammal || getTerrainHeight(tLookX, tLookZ) >= WATER_LEVEL + 0.15)
+            ) {
               a.x = tx;
               a.z = tz;
               a.yaw = testYaw;
@@ -1717,7 +2553,7 @@ export class FaunaManager {
             const dry = findNearestDryLand(
               a.x + Math.sin(a.yaw) * 24,
               a.z + Math.cos(a.yaw) * 24,
-              0.4
+              isMammal ? 0.65 : 0.4
             );
             a.targetX = dry.x;
             a.targetZ = dry.z;
@@ -1754,18 +2590,69 @@ export class FaunaManager {
             0.45
           )
         );
-        a.bodyGroup.rotation.x = -pitchSlope * 0.55;
+        a.bodyGroup.rotation.x = -pitchSlope * 0.85;
       }
 
-      // 5. Procedural Stride, Swim, Sleep, Eat, Drink, Stalk Animations
-      if (a.activity === 'sleep' && !a.isSwimming) {
-        a.bodyGroup.position.y = THREE.MathUtils.lerp(a.bodyGroup.position.y, -0.52, dt * 4);
-        a.headGroup.rotation.x = THREE.MathUtils.lerp(a.headGroup.rotation.x, 0.55, dt * 3);
-        for (const leg of a.legs) {
-          leg.rotation.x = THREE.MathUtils.lerp(leg.rotation.x, 1.1, dt * 4);
-        }
+      // 5. Procedural Stride, Limb Fall-Over Stumble, Swim, Sleep, Eat, Drink, Stalk Animations
+      if (a.stumbleTimer > 0 && !a.isSwimming) {
+        // Dramatic fall-over collapse on limb bone hit (drops sideways 0..1.05s, scrambles up 1.05..1.65s)
+        const fallIntensity =
+          a.stumbleTimer > 0.55
+            ? Math.min(1, (1.65 - a.stumbleTimer) / 0.35)
+            : a.stumbleTimer / 0.55;
+        a.bodyGroup.rotation.z = THREE.MathUtils.lerp(
+          a.bodyGroup.rotation.z,
+          1.34 * fallIntensity,
+          dt * 10
+        );
+        a.bodyGroup.position.y = THREE.MathUtils.lerp(
+          a.bodyGroup.position.y,
+          -0.46 * fallIntensity,
+          dt * 10
+        );
+        a.headGroup.rotation.x = THREE.MathUtils.lerp(
+          a.headGroup.rotation.x,
+          0.42 * fallIntensity,
+          dt * 8
+        );
+        a.legs.forEach((leg, idx) => {
+          const kick = Math.sin((1.65 - a.stumbleTimer) * 14 + idx * 1.5) * 0.35 * fallIntensity;
+          leg.rotation.x = THREE.MathUtils.lerp(leg.rotation.x, 0.75 * fallIntensity + kick, dt * 10);
+        });
+      } else if (a.activity === 'sleep' && !a.isSwimming) {
+        // Lying down resting on belly with tucked legs, slow breathing, and dozing head
+        a.animPhase += dt * 1.15;
+        const breath = Math.sin(a.animPhase);
+        a.bodyGroup.rotation.z = THREE.MathUtils.lerp(a.bodyGroup.rotation.z, 0.06, dt * 4);
+        a.bodyGroup.rotation.x = THREE.MathUtils.lerp(a.bodyGroup.rotation.x, 0.03, dt * 4);
+        a.bodyGroup.position.y = THREE.MathUtils.lerp(a.bodyGroup.position.y, -0.54, dt * 3.5);
+        a.bodyGroup.scale.set(1 + breath * 0.018, 1 + breath * 0.032, 1);
+        a.headGroup.rotation.x = THREE.MathUtils.lerp(
+          a.headGroup.rotation.x,
+          0.56 + Math.sin(a.animPhase * 0.6) * 0.04,
+          dt * 3
+        );
+        a.headGroup.rotation.y = THREE.MathUtils.lerp(a.headGroup.rotation.y, 0.18, dt * 2.5);
+        a.legs.forEach((leg, idx) => {
+          const isFront = idx < 2;
+          leg.rotation.x = THREE.MathUtils.lerp(leg.rotation.x, isFront ? -1.08 : 1.12, dt * 3.5);
+        });
       } else {
-        const targetBodyY = a.activity === 'stalk' && !a.isSwimming ? -0.22 : 0;
+        a.bodyGroup.scale.x = THREE.MathUtils.lerp(a.bodyGroup.scale.x, 1, dt * 5);
+        a.bodyGroup.scale.y = THREE.MathUtils.lerp(a.bodyGroup.scale.y, 1, dt * 5);
+        a.bodyGroup.rotation.z = THREE.MathUtils.lerp(
+          a.bodyGroup.rotation.z,
+          a.limpFactor > 0 && moveSpeed > 0.2 ? Math.sin(a.animPhase) * 0.14 * a.limpFactor : 0,
+          dt * 8
+        );
+        const slopeDrop = a.isSwimming ? 0 : -Math.abs(a.bodyGroup.rotation.x) * 0.16;
+        const drinkCrouch = a.activity === 'drink' && !a.isSwimming ? -0.14 : 0;
+        const eatDip = a.activity === 'eat' && !a.isSwimming ? -0.07 : 0;
+        const targetBodyY =
+          (a.activity === 'stalk' && !a.isSwimming ? -0.22 : 0) +
+          slopeDrop +
+          drinkCrouch +
+          eatDip;
         a.bodyGroup.position.y = THREE.MathUtils.lerp(
           a.bodyGroup.position.y,
           targetBodyY,
@@ -1787,26 +2674,102 @@ export class FaunaManager {
               leg.rotation.x = Math.sin(a.animPhase + pairOffset) * amp * sign;
             }
           });
-          if (!a.isSwimming) {
-            a.bodyGroup.position.y +=
-              Math.abs(Math.sin(a.animPhase)) * (isHopping ? 0.28 : 0.06);
-          }
-          a.headGroup.rotation.x = a.isSwimming
-            ? -0.24
-            : a.activity === 'stalk'
-              ? 0.18
-              : -0.05;
+          a.headGroup.rotation.x = THREE.MathUtils.lerp(
+            a.headGroup.rotation.x,
+            a.isSwimming ? -0.24 : a.activity === 'stalk' ? 0.18 : -0.05,
+            dt * 8
+          );
+          a.headGroup.rotation.y = THREE.MathUtils.lerp(a.headGroup.rotation.y, 0, dt * 6);
         } else {
-          for (const leg of a.legs) {
-            leg.rotation.x = THREE.MathUtils.lerp(leg.rotation.x, 0, dt * 6);
-          }
-          a.animPhase += dt * 1.8;
-          if (a.activity === 'eat' || a.activity === 'drink') {
-            a.headGroup.rotation.x = 0.72 + Math.sin(a.animPhase * 1.4) * 0.18;
-          } else if (a.activity === 'alert') {
-            a.headGroup.rotation.x = -0.28;
+          a.animPhase += dt * 1.9;
+          if (a.activity === 'drink') {
+            // Dip low to lap water rhythmically, then briefly lift head to swallow
+            const cycle = (a.animPhase * 0.42) % (Math.PI * 2);
+            const isSwallowing = cycle > Math.PI * 1.55;
+            const targetPitch = isSwallowing
+              ? -0.08
+              : 0.96 + Math.sin(a.animPhase * 4.8) * 0.07;
+            a.bodyGroup.rotation.x = THREE.MathUtils.lerp(
+              a.bodyGroup.rotation.x,
+              isSwallowing ? 0.0 : 0.14,
+              dt * 4
+            );
+            a.headGroup.rotation.x = THREE.MathUtils.lerp(
+              a.headGroup.rotation.x,
+              targetPitch,
+              dt * 5.5
+            );
+            a.headGroup.rotation.y = THREE.MathUtils.lerp(a.headGroup.rotation.y, 0, dt * 4);
+            // Brace front legs slightly forward while drinking
+            a.legs.forEach((leg, idx) => {
+              const isFront = idx < 2;
+              leg.rotation.x = THREE.MathUtils.lerp(
+                leg.rotation.x,
+                isFront ? -0.22 : 0.08,
+                dt * 4
+              );
+            });
+          } else if (a.activity === 'eat') {
+            // Grazing/foraging cycle: head dips with chewing nods & side-to-side sweep, brief pause to chew
+            const cycle = (a.animPhase * 0.36) % (Math.PI * 2);
+            const isChewingUp = cycle > Math.PI * 1.58;
+            const targetPitch = isChewingUp
+              ? 0.12 + Math.sin(a.animPhase * 5.5) * 0.05
+              : 0.78 + Math.sin(a.animPhase * 3.8) * 0.14;
+            const targetYaw = isChewingUp
+              ? Math.sin(a.animPhase * 0.9) * 0.12
+              : Math.sin(a.animPhase * 0.75) * 0.24;
+            a.bodyGroup.rotation.x = THREE.MathUtils.lerp(
+              a.bodyGroup.rotation.x,
+              isChewingUp ? 0.0 : 0.07,
+              dt * 4
+            );
+            a.headGroup.rotation.x = THREE.MathUtils.lerp(
+              a.headGroup.rotation.x,
+              targetPitch,
+              dt * 5.5
+            );
+            a.headGroup.rotation.y = THREE.MathUtils.lerp(
+              a.headGroup.rotation.y,
+              targetYaw,
+              dt * 4
+            );
+            for (const leg of a.legs) {
+              leg.rotation.x = THREE.MathUtils.lerp(leg.rotation.x, 0, dt * 5);
+            }
           } else {
-            a.headGroup.rotation.x = Math.sin(a.animPhase * 0.6) * 0.08;
+            for (const leg of a.legs) {
+              leg.rotation.x = THREE.MathUtils.lerp(leg.rotation.x, 0, dt * 6);
+            }
+            a.bodyGroup.rotation.x = THREE.MathUtils.lerp(a.bodyGroup.rotation.x, 0, dt * 4);
+            if (a.activity === 'breed') {
+              // Subtle courtship head nod when mingling with same-species pack
+              a.headGroup.rotation.x = THREE.MathUtils.lerp(
+                a.headGroup.rotation.x,
+                0.18 + Math.sin(a.animPhase * 2.1) * 0.24,
+                dt * 6
+              );
+              a.headGroup.rotation.y = THREE.MathUtils.lerp(
+                a.headGroup.rotation.y,
+                Math.sin(a.animPhase * 0.8) * 0.18,
+                dt * 4
+              );
+            } else if (a.activity === 'alert') {
+              a.headGroup.rotation.x = THREE.MathUtils.lerp(a.headGroup.rotation.x, -0.28, dt * 8);
+              a.headGroup.rotation.y = THREE.MathUtils.lerp(a.headGroup.rotation.y, 0, dt * 6);
+            } else {
+              // Calm rest/idle look-around
+              a.headGroup.rotation.x = THREE.MathUtils.lerp(
+                a.headGroup.rotation.x,
+                Math.sin(a.animPhase * 0.6) * 0.08,
+                dt * 4
+              );
+              a.headGroup.rotation.y = THREE.MathUtils.lerp(
+                a.headGroup.rotation.y,
+                Math.sin(a.animPhase * 0.42) * 0.2,
+                dt * 3
+              );
+            }
           }
         }
       }

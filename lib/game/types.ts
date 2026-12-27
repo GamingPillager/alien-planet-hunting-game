@@ -1,10 +1,213 @@
+import type { GamepadBindings } from './gamepad';
+
 export type Stance = 'standing' | 'crouching' | 'prone';
 
 export type ResolutionPreset = 'retro' | 'balanced' | 'native' | 'high';
 
+export type KeybindAction =
+  | 'moveForward'
+  | 'moveBack'
+  | 'moveLeft'
+  | 'moveRight'
+  | 'sprint'
+  | 'crouch'
+  | 'prone'
+  | 'jump'
+  | 'interact'
+  | 'pinTrack'
+  | 'packStand'
+  | 'reload'
+  | 'swapAmmo'
+  | 'holster'
+  | 'binoculars'
+  | 'inventory'
+  | 'map'
+  | 'rest'
+  | 'shop'
+  | 'perks'
+  | 'settings';
+
+export type Keybindings = Record<KeybindAction, string>;
+
+export const DEFAULT_KEYBINDINGS: Keybindings = {
+  moveForward: 'KeyW',
+  moveBack: 'KeyS',
+  moveLeft: 'KeyA',
+  moveRight: 'KeyD',
+  sprint: 'ShiftLeft',
+  crouch: 'KeyC',
+  prone: 'KeyZ',
+  jump: 'Space',
+  interact: 'KeyE',
+  pinTrack: 'KeyF',
+  packStand: 'KeyG',
+  reload: 'KeyT',
+  swapAmmo: 'KeyQ',
+  holster: 'KeyH',
+  binoculars: 'KeyV',
+  inventory: 'Tab',
+  map: 'KeyM',
+  rest: 'KeyR',
+  shop: 'KeyB',
+  perks: 'KeyP',
+  settings: 'KeyO',
+};
+
+export const KEYBIND_CATEGORIES: {
+  id: 'movement' | 'hunting' | 'menus';
+  title: string;
+  accent: string;
+  actions: { id: KeybindAction; label: string }[];
+}[] = [
+  {
+    id: 'movement',
+    title: 'Movement, Swimming & Stealth',
+    accent: 'text-cyan-300',
+    actions: [
+      { id: 'moveForward', label: 'Move Forward' },
+      { id: 'moveBack', label: 'Move Backward' },
+      { id: 'moveLeft', label: 'Strafe Left' },
+      { id: 'moveRight', label: 'Strafe Right' },
+      { id: 'sprint', label: 'Sprint' },
+      { id: 'crouch', label: 'Toggle Crouch' },
+      { id: 'prone', label: 'Toggle Prone' },
+      { id: 'jump', label: 'Jump / Swim Up / Climb Down' },
+    ],
+  },
+  {
+    id: 'hunting',
+    title: 'Hunting, Stands & Tracking',
+    accent: 'text-amber-300',
+    actions: [
+      { id: 'interact', label: 'Interact / Harvest / Stand / Camp' },
+      { id: 'pinTrack', label: 'Pin Focused Trail' },
+      { id: 'packStand', label: 'Pack Nearby Tree Stand' },
+      { id: 'reload', label: 'Reload Weapon' },
+      { id: 'swapAmmo', label: 'Swap Ammo Type' },
+      { id: 'holster', label: 'Holster Weapon' },
+      { id: 'binoculars', label: 'Quick Binoculars' },
+    ],
+  },
+  {
+    id: 'menus',
+    title: 'Menus & Camp Panels',
+    accent: 'text-emerald-300',
+    actions: [
+      { id: 'inventory', label: 'Inventory & Map Panel' },
+      { id: 'map', label: 'Reserve Map' },
+      { id: 'rest', label: 'Camp Rest / Reload' },
+      { id: 'shop', label: 'Shop Catalog' },
+      { id: 'perks', label: 'Perks (At Camp)' },
+      { id: 'settings', label: 'Settings' },
+    ],
+  },
+];
+
+export function formatKeyCode(code: string): string {
+  if (!code) return 'Unbound';
+  if (code.startsWith('Key')) return code.slice(3);
+  if (code.startsWith('Digit')) return code.slice(5);
+  if (code.startsWith('Numpad')) return `Num ${code.slice(6)}`;
+  switch (code) {
+    case 'ShiftLeft':
+      return 'L-Shift';
+    case 'ShiftRight':
+      return 'R-Shift';
+    case 'ControlLeft':
+      return 'L-Ctrl';
+    case 'ControlRight':
+      return 'R-Ctrl';
+    case 'AltLeft':
+      return 'L-Alt';
+    case 'AltRight':
+      return 'R-Alt';
+    case 'ArrowUp':
+      return '↑';
+    case 'ArrowDown':
+      return '↓';
+    case 'ArrowLeft':
+      return '←';
+    case 'ArrowRight':
+      return '→';
+    case 'Space':
+      return 'Space';
+    case 'Tab':
+      return 'Tab';
+    case 'Backquote':
+      return '`';
+    case 'Minus':
+      return '-';
+    case 'Equal':
+      return '=';
+    case 'BracketLeft':
+      return '[';
+    case 'BracketRight':
+      return ']';
+    case 'Backslash':
+      return '\\';
+    case 'Semicolon':
+      return ';';
+    case 'Quote':
+      return "'";
+    case 'Comma':
+      return ',';
+    case 'Period':
+      return '.';
+    case 'Slash':
+      return '/';
+    case 'CapsLock':
+      return 'Caps';
+    case 'Enter':
+      return 'Enter';
+    case 'Backspace':
+      return 'Backspace';
+    default:
+      return code;
+  }
+}
+
+export type CrosshairStyle =
+  | 'retro_cross'
+  | 'dot'
+  | 'ring_dot'
+  | 'crosshair'
+  | 'chevron'
+  | 't_post'
+  | 'brackets'
+  | 'diamond';
+
+export type ScopeReticleStyle =
+  | 'ballistic_grid'
+  | 'mil_dot'
+  | 'duplex'
+  | 'bionic_ring';
+
+export const CROSSHAIR_OPTIONS: { id: CrosshairStyle; label: string }[] = [
+  { id: 'retro_cross', label: 'Retro Cross' },
+  { id: 'dot', label: 'Precision Dot' },
+  { id: 'ring_dot', label: 'Circle Dot' },
+  { id: 'crosshair', label: 'Classic Plus' },
+  { id: 'chevron', label: 'Apex Chevron' },
+  { id: 't_post', label: 'T-Post' },
+  { id: 'brackets', label: 'Sci-Fi Brackets' },
+  { id: 'diamond', label: 'Bio-Diamond' },
+];
+
+export const SCOPE_RETICLE_OPTIONS: { id: ScopeReticleStyle; label: string }[] = [
+  { id: 'ballistic_grid', label: 'Ballistic Stadia' },
+  { id: 'mil_dot', label: 'Mil-Dot Range' },
+  { id: 'duplex', label: 'Heavy Duplex' },
+  { id: 'bionic_ring', label: 'Cyber Ring' },
+];
+
 export interface GameSettings {
   resolutionPreset: ResolutionPreset;
   cameraSensitivity: number;
+  gamepadSensitivity: number;
+  crosshairStyle: CrosshairStyle;
+  scopeReticleStyle: ScopeReticleStyle;
+  keybindings: Keybindings;
+  gamepadBindings: GamepadBindings;
 }
 
 export type WeatherType = 'clear' | 'mist' | 'rain';
@@ -14,6 +217,7 @@ export type AnimalActivity =
   | 'drink'
   | 'eat'
   | 'rest'
+  | 'breed'
   | 'travel'
   | 'alert'
   | 'flee'
@@ -27,7 +231,41 @@ export type SpeciesId =
   | 'rimeprowler'
   | 'miredrake';
 
-export type VitalOrgan = 'heart' | 'lungs' | 'brain' | 'spine' | 'flesh';
+export type VitalOrgan =
+  | 'brain'
+  | 'skull'
+  | 'heart'
+  | 'double_lung'
+  | 'single_lung'
+  | 'neck'
+  | 'spine'
+  | 'limb_bone'
+  | 'stomach'
+  | 'intestines'
+  | 'flesh';
+
+export type WoundLethality = 'non_lethal' | 'low' | 'medium' | 'very_lethal';
+
+export const ORGAN_DISPLAY_NAMES: Record<VitalOrgan, string> = {
+  brain: 'Brain',
+  skull: 'Skull Cranium',
+  heart: 'Heart',
+  double_lung: 'Double Lung',
+  single_lung: 'Single Lung',
+  neck: 'Neck / Cervical Spine',
+  spine: 'Thoracic Spine',
+  limb_bone: 'Limb Bone Fracture',
+  stomach: 'Stomach',
+  intestines: 'Intestines',
+  flesh: 'Skin Graze / Flesh',
+};
+
+export const LETHALITY_DISPLAY_NAMES: Record<WoundLethality, string> = {
+  very_lethal: 'Very Lethal',
+  medium: 'Medium Lethal (~35s)',
+  low: 'Low Lethal (~2m)',
+  non_lethal: 'Non-Lethal',
+};
 
 export type TrackType = 'footprint' | 'scat' | 'feed' | 'bed' | 'blood';
 
@@ -40,7 +278,60 @@ export type WeaponId =
   | 'obsidian_magnum'
   | 'binoculars';
 
+export type ToolbarItemId = WeaponId | EquipmentId | AmmoTypeId;
+
+export const TOOLBAR_SLOT_COUNT = 9;
+
+export const DEFAULT_TOOLBAR_SLOTS: (ToolbarItemId | null)[] = [
+  'viper7',
+  'binoculars',
+  null,
+  null,
+  null,
+  null,
+  null,
+  null,
+  null,
+];
+
 export type EquipmentId = 'tree_stand' | 'ghillie_cloak';
+
+export type AttachmentSlot = 'optic' | 'barrel' | 'magazine';
+
+export type AttachmentId =
+  | 'scope_6x'
+  | 'reflex_holo'
+  | 'bow_pin_sight'
+  | 'suppressor_ti'
+  | 'fluted_barrel'
+  | 'gyro_stabilizer'
+  | 'ext_mag'
+  | 'fast_mag'
+  | 'carbon_quiver';
+
+export interface AttachmentDef {
+  id: AttachmentId;
+  name: string;
+  slot: AttachmentSlot;
+  price: number;
+  compatibleWeapons: WeaponId[];
+  magBonus?: number;
+  reloadMul?: number;
+  velocityMul?: number;
+  damageMul?: number;
+  bleedMul?: number;
+  penetrationMul?: number;
+  soundMul?: number;
+  windDriftMul?: number;
+  swayMul?: number;
+  adsFovOverride?: number;
+  grantsScopeOverlay?: boolean;
+  statSummary: string;
+  description: string;
+}
+
+export type WeaponAttachmentLoadout = Partial<Record<AttachmentSlot, AttachmentId | null>>;
+export type WeaponAttachmentsState = Record<WeaponId, WeaponAttachmentLoadout>;
 
 export interface EquipmentDef {
   id: EquipmentId;
@@ -85,6 +376,8 @@ export interface WeaponDef {
   baseDamage: number;
   baseBleed: number;
   penetration: number;
+  caliberClass: number; // 1 (small game / .22) to 5 (large game / moose-sized)
+  caliberLabel: string;
   soundRadius: number;
   adsFov: number;
   hasScopeOverlay: boolean;
@@ -98,7 +391,8 @@ export type PerkId =
   | 'brush_ghost'
   | 'soft_step'
   | 'vital_eye'
-  | 'steady_breath';
+  | 'steady_breath'
+  | 'optic_telemetry';
 
 export interface PerkDef {
   id: PerkId;
@@ -111,7 +405,7 @@ export interface PerkDef {
 export interface ScheduleSlot {
   startHour: number;
   endHour: number;
-  activity: 'sleep' | 'drink' | 'eat' | 'rest';
+  activity: 'sleep' | 'drink' | 'eat' | 'rest' | 'breed';
 }
 
 export interface SpeciesConfig {
@@ -121,6 +415,10 @@ export interface SpeciesConfig {
   role: 'prey' | 'predator';
   trophyBaseWeight: number;
   baseHealth: number;
+  bodyClass: number; // 1 (small game) to 5 (moose-sized / apex heavy)
+  hideResistance: number; // penetration cost to break outer hide/scales
+  boneResistance: number; // multiplier on bone penetration cost (spine, skull, limb_bone)
+  tissueResistance: number; // penetration cost per meter inside soft tissue
   walkSpeed: number;
   runSpeed: number;
   sightRange: number;
@@ -177,6 +475,7 @@ export interface HarvestReport {
   medal: TrophyMedal;
   weightKg: number;
   hitOrgan: VitalOrgan;
+  lethality: WoundLethality;
   weaponName: string;
   ammoName: string;
   shotDistance: number;
@@ -219,7 +518,7 @@ export interface MinimapStandPoint {
 }
 
 export interface TreeStandPrompt {
-  action: 'mount' | 'climb' | 'dismount';
+  action: 'mount' | 'climb' | 'dismount' | 'invalid_cap' | 'aim_stalk';
   treeId: string;
   canPack: boolean;
   standHeight: number;
@@ -250,30 +549,41 @@ export interface HUDState {
   windAngle: number; // radians
   windSpeed: number; // m/s
   activeWeaponId: WeaponId | null;
+  activeToolbarSlot: number; // 1-9, 0 = holstered
+  toolbarSlots: (ToolbarItemId | null)[];
+  treeStandEquippedInHand: boolean;
   activeAmmoId: AmmoTypeId;
   ammoInMag: number;
   magSize: number;
   ammoReserve: Record<AmmoTypeId, number>;
   ownedWeapons: WeaponId[];
   activeAmmoByWeapon: Record<WeaponId, AmmoTypeId>;
+  ownedAttachments: AttachmentId[];
+  weaponAttachments: WeaponAttachmentsState;
   ownedEquipment: Record<EquipmentId, number>;
   equippedEquipment: Record<EquipmentId, boolean>;
   deployedStandCount: number;
   isAiming: boolean;
   isReloading: boolean;
+  isDrawingBow: boolean;
+  bowDrawProgress: number; // 0..1
+  hasScopeOverlay: boolean;
   spotTarget: {
     speciesName: string;
     activity: AnimalActivity;
     distance: number;
-    healthPct: number;
+    healthPct: number | null;
     vitalHint: boolean;
   } | null;
   trackPrompt: FocusedTrackPrompt | null;
+  zonePrompt: { id: string; label: string; type: ZoneType } | null;
   treePrompt: TreeStandPrompt | null;
   harvestPrompt: {
     animalId: string;
     speciesName: string;
   } | null;
+  tentPrompt: 'open' | 'close' | null;
+  chairPrompt: 'sit' | 'stand' | null;
   nearOutpost: boolean;
   outpostPos: { x: number; z: number };
   focusedAnimalId: string | null;
@@ -287,5 +597,49 @@ export interface HUDState {
   perks: Record<PerkId, number>;
   harvestCount: number;
   recentBanner: string | null;
-  hitMarker: { organ: VitalOrgan; time: number } | null;
+  hitMarker: { organ: VitalOrgan; lethality: WoundLethality; time: number } | null;
+}
+
+export interface SaveSummary {
+  savedAt: number;
+  dayCount: number;
+  timeOfDayHours: number;
+  credits: number;
+  harvestCount: number;
+  perkPoints: number;
+  deployedStands: number;
+  discoveredZones: number;
+}
+
+export interface SaveGameData extends SaveSummary {
+  version: 1;
+  playerX: number;
+  playerY: number;
+  playerZ: number;
+  yaw: number;
+  pitch: number;
+  stance: Stance;
+  health: number;
+  stamina: number;
+  isSeatedInChair: boolean;
+  tentFlapsOpen: boolean;
+  weather: WeatherType;
+  windAngle: number;
+  windSpeed: number;
+  xp: number;
+  ownedWeapons: WeaponId[];
+  activeWeaponId: WeaponId | null;
+  toolbarSlots?: (ToolbarItemId | null)[];
+  ownedAttachments?: AttachmentId[];
+  weaponAttachments?: WeaponAttachmentsState;
+  ownedEquipment: Record<EquipmentId, number>;
+  equippedEquipment: Record<EquipmentId, boolean>;
+  deployedStandTreeIds: string[];
+  deployedStandsData?: { treeId: string; standHeight: number; trunkRadius: number }[];
+  activeTreeStandId: string | null;
+  activeAmmoByWeapon: Record<WeaponId, AmmoTypeId>;
+  magAmmo: Record<WeaponId, number>;
+  ammoReserve: Record<AmmoTypeId, number>;
+  perks: Record<PerkId, number>;
+  discoveredZoneIds: string[];
 }

@@ -1,12 +1,18 @@
 import {
   AmmoDef,
   AmmoTypeId,
+  AttachmentDef,
+  AttachmentId,
+  AttachmentSlot,
   EquipmentDef,
   EquipmentId,
   PerkDef,
   PerkId,
   SpeciesConfig,
   SpeciesId,
+  ToolbarItemId,
+  WeaponAttachmentLoadout,
+  WeaponAttachmentsState,
   WeaponDef,
   WeaponId,
 } from './types';
@@ -27,6 +33,10 @@ export const SPECIES_CONFIGS: Record<SpeciesId, SpeciesConfig> = {
     role: 'prey',
     trophyBaseWeight: 32,
     baseHealth: 75,
+    bodyClass: 1,
+    hideResistance: 0.25,
+    boneResistance: 0.35,
+    tissueResistance: 0.42,
     walkSpeed: 3.6,
     runSpeed: 14.8,
     sightRange: 135,
@@ -56,6 +66,10 @@ export const SPECIES_CONFIGS: Record<SpeciesId, SpeciesConfig> = {
     role: 'prey',
     trophyBaseWeight: 135,
     baseHealth: 130,
+    bodyClass: 4,
+    hideResistance: 0.92,
+    boneResistance: 1.15,
+    tissueResistance: 0.88,
     walkSpeed: 2.9,
     runSpeed: 11.4,
     sightRange: 95,
@@ -85,6 +99,10 @@ export const SPECIES_CONFIGS: Record<SpeciesId, SpeciesConfig> = {
     role: 'prey',
     trophyBaseWeight: 340,
     baseHealth: 195,
+    bodyClass: 5,
+    hideResistance: 1.15,
+    boneResistance: 1.45,
+    tissueResistance: 1.05,
     walkSpeed: 3.1,
     runSpeed: 12.2,
     sightRange: 165,
@@ -114,6 +132,10 @@ export const SPECIES_CONFIGS: Record<SpeciesId, SpeciesConfig> = {
     role: 'predator',
     trophyBaseWeight: 115,
     baseHealth: 125,
+    bodyClass: 3,
+    hideResistance: 0.68,
+    boneResistance: 0.88,
+    tissueResistance: 0.72,
     walkSpeed: 3.9,
     runSpeed: 15.2,
     sightRange: 160,
@@ -144,15 +166,19 @@ export const SPECIES_CONFIGS: Record<SpeciesId, SpeciesConfig> = {
     role: 'predator',
     trophyBaseWeight: 150,
     baseHealth: 145,
+    bodyClass: 4,
+    hideResistance: 1.12,
+    boneResistance: 1.25,
+    tissueResistance: 0.92,
     walkSpeed: 3.6,
     runSpeed: 14.0,
     sightRange: 135,
     hearingRange: 135,
     smellRange: 155,
     fleeDistance: 165,
-    primaryColor: 0x733a2c,
-    secondaryColor: 0x361915,
-    glowColor: 0xffaa3b,
+    primaryColor: 0x2c303e,
+    secondaryColor: 0x5c3a8e,
+    glowColor: 0x52f2ff,
     scale: 1.18,
     baseCredits: 620,
     preyTargets: ['gloomboar', 'voidhare'],
@@ -184,7 +210,9 @@ export const WEAPON_DEFS: Record<WeaponId, WeaponDef> = {
     windDriftScale: 0.08,
     baseDamage: 58,
     baseBleed: 6.5,
-    penetration: 1.0,
+    penetration: 1.35,
+    caliberClass: 4,
+    caliberLabel: '.308 Kinetic',
     soundRadius: 185,
     adsFov: 24,
     hasScopeOverlay: true,
@@ -207,7 +235,9 @@ export const WEAPON_DEFS: Record<WeaponId, WeaponDef> = {
     windDriftScale: 0.45,
     baseDamage: 66,
     baseBleed: 12.5,
-    penetration: 1.25,
+    penetration: 1.45,
+    caliberClass: 4,
+    caliberLabel: 'Heavy Carbon Arrow',
     soundRadius: 20,
     adsFov: 44,
     hasScopeOverlay: false,
@@ -230,7 +260,9 @@ export const WEAPON_DEFS: Record<WeaponId, WeaponDef> = {
     windDriftScale: 0.14,
     baseDamage: 68,
     baseBleed: 8.5,
-    penetration: 1.1,
+    penetration: 1.5,
+    caliberClass: 5,
+    caliberLabel: '.45-70 Brush',
     soundRadius: 155,
     adsFov: 40,
     hasScopeOverlay: false,
@@ -253,7 +285,9 @@ export const WEAPON_DEFS: Record<WeaponId, WeaponDef> = {
     windDriftScale: 0.16,
     baseDamage: 60,
     baseBleed: 7.5,
-    penetration: 1.15,
+    penetration: 1.2,
+    caliberClass: 3,
+    caliberLabel: '.440 Magnum',
     soundRadius: 130,
     adsFov: 48,
     hasScopeOverlay: false,
@@ -277,6 +311,8 @@ export const WEAPON_DEFS: Record<WeaponId, WeaponDef> = {
     baseDamage: 0,
     baseBleed: 0,
     penetration: 0,
+    caliberClass: 0,
+    caliberLabel: 'Optic',
     soundRadius: 0,
     adsFov: 15,
     hasScopeOverlay: true,
@@ -386,6 +422,14 @@ export const PERK_DEFS: Record<PerkId, PerkDef> = {
     description:
       'Stabilizes your rifle scope and bow draw during long-distance precision shots.',
   },
+  optic_telemetry: {
+    id: 'optic_telemetry',
+    name: 'Optic Telemetry',
+    maxRank: 2,
+    effectPerRank: 'Lv.1: Species, Distance & State • Lv.2: Target Health %',
+    description:
+      'Unlocks live animal stats when spotting fauna through Binoculars or a Scope.',
+  },
 };
 
 export const EQUIPMENT_DEFS: Record<EquipmentId, EquipmentDef> = {
@@ -408,3 +452,241 @@ export const EQUIPMENT_DEFS: Record<EquipmentId, EquipmentDef> = {
       'Adaptive bioluminescent camouflage weave that cuts visual signature by 28% (and even more inside bushes).',
   },
 };
+
+export const TOOLBAR_ITEM_META: Record<
+  ToolbarItemId,
+  { kind: 'weapon' | 'equipment' | 'ammo'; shortLabel: string; name: string }
+> = {
+  viper7: { kind: 'weapon', shortLabel: 'Vpr7', name: WEAPON_DEFS.viper7.name },
+  solstice_bow: { kind: 'weapon', shortLabel: 'Bow', name: WEAPON_DEFS.solstice_bow.name },
+  thumper_carbine: { kind: 'weapon', shortLabel: 'Krell', name: WEAPON_DEFS.thumper_carbine.name },
+  obsidian_magnum: { kind: 'weapon', shortLabel: 'Mag', name: WEAPON_DEFS.obsidian_magnum.name },
+  binoculars: { kind: 'weapon', shortLabel: 'Bin', name: WEAPON_DEFS.binoculars.name },
+  tree_stand: { kind: 'equipment', shortLabel: 'Stnd', name: EQUIPMENT_DEFS.tree_stand.name },
+  ghillie_cloak: { kind: 'equipment', shortLabel: 'Cloak', name: EQUIPMENT_DEFS.ghillie_cloak.name },
+  soft_point: { kind: 'ammo', shortLabel: 'SP', name: AMMO_DEFS.soft_point.name },
+  polymer_ap: { kind: 'ammo', shortLabel: 'AP', name: AMMO_DEFS.polymer_ap.name },
+  standard_arrow: { kind: 'ammo', shortLabel: 'Arr', name: AMMO_DEFS.standard_arrow.name },
+  heavy_broadhead: { kind: 'ammo', shortLabel: 'Brd', name: AMMO_DEFS.heavy_broadhead.name },
+  heavy_slug: { kind: 'ammo', shortLabel: 'Slug', name: AMMO_DEFS.heavy_slug.name },
+};
+
+export function isValidToolbarItemId(id: unknown): id is ToolbarItemId {
+  return typeof id === 'string' && id in TOOLBAR_ITEM_META;
+}
+
+export const ATTACHMENT_DEFS: Record<AttachmentId, AttachmentDef> = {
+  scope_6x: {
+    id: 'scope_6x',
+    name: 'Nex-6x Variable Hunting Scope',
+    slot: 'optic',
+    price: 260,
+    compatibleWeapons: ['viper7', 'thumper_carbine'],
+    adsFovOverride: 22,
+    grantsScopeOverlay: true,
+    swayMul: 0.78,
+    statSummary: '6x Zoom Scope • -22% Sway',
+    description:
+      'Long-range variable optic with illuminated ballistic reticle for vital precision shots.',
+  },
+  reflex_holo: {
+    id: 'reflex_holo',
+    name: 'Holo-Cyan Reflex Sight',
+    slot: 'optic',
+    price: 180,
+    compatibleWeapons: ['viper7', 'thumper_carbine', 'obsidian_magnum', 'solstice_bow'],
+    adsFovOverride: 38,
+    grantsScopeOverlay: false,
+    swayMul: 0.86,
+    statSummary: 'Open Holo Sight • -14% Sway',
+    description:
+      'Crisp wide-field cyan holographic sight for rapid target acquisition without scope tunnel.',
+  },
+  bow_pin_sight: {
+    id: 'bow_pin_sight',
+    name: 'Tri-Fiber Bow Range Sight',
+    slot: 'optic',
+    price: 140,
+    compatibleWeapons: ['solstice_bow'],
+    adsFovOverride: 42,
+    grantsScopeOverlay: false,
+    swayMul: 0.82,
+    statSummary: 'Range Pins • -18% Sway',
+    description:
+      'Luminous multi-pin fiber sight mounted to the bow riser for tight arrow placement.',
+  },
+  suppressor_ti: {
+    id: 'suppressor_ti',
+    name: 'Titanium Pulse Suppressor',
+    slot: 'barrel',
+    price: 290,
+    compatibleWeapons: ['viper7', 'thumper_carbine', 'obsidian_magnum'],
+    soundMul: 0.58,
+    velocityMul: 1.04,
+    penetrationMul: 1.03,
+    statSummary: '-42% Noise • +4% Velocity • +3% Pen',
+    description:
+      'Baffled alien-alloy muzzle suppressor that dramatically shrinks acoustic spook radius.',
+  },
+  fluted_barrel: {
+    id: 'fluted_barrel',
+    name: 'Cryo-Fluted Match Barrel',
+    slot: 'barrel',
+    price: 340,
+    compatibleWeapons: ['viper7', 'thumper_carbine', 'obsidian_magnum'],
+    velocityMul: 1.18,
+    damageMul: 1.12,
+    penetrationMul: 1.18,
+    windDriftMul: 0.85,
+    soundMul: 1.05,
+    statSummary: '+18% Vel • +12% DMG • +18% Pen • -15% Drift',
+    description:
+      'Heavy precision-rifled barrel shroud that flattens trajectory and boosts kinetic penetration.',
+  },
+  gyro_stabilizer: {
+    id: 'gyro_stabilizer',
+    name: 'Carbon Gyro Stabilizer',
+    slot: 'barrel',
+    price: 160,
+    compatibleWeapons: ['solstice_bow'],
+    swayMul: 0.64,
+    velocityMul: 1.12,
+    statSummary: '-36% Draw Sway • +12% Speed',
+    description:
+      'Weighted forward carbon rod that anchors full-draw bow aim and boosts arrow release speed.',
+  },
+  ext_mag: {
+    id: 'ext_mag',
+    name: 'Extended Capacity Magazine',
+    slot: 'magazine',
+    price: 220,
+    compatibleWeapons: ['viper7', 'thumper_carbine', 'obsidian_magnum'],
+    magBonus: 3,
+    reloadMul: 1.08,
+    statSummary: '+3 Capacity',
+    description:
+      'High-capacity box, under-barrel tube, or reinforced cylinder giving 3 extra rounds before reloading.',
+  },
+  fast_mag: {
+    id: 'fast_mag',
+    name: 'Quick-Eject Carbon Mag / Loader',
+    slot: 'magazine',
+    price: 240,
+    compatibleWeapons: ['viper7', 'thumper_carbine', 'obsidian_magnum'],
+    reloadMul: 0.68,
+    statSummary: '-32% Reload Time',
+    description:
+      'Skeletonized speed-feed assembly engineered for rapid follow-up reloads.',
+  },
+  carbon_quiver: {
+    id: 'carbon_quiver',
+    name: 'Side-Mount Rapid Quiver',
+    slot: 'magazine',
+    price: 175,
+    compatibleWeapons: ['solstice_bow'],
+    reloadMul: 0.7,
+    bleedMul: 1.12,
+    statSummary: '-30% Nock Time • +12% Bleed',
+    description:
+      'Riser-mounted tactical arrow quiver for rapid follow-up nocking with broadhead alignment clips.',
+  },
+};
+
+export const WEAPON_ATTACHMENT_SLOTS: Record<WeaponId, AttachmentSlot[]> = {
+  viper7: ['optic', 'barrel', 'magazine'],
+  solstice_bow: ['optic', 'barrel', 'magazine'],
+  thumper_carbine: ['optic', 'barrel', 'magazine'],
+  obsidian_magnum: ['optic', 'barrel', 'magazine'],
+  binoculars: [],
+};
+
+export const DEFAULT_OWNED_ATTACHMENTS: AttachmentId[] = [
+  'scope_6x',
+  'suppressor_ti',
+];
+
+export function createDefaultWeaponAttachments(): WeaponAttachmentsState {
+  return {
+    viper7: { optic: 'scope_6x', barrel: 'suppressor_ti', magazine: null },
+    solstice_bow: { optic: null, barrel: null, magazine: null },
+    thumper_carbine: { optic: null, barrel: null, magazine: null },
+    obsidian_magnum: { optic: null, barrel: null, magazine: null },
+    binoculars: {},
+  };
+}
+
+export const STOCK_WEAPON_ATTACHMENTS: Partial<Record<WeaponId, WeaponAttachmentLoadout>> = {
+  viper7: { optic: 'scope_6x', barrel: 'suppressor_ti', magazine: null },
+  solstice_bow: { optic: 'bow_pin_sight', barrel: 'gyro_stabilizer', magazine: null },
+  thumper_carbine: { optic: null, barrel: null, magazine: null },
+  obsidian_magnum: { optic: null, barrel: null, magazine: null },
+};
+
+export interface EffectiveWeaponStats {
+  magSize: number;
+  reloadTime: number;
+  muzzleVelocity: number;
+  baseDamage: number;
+  baseBleed: number;
+  penetration: number;
+  soundRadius: number;
+  windDriftScale: number;
+  swayScale: number;
+  adsFov: number;
+  hasScopeOverlay: boolean;
+}
+
+export function getEffectiveWeaponStats(
+  weaponId: WeaponId,
+  loadout?: WeaponAttachmentLoadout
+): EffectiveWeaponStats {
+  const def = WEAPON_DEFS[weaponId];
+  let magSize = def.magSize;
+  let reloadTime = def.reloadTime;
+  let muzzleVelocity = def.muzzleVelocity;
+  let baseDamage = def.baseDamage;
+  let baseBleed = def.baseBleed;
+  let penetration = def.penetration;
+  let soundRadius = def.soundRadius;
+  let windDriftScale = def.windDriftScale;
+  let swayScale = 1.0;
+  // Iron-sight fallback when optic is removed (e.g., Viper-7 without scope zooms less than 6x)
+  let adsFov = weaponId === 'viper7' ? 44 : def.adsFov;
+  let hasScopeOverlay = weaponId === 'binoculars';
+
+  if (loadout) {
+    for (const slot of ['optic', 'barrel', 'magazine'] as AttachmentSlot[]) {
+      const attId = loadout[slot];
+      if (!attId) continue;
+      const att = ATTACHMENT_DEFS[attId];
+      if (!att || !att.compatibleWeapons.includes(weaponId)) continue;
+      if (att.magBonus && def.magSize > 0) magSize += att.magBonus;
+      if (att.reloadMul) reloadTime *= att.reloadMul;
+      if (att.velocityMul) muzzleVelocity *= att.velocityMul;
+      if (att.damageMul) baseDamage *= att.damageMul;
+      if (att.bleedMul) baseBleed *= att.bleedMul;
+      if (att.penetrationMul) penetration *= att.penetrationMul;
+      if (att.soundMul) soundRadius *= att.soundMul;
+      if (att.windDriftMul) windDriftScale *= att.windDriftMul;
+      if (att.swayMul) swayScale *= att.swayMul;
+      if (slot === 'optic') {
+        if (att.adsFovOverride) adsFov = att.adsFovOverride;
+        hasScopeOverlay = Boolean(att.grantsScopeOverlay);
+      }
+    }
+  }
+
+  return {
+    magSize: Math.max(def.magSize > 0 ? 1 : 0, Math.round(magSize)),
+    reloadTime: Math.max(0.25, reloadTime),
+    muzzleVelocity,
+    baseDamage,
+    baseBleed,
+    penetration,
+    soundRadius,
+    windDriftScale,
+    swayScale,
+    adsFov,
+    hasScopeOverlay,
+  };
+}

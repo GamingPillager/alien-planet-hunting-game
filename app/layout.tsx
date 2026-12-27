@@ -5,6 +5,11 @@ import './globals.css'
 export const metadata: Metadata = {
   title: 'Xeno-Reserve: Alien Planet Hunting',
   description: 'Pandora-inspired alien planet hunting simulation with day-night cycle, vital ballistics, track pinning, and predator-prey ecology.',
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: 'black-translucent',
+    title: 'Xeno-Reserve',
+  },
   icons: {
     icon: [
       {
@@ -25,11 +30,13 @@ export const metadata: Metadata = {
 }
 
 export const viewport: Viewport = {
-  colorScheme: 'light dark',
-  themeColor: [
-    { media: '(prefers-color-scheme: light)', color: 'white' },
-    { media: '(prefers-color-scheme: dark)', color: 'black' },
-  ],
+  width: 'device-width',
+  initialScale: 1,
+  maximumScale: 1,
+  userScalable: false,
+  viewportFit: 'cover',
+  colorScheme: 'dark',
+  themeColor: '#040d18',
 }
 
 export default function RootLayout({
