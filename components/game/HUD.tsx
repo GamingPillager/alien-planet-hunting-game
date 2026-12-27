@@ -48,7 +48,7 @@ export function HUD({ hud }: HUDProps) {
             <div className="absolute inset-x-0 top-1/2 h-px bg-cyan-300/50" />
             <div className="absolute inset-y-0 left-1/2 w-px bg-cyan-300/50" />
             <div className="absolute left-1/2 top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-rose-400 shadow-[0_0_8px_#fb7185]" />
-            <div className="absolute bottom-6 left-1/2 -translate-x-1/2 rounded bg-slate-950/75 px-2 py-0.5 text-xs font-mono text-cyan-200">
+            <div className="absolute top-5 left-1/2 -translate-x-1/2 rounded bg-slate-950/75 px-2.5 py-0.5 text-[11px] font-mono text-cyan-200">
               {weapon.id === 'binoculars' ? '8x RECON OPTIC' : '6x BALLISTIC OPTIC'}
             </div>
           </div>
@@ -107,9 +107,9 @@ export function HUD({ hud }: HUDProps) {
         />
       </div>
 
-      {/* Center Crosshair, Spot Target & Contextual Prompts */}
-      <div className="flex flex-col items-center justify-center gap-3">
-        {!showScopeOverlay && (
+      {/* Center Crosshair (never obstructed) */}
+      {!showScopeOverlay && (
+        <div className="pointer-events-none fixed inset-0 flex items-center justify-center">
           <div className="relative flex items-center justify-center">
             <div className="h-1.5 w-1.5 rounded-full bg-cyan-300 shadow-[0_0_6px_#22d3ee]" />
             {hud.hitMarker && (
@@ -118,10 +118,20 @@ export function HUD({ hud }: HUDProps) {
               </div>
             )}
           </div>
-        )}
+        </div>
+      )}
 
+      {/* Hit Marker when Scoped (placed cleanly above/below center dot without blocking sight) */}
+      {showScopeOverlay && hud.hitMarker && (
+        <div className="pointer-events-none fixed left-1/2 top-16 z-20 -translate-x-1/2 rounded bg-rose-600/90 px-2.5 py-0.5 text-[11px] font-bold tracking-wide text-white shadow">
+          HIT: {hud.hitMarker.organ.toUpperCase()}
+        </div>
+      )}
+
+      {/* Lower-Center Fauna Spot Info & Contextual Prompts (kept below scope & crosshair) */}
+      <div className="pointer-events-none fixed bottom-3 left-1/2 z-20 flex -translate-x-1/2 flex-col items-center gap-2">
         {hud.spotTarget && (
-          <div className="rounded-lg border border-emerald-400/40 bg-slate-950/85 px-3.5 py-2 text-center text-xs shadow-lg">
+          <div className="rounded-lg border border-emerald-400/50 bg-slate-950/90 px-4 py-1.5 text-center text-xs shadow-lg backdrop-blur-sm">
             <div className="font-semibold text-emerald-300">
               {hud.spotTarget.speciesName} • {hud.spotTarget.distance}m
             </div>
@@ -136,13 +146,13 @@ export function HUD({ hud }: HUDProps) {
           </div>
         )}
 
-        {hud.harvestPrompt && (
+        {!hud.isAiming && hud.harvestPrompt && (
           <div className="rounded-lg border border-amber-400/60 bg-amber-950/90 px-4 py-2 text-xs font-semibold text-amber-100 shadow-lg">
             [E] Collect Trophy — {hud.harvestPrompt.speciesName}
           </div>
         )}
 
-        {!hud.harvestPrompt && hud.trackPrompt && (
+        {!hud.isAiming && !hud.harvestPrompt && hud.trackPrompt && (
           <div className="rounded-lg border border-cyan-400/50 bg-slate-950/90 px-4 py-2 text-center text-xs shadow-lg">
             <div className="font-semibold text-cyan-200">
               {hud.trackPrompt.inspected
@@ -167,7 +177,7 @@ export function HUD({ hud }: HUDProps) {
           </div>
         )}
 
-        {hud.treePrompt && (
+        {!hud.isAiming && hud.treePrompt && (
           <div className="rounded-lg border border-emerald-400/55 bg-emerald-950/90 px-4 py-2 text-xs font-semibold text-emerald-100 shadow-lg">
             {hud.treePrompt.action === 'mount' &&
               `[E] Mount Hunting Stand on Tall Tree (${hud.treePrompt.standHeight.toFixed(1)}m)`}
@@ -178,7 +188,7 @@ export function HUD({ hud }: HUDProps) {
           </div>
         )}
 
-        {hud.nearOutpost && (
+        {!hud.isAiming && hud.nearOutpost && (
           <div className="rounded-lg border border-orange-400/60 bg-orange-950/85 px-4 py-1.5 text-xs font-medium text-orange-100">
             At Outpost Camp — Press [R] to Rest / Change Time of Day or [B] Shop
           </div>
