@@ -32,8 +32,10 @@ import {
   AmmoTypeId,
   AttachmentId,
   AttachmentSlot,
+  AudioSettings,
   CROSSHAIR_OPTIONS,
   CrosshairStyle,
+  DEFAULT_AUDIO_SETTINGS,
   DEFAULT_KEYBINDINGS,
   DEFAULT_TOOLBAR_SLOTS,
   EquipmentId,
@@ -51,6 +53,7 @@ import {
   SaveSummary,
   SCOPE_RETICLE_OPTIONS,
   ScopeReticleStyle,
+  SpeciesId,
   Stance,
   TOOLBAR_SLOT_COUNT,
   ToolbarItemId,
@@ -162,6 +165,7 @@ export class HuntingGameEngine {
   private dayCount = 1;
   private weather: WeatherType = 'clear';
   private weatherTimer = 95;
+  private thunderTimer = 14;
   private windAngle = 0.65;
   private windSpeed = 3.2;
 
@@ -170,6 +174,7 @@ export class HuntingGameEngine {
   private xp = 0;
   private perkPoints = 1;
   private harvestCount = 0;
+  private discoveredSpecies = new Set<SpeciesId>();
   private ownedWeapons: WeaponId[] = ['viper7', 'binoculars'];
   private activeWeaponId: WeaponId | null = 'viper7';
   private toolbarSlots: (ToolbarItemId | null)[] = [...DEFAULT_TOOLBAR_SLOTS];
@@ -239,6 +244,7 @@ export class HuntingGameEngine {
     gamepadSensitivity: 1.0,
     crosshairStyle: 'retro_cross',
     scopeReticleStyle: 'ballistic_grid',
+    audio: { ...DEFAULT_AUDIO_SETTINGS },
     keybindings: { ...DEFAULT_KEYBINDINGS },
     gamepadBindings: { ...CLEAN_DEFAULT_GAMEPAD_BINDINGS },
   };
@@ -509,6 +515,7 @@ export class HuntingGameEngine {
       ammoReserve: { ...this.ammoReserve },
       perks: { ...this.perks },
       discoveredZoneIds,
+      discoveredSpecies: Array.from(this.discoveredSpecies),
     };
 
     try {
@@ -563,7 +570,12 @@ export class HuntingGameEngine {
 
       if (typeof d.timeOfDayHours === 'number') this.timeOfDayHours = d.timeOfDayHours;
       if (typeof d.dayCount === 'number') this.dayCount = Math.max(1, d.dayCount);
-      if (d.weather === 'clear' || d.weather === 'mist' || d.weather === 'rain') {
+      if (
+        d.weather === 'clear' ||
+        d.weather === 'mist' ||
+        d.weather === 'rain' ||
+        d.weather === 'heavy_rain'
+      ) {
         this.weather = d.weather;
       }
       if (typeof d.windAngle === 'number') this.windAngle = d.windAngle;
@@ -573,6 +585,12 @@ export class HuntingGameEngine {
       if (typeof d.xp === 'number') this.xp = Math.max(0, d.xp);
       if (typeof d.perkPoints === 'number') this.perkPoints = Math.max(0, d.perkPoints);
       if (typeof d.harvestCount === 'number') this.harvestCount = Math.max(0, d.harvestCount);
+      this.discoveredSpecies.clear();
+      if (Array.isArray(d.discoveredSpecies)) {
+        for (const sp of d.discoveredSpecies) {
+          this.discoveredSpecies.add(sp);
+        }
+      }
 
       if (Array.isArray(d.ownedWeapons) && d.ownedWeapons.length > 0) {
         this.ownedWeapons = d.ownedWeapons.filter((w) => w in WEAPON_DEFS);
@@ -733,6 +751,7 @@ export class HuntingGameEngine {
     this.xp = 0;
     this.perkPoints = 1;
     this.harvestCount = 0;
+    this.discoveredSpecies.clear();
     this.ownedWeapons = ['viper7', 'binoculars'];
     this.toolbarSlots = [...DEFAULT_TOOLBAR_SLOTS];
     this.ownedAttachments = [...DEFAULT_OWNED_ATTACHMENTS];
@@ -878,6 +897,17 @@ export class HuntingGameEngine {
         }
         this.settings.gamepadBindings = mergedPad;
       }
+      if (parsed.audio && typeof parsed.audio === 'object') {
+        const mergedAudio: AudioSettings = { ...DEFAULT_AUDIO_SETTINGS };
+        for (const ch of Object.keys(DEFAULT_AUDIO_SETTINGS) as (keyof AudioSettings)[]) {
+          const val = (parsed.audio as Partial<AudioSettings>)[ch];
+          if (typeof val === 'number' && Number.isFinite(val)) {
+            mergedAudio[ch] = THREE.MathUtils.clamp(val, 0, 1);
+          }
+        }
+        this.settings.audio = mergedAudio;
+        this.audio.setAudioSettings(this.settings.audio);
+      }
       if (parsed.keybindings && typeof parsed.keybindings === 'object') {
         const merged: Keybindings = { ...DEFAULT_KEYBINDINGS };
         for (const action of Object.keys(DEFAULT_KEYBINDINGS) as KeybindAction[]) {
@@ -896,6 +926,7 @@ export class HuntingGameEngine {
   public getSettings(): GameSettings {
     return {
       ...this.settings,
+      audio: { ...this.settings.audio },
       keybindings: { ...this.settings.keybindings },
       gamepadBindings: { ...this.settings.gamepadBindings },
     };
@@ -946,6 +977,17 @@ export class HuntingGameEngine {
         }
       }
       this.settings.gamepadBindings = mergedPad;
+    }
+    if (next.audio && typeof next.audio === 'object') {
+      const mergedAudio: AudioSettings = { ...this.settings.audio };
+      for (const ch of Object.keys(DEFAULT_AUDIO_SETTINGS) as (keyof AudioSettings)[]) {
+        const val = next.audio[ch];
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          mergedAudio[ch] = THREE.MathUtils.clamp(val, 0, 1);
+        }
+      }
+      this.settings.audio = mergedAudio;
+      this.audio.setAudioSettings(this.settings.audio);
     }
     if (next.keybindings && typeof next.keybindings === 'object') {
       const merged: Keybindings = { ...this.settings.keybindings };
@@ -1030,11 +1072,11 @@ export class HuntingGameEngine {
       this.isAiming = false;
     } else if (e.button === 0 && this.activeWeaponId === 'solstice_bow' && this.isDrawingBow) {
       this.isDrawingBow = false;
-      if (this.bowDrawProgress >= 0.99) {
-        this.tryFireWeapon();
+      if (this.bowDrawProgress >= 0.5) {
+        this.tryFireWeapon(this.bowDrawProgress);
         this.bowDrawProgress = 0;
       } else {
-        this.showBanner('Hold LMB until bowstring is fully drawn to fire');
+        this.showBanner('Draw bow to at least 50% to fire');
       }
     }
   };
@@ -1177,14 +1219,14 @@ export class HuntingGameEngine {
         this.tryFireWeapon();
       }
     } else if (!fireDown && this.gamepadFireHeld && this.activeWeaponId === 'solstice_bow' && this.isDrawingBow) {
-      const full = this.bowDrawProgress >= 0.99;
+      const drawAmt = this.bowDrawProgress;
       this.isDrawingBow = false;
-      if (full) {
-        this.tryFireWeapon();
+      if (drawAmt >= 0.5) {
+        this.tryFireWeapon(drawAmt);
         this.bowDrawProgress = 0;
       } else {
         this.bowDrawProgress = 0;
-        this.showBanner('Hold RT until bowstring is fully drawn to fire');
+        this.showBanner('Draw bow to at least 50% to fire');
       }
     }
     this.gamepadFireHeld = fireDown;
@@ -1546,7 +1588,7 @@ export class HuntingGameEngine {
     this.audio.playChime(320);
   }
 
-  private tryFireWeapon(): void {
+  private tryFireWeapon(bowDrawRatio = 1.0): void {
     if (!this.activeWeaponId || this.activeWeaponId === 'binoculars') return;
     if (this.isSwimming) {
       this.showBanner('Cannot fire weapons while swimming');
@@ -1563,20 +1605,26 @@ export class HuntingGameEngine {
       return;
     }
 
+    // Compound bow: 5% less velocity/distance/penetration per 5% below 100% draw (minimum 50%)
+    const drawFactor =
+      this.activeWeaponId === 'solstice_bow'
+        ? THREE.MathUtils.clamp(bowDrawRatio, 0.5, 1.0)
+        : 1.0;
+
     this.magAmmo[this.activeWeaponId]--;
     this.fireCooldown = def.fireRate;
-    this.recoilKick = this.activeWeaponId === 'solstice_bow' ? 0.04 : 0.11;
+    this.recoilKick = this.activeWeaponId === 'solstice_bow' ? 0.04 * drawFactor : 0.11;
 
     const ammoId = this.activeAmmoByWeapon[this.activeWeaponId];
     const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
     const origin = this.camera.position.clone().addScaledVector(dir, 0.55);
 
     this.ballistics.spawnProjectile(this.activeWeaponId, ammoId, origin, dir, {
-      muzzleVelocity: eff.muzzleVelocity,
+      muzzleVelocity: eff.muzzleVelocity * drawFactor,
       windDriftScale: eff.windDriftScale,
-      baseDamage: eff.baseDamage,
+      baseDamage: eff.baseDamage * (0.65 + 0.35 * drawFactor),
       baseBleed: eff.baseBleed,
-      penetration: eff.penetration,
+      penetration: eff.penetration * drawFactor,
     });
     this.audio.playWeaponFire(this.activeWeaponId);
     this.fauna.notifyGunshot(this.playerX, this.playerZ, eff.soundRadius);
@@ -2076,6 +2124,8 @@ export class HuntingGameEngine {
     this.credits += report.creditsEarned;
     this.xp += report.xpEarned;
     this.harvestCount++;
+    const newlyUnlocked = !this.discoveredSpecies.has(report.speciesId);
+    this.discoveredSpecies.add(report.speciesId);
     this.checkPerkLevelUp();
 
     // Remove harvested carcass & clear all of its tracks (including focused ones!)
@@ -2085,9 +2135,11 @@ export class HuntingGameEngine {
     });
     this.tracks.clearTracksForAnimal(report.animalId);
     this.pendingHarvestAnimal = null;
-    this.audio.playChime(920);
+    this.audio.playChime(newlyUnlocked ? 1040 : 920);
     this.showBanner(
-      `Trophy Collected (+${report.creditsEarned}₡) — Animal tracks cleared`
+      newlyUnlocked
+        ? `Trophy Collected (+${report.creditsEarned}₡) • New Glossary Entry: ${report.speciesName}!`
+        : `Trophy Collected (+${report.creditsEarned}₡) — Animal tracks cleared`
     );
     this.saveGame(true);
     this.emitHud();
@@ -2308,7 +2360,22 @@ export class HuntingGameEngine {
     this.stamina = 1.0;
     // Shift weather slightly on rest
     const roll = Math.random();
-    this.weather = roll < 0.25 ? 'rain' : roll < 0.5 ? 'mist' : 'clear';
+    this.weather =
+      roll < 0.14
+        ? 'heavy_rain'
+        : roll < 0.34
+          ? 'rain'
+          : roll < 0.58
+            ? 'mist'
+            : 'clear';
+    this.windSpeed =
+      this.weather === 'heavy_rain'
+        ? 7.5 + Math.random() * 5.5
+        : this.weather === 'rain'
+          ? 4.0 + Math.random() * 3.5
+          : this.weather === 'mist'
+            ? 2.2 + Math.random() * 3.0
+            : 1.5 + Math.random() * 2.5;
     this.windAngle = (this.windAngle + (Math.random() - 0.5) * 1.4) % (Math.PI * 2);
     this.audio.playChime(540);
     this.showBanner(
@@ -2355,12 +2422,36 @@ export class HuntingGameEngine {
       if (this.weatherTimer <= 0) {
         this.weatherTimer = 75 + Math.random() * 65;
         const r = Math.random();
-        this.weather = r < 0.28 ? 'rain' : r < 0.55 ? 'mist' : 'clear';
+        this.weather =
+          r < 0.16
+            ? 'heavy_rain'
+            : r < 0.36
+              ? 'rain'
+              : r < 0.62
+                ? 'mist'
+                : 'clear';
         this.windSpeed =
-          this.weather === 'rain' ? 4.8 + Math.random() * 3 : 2.2 + Math.random() * 3;
+          this.weather === 'heavy_rain'
+            ? 7.5 + Math.random() * 6.0
+            : this.weather === 'rain'
+              ? 4.0 + Math.random() * 3.5
+              : this.weather === 'mist'
+                ? 2.4 + Math.random() * 3.0
+                : 1.4 + Math.random() * 2.6;
       }
       this.windAngle += Math.sin(this.simTime * 0.05) * 0.02 * dt;
-      this.audio.setRainVolume(this.weather === 'rain' ? 1.0 : 0.0);
+      this.audio.setRainVolume(
+        this.weather === 'heavy_rain' ? 1.0 : this.weather === 'rain' ? 0.55 : 0.0,
+        this.weather === 'heavy_rain'
+      );
+      this.audio.setWindSpeed(this.windSpeed);
+      if (this.weather === 'heavy_rain') {
+        this.thunderTimer -= dt;
+        if (this.thunderTimer <= 0) {
+          this.thunderTimer = 11 + Math.random() * 14;
+          this.audio.playThunder();
+        }
+      }
 
       if (this.bannerTimer > 0) {
         this.bannerTimer -= dt;
@@ -2430,8 +2521,16 @@ export class HuntingGameEngine {
         : this.stance === 'prone'
           ? 0.35
           : 0;
+    const weatherVisMod =
+      this.weather === 'heavy_rain'
+        ? 0.62
+        : this.weather === 'rain'
+          ? 0.78
+          : this.weather === 'mist'
+            ? 0.85
+            : 1.0;
     const visibilityLevel = THREE.MathUtils.clamp(
-      stanceVis * speedVis * brushBonus * cloakBonus * standBonus,
+      stanceVis * speedVis * brushBonus * cloakBonus * standBonus * weatherVisMod,
       0.05,
       1.0
     );
@@ -2454,7 +2553,13 @@ export class HuntingGameEngine {
               : isSprinting
                 ? 0.96
                 : 0.46;
-    const noiseLevel = THREE.MathUtils.clamp(baseNoise * softStepMod, 0.02, 1.0);
+    const rainNoiseMask =
+      this.weather === 'heavy_rain' ? 0.52 : this.weather === 'rain' ? 0.74 : 1.0;
+    const noiseLevel = THREE.MathUtils.clamp(
+      baseNoise * softStepMod * rainNoiseMask,
+      0.02,
+      1.0
+    );
 
     // Update world, fauna, tracks, and ballistics
     const nightLift = this.world.updateEnvironment(
@@ -2500,7 +2605,33 @@ export class HuntingGameEngine {
             req.bleedRate
           );
         },
-        (msg) => this.showBanner(msg, 5.0)
+        (msg) => this.showBanner(msg, 5.0),
+        (ev) => {
+          const dx = ev.x - this.playerX;
+          const dz = ev.z - this.playerZ;
+          const dist = Math.hypot(dx, dz);
+          // Player right vector is (cos(yaw), -sin(yaw))
+          const rightDot = dx * Math.cos(this.yaw) + dz * -Math.sin(this.yaw);
+          const pan = dist > 0.5 ? THREE.MathUtils.clamp(rightDot / dist, -1, 1) : 0;
+          const rainAudioMask =
+            this.weather === 'heavy_rain'
+              ? ev.kind === 'step'
+                ? 0.45
+                : 0.72
+              : this.weather === 'rain'
+                ? ev.kind === 'step'
+                  ? 0.68
+                  : 0.86
+                : 1.0;
+          this.audio.playAnimalSound(
+            ev.speciesId,
+            ev.isMale,
+            ev.kind,
+            dist,
+            pan,
+            rainAudioMask
+          );
+        }
       );
 
       this.tracks.update(this.simTime, this.simTime);
@@ -3150,6 +3281,7 @@ export class HuntingGameEngine {
       perkPoints: this.perkPoints,
       perks: { ...this.perks },
       harvestCount: this.harvestCount,
+      discoveredSpecies: Array.from(this.discoveredSpecies),
       recentBanner: this.bannerText,
       hitMarker: this.hitMarker,
     });

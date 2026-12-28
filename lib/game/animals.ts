@@ -96,6 +96,8 @@ export interface AnimalEntity {
   thirst: number; // drains fastest
   hunger: number; // drains medium
   stamina: number; // tiredness — drains slowest
+  vocalTimer: number;
+  stepAudioTimer: number;
 }
 
 export interface TrackSpawnRequest {
@@ -431,23 +433,118 @@ export function buildAnimalMesh(
 
   // Species-specific dorsal crests / flank bioluminescence
   if (speciesId === 'gloomboar') {
-    // Sculpted overlapping curved dorsal carapace plates
-    for (let i = 0; i < 5; i++) {
-      const plateGeo = new THREE.SphereGeometry(0.24 - i * 0.015, 10, 8);
-      plateGeo.scale(1.15, 0.45, 1.35);
-      const plate = new THREE.Mesh(plateGeo, secondaryMat);
-      plate.position.set(0, torsoY + 0.46 - i * 0.03, 0.48 - i * 0.28);
-      plate.rotation.x = -0.25;
+    // Rugged ash-charcoal armored dorsal plates + sweeping spiked bristle mane + glowing violet flank nodes
+    const bristleMat = new THREE.MeshStandardMaterial({
+      color: 0x16141a,
+      roughness: 0.9,
+      metalness: 0.05,
+      flatShading: true,
+    });
+    const armorMat = new THREE.MeshStandardMaterial({
+      color: 0x28272e,
+      roughness: 0.78,
+      metalness: 0.14,
+      flatShading: true,
+    });
+
+    // Armored dorsal ridge plates along the back
+    for (let i = 0; i < 6; i++) {
+      const zPos = 0.56 - i * 0.24;
+      const plateGeo = new THREE.BoxGeometry(0.46 - i * 0.03, 0.09, 0.28);
+      const plate = new THREE.Mesh(plateGeo, armorMat);
+      plate.position.set(0, torsoY + 0.43 - i * 0.025, zPos);
+      plate.rotation.x = -0.18 - i * 0.02;
       plate.castShadow = true;
       bodyGroup.add(plate);
+    }
 
-      const seam = new THREE.Mesh(
-        new THREE.TorusGeometry(0.14 - i * 0.01, 0.022, 6, 12, Math.PI),
-        glowMat
-      );
-      seam.position.set(0, torsoY + 0.47 - i * 0.03, 0.48 - i * 0.28);
-      seam.rotation.y = Math.PI / 2;
-      bodyGroup.add(seam);
+    // Swept-back spiked dorsal bristle crest / quills (tallest over hunched shoulders)
+    for (let i = 0; i < 16; i++) {
+      const t = i / 15;
+      const zPos = 0.72 - t * 1.48;
+      const arch = Math.sin(t * Math.PI);
+      const spikeH = 0.16 + arch * 0.24 + (i < 5 ? 0.07 : 0);
+      for (const sideOff of [-0.07, 0, 0.07]) {
+        const spike = new THREE.Mesh(
+          new THREE.ConeGeometry(0.024, spikeH * (sideOff === 0 ? 1.0 : 0.76), 5),
+          bristleMat
+        );
+        spike.position.set(
+          sideOff,
+          torsoY + 0.46 + spikeH * 0.34 - t * 0.09,
+          zPos
+        );
+        spike.rotation.x = -0.58 - t * 0.14;
+        spike.rotation.z = sideOff * -1.8;
+        spike.castShadow = true;
+        bodyGroup.add(spike);
+      }
+    }
+
+    // Soft glowing violet bioluminescent nodes along shoulders & upper flanks
+    const nodePositions: [number, number, number, number][] = [
+      [0.36, 0.12, 0.42, 0.042],
+      [0.39, 0.22, 0.14, 0.034],
+      [0.35, 0.16, -0.22, 0.036],
+      [0.29, 0.24, -0.54, 0.028],
+    ];
+    for (const side of [-1, 1]) {
+      for (const [nx, ny, nz, nr] of nodePositions) {
+        const socket = new THREE.Mesh(
+          new THREE.SphereGeometry(nr * 1.25, 7, 6),
+          armorMat
+        );
+        socket.position.set(side * nx, torsoY + ny, nz);
+        bodyGroup.add(socket);
+
+        const node = new THREE.Mesh(
+          new THREE.SphereGeometry(nr * 0.78, 7, 6),
+          glowMat
+        );
+        node.position.set(side * (nx + 0.015), torsoY + ny, nz);
+        bodyGroup.add(node);
+      }
+    }
+  } else if (speciesId === 'rimeprowler') {
+    // Sleek cosmic jaguar/panther: glowing violet bioluminescent rosette rings + cyan star pinpoints
+    const rosetteMat = new THREE.MeshBasicMaterial({ color: 0xa66eff });
+    const cyanPinMat = new THREE.MeshBasicMaterial({ color: 0x67e8f9 });
+    const rosetteDefs: [number, number, number, number, boolean][] = [
+      [0.32, 0.14, 0.44, 0.072, true], // prominent shoulder rosette
+      [0.33, 0.24, 0.14, 0.056, false],
+      [0.34, 0.04, 0.18, 0.048, true],
+      [0.33, 0.18, -0.18, 0.062, false],
+      [0.31, 0.06, -0.44, 0.05, true],
+      [0.27, 0.22, -0.58, 0.046, false],
+      [0.22, 0.36, 0.28, 0.042, false],
+      [0.2, 0.34, -0.32, 0.042, false],
+    ];
+    for (const side of [-1, 1]) {
+      for (const [rx, ry, rz, rad, hasCyan] of rosetteDefs) {
+        const ring = new THREE.Mesh(
+          new THREE.TorusGeometry(rad, rad * 0.22, 6, 14),
+          rosetteMat
+        );
+        ring.position.set(side * rx, torsoY + ry, rz);
+        ring.rotation.y = Math.PI / 2;
+        bodyGroup.add(ring);
+
+        const core = new THREE.Mesh(
+          new THREE.SphereGeometry(rad * 0.26, 6, 6),
+          hasCyan ? cyanPinMat : rosetteMat
+        );
+        core.position.set(side * (rx + 0.008), torsoY + ry, rz);
+        bodyGroup.add(core);
+      }
+      // Subtle glowing flank spine spots
+      for (let s = 0; s < 4; s++) {
+        const sp = new THREE.Mesh(
+          new THREE.SphereGeometry(0.024, 6, 6),
+          s % 2 === 0 ? rosetteMat : cyanPinMat
+        );
+        sp.position.set(side * 0.12, torsoY + 0.39 - s * 0.015, 0.56 - s * 0.36);
+        bodyGroup.add(sp);
+      }
     }
   } else if (speciesId === 'miredrake') {
     // Cluster of jagged amethyst-violet crystal dorsal ridges & cyan fissure bases
@@ -929,10 +1026,49 @@ export function buildAnimalMesh(
     headGroup.add(p1);
 
     if (speciesId === 'rimeprowler') {
-      const e2 = new THREE.Mesh(eyeGeo, eyeMat);
-      e2.scale.setScalar(0.68);
-      e2.position.set(side * 0.2, skullY - 0.01, skullZ + 0.07);
-      headGroup.add(e2);
+      // Remove extra secondary eyes — use single intense glowing pale-lavender eyes matching concept art
+      const innerEye = new THREE.Mesh(
+        new THREE.SphereGeometry(0.032, 8, 6),
+        new THREE.MeshBasicMaterial({ color: 0xe9d5ff })
+      );
+      innerEye.position.set(
+        eyeX + side * 0.024,
+        eyeY + 0.002,
+        eyeZ + 0.025
+      );
+      headGroup.add(innerEye);
+
+      // Glowing violet brow/forehead rosettes + cheek spots
+      const foreheadDot = new THREE.Mesh(
+        new THREE.SphereGeometry(0.018, 6, 6),
+        glowMat
+      );
+      foreheadDot.position.set(side * 0.08, skullY + 0.16, skullZ + 0.14);
+      headGroup.add(foreheadDot);
+
+      const cheekRing = new THREE.Mesh(
+        new THREE.TorusGeometry(0.036, 0.009, 6, 12),
+        glowMat
+      );
+      cheekRing.position.set(side * 0.19, skullY - 0.03, skullZ + 0.12);
+      cheekRing.rotation.y = side * 1.25;
+      headGroup.add(cheekRing);
+
+      // Fine luminous white whiskers sweeping back from muzzle
+      const whiskerMat = new THREE.MeshBasicMaterial({
+        color: 0xdbeafe,
+        transparent: true,
+        opacity: 0.72,
+      });
+      for (let wi = 0; wi < 3; wi++) {
+        const wPts = [
+          new THREE.Vector3(side * 0.1, skullY - 0.065 - wi * 0.018, skullZ + 0.34),
+          new THREE.Vector3(side * 0.25, skullY - 0.075 - wi * 0.022, skullZ + 0.3),
+          new THREE.Vector3(side * 0.36, skullY - 0.1 - wi * 0.028, skullZ + 0.2),
+        ];
+        const wGeo = new THREE.BufferGeometry().setFromPoints(wPts);
+        headGroup.add(new THREE.Line(wGeo, whiskerMat));
+      }
     } else if (speciesId === 'miredrake') {
       // Twin smaller glowing cyan satellite eyes tucked along the armored temple
       for (const [ey, ez, sc] of [
@@ -1062,17 +1198,108 @@ export function buildAnimalMesh(
       );
     }
   } else if (speciesId === 'gloomboar') {
+    // Bone-grey warpaint cheek shields, fleshy pink snout disc, secondary violet cheek eyes, ivory tusks & lower teeth
+    const boneMat = new THREE.MeshStandardMaterial({
+      color: 0xb8b2a6,
+      roughness: 0.85,
+      metalness: 0.04,
+      flatShading: true,
+    });
+    const ivoryMat = new THREE.MeshStandardMaterial({
+      color: 0xd9d2bd,
+      roughness: 0.42,
+      metalness: 0.06,
+      flatShading: true,
+    });
+    const snoutPinkMat = new THREE.MeshStandardMaterial({
+      color: 0x8f6b70,
+      roughness: 0.72,
+      metalness: 0.02,
+      flatShading: true,
+    });
+    const darkHoleMat = new THREE.MeshBasicMaterial({ color: 0x160f12 });
+    const beardMat = new THREE.MeshStandardMaterial({
+      color: 0x18151c,
+      roughness: 0.92,
+      flatShading: true,
+    });
+
+    // Fleshy pinkish-grey snout disc & dark nostrils
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.12, 0.04, 10), snoutPinkMat);
+    disc.rotation.x = Math.PI / 2;
+    disc.position.set(0, skullY - 0.06, skullZ + 0.46);
+    headGroup.add(disc);
     for (const side of [-1, 1]) {
+      const nostril = new THREE.Mesh(new THREE.SphereGeometry(0.022, 6, 6), darkHoleMat);
+      nostril.position.set(side * 0.042, skullY - 0.055, skullZ + 0.48);
+      headGroup.add(nostril);
+    }
+
+    // Pale bone-grey cheek armor / jaw warpaint & secondary glowing violet eye-nodes
+    for (const side of [-1, 1]) {
+      const cheekPlate = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.22, 0.22), boneMat);
+      cheekPlate.position.set(side * 0.22, skullY - 0.09, skullZ + 0.05);
+      cheekPlate.rotation.y = side * 0.22;
+      cheekPlate.rotation.z = side * -0.18;
+      headGroup.add(cheekPlate);
+
+      const secEyeSocket = new THREE.Mesh(new THREE.SphereGeometry(0.042, 7, 6), secondaryMat);
+      secEyeSocket.position.set(side * 0.24, skullY - 0.02, skullZ + 0.04);
+      headGroup.add(secEyeSocket);
+
+      const secEyeGlow = new THREE.Mesh(new THREE.SphereGeometry(0.026, 7, 6), glowMat);
+      secEyeGlow.position.set(side * 0.255, skullY - 0.02, skullZ + 0.045);
+      headGroup.add(secEyeGlow);
+
+      // Massive curved ivory main tusks sweeping outward & upward
       const tuskPts = [
-        new THREE.Vector3(side * 0.12, skullY - 0.1, skullZ + 0.28),
-        new THREE.Vector3(side * 0.22 * trophySize, skullY - 0.04, skullZ + 0.44),
-        new THREE.Vector3(side * 0.25 * trophySize, skullY + 0.18 * trophySize, skullZ + 0.46),
+        new THREE.Vector3(side * 0.125, skullY - 0.12, skullZ + 0.3),
+        new THREE.Vector3(side * 0.235 * trophySize, skullY - 0.06, skullZ + 0.45),
+        new THREE.Vector3(side * 0.275 * trophySize, skullY + 0.2 * trophySize, skullZ + 0.48),
       ];
       const tusk = new THREE.Mesh(
         buildTaperedCurveGeo(tuskPts, 0.048, 0.01, 12, 8),
-        glowMat
+        ivoryMat
       );
+      tusk.castShadow = true;
       headGroup.add(tusk);
+
+      // Smaller secondary upper tusk behind main tusk
+      const smallTuskPts = [
+        new THREE.Vector3(side * 0.11, skullY - 0.13, skullZ + 0.38),
+        new THREE.Vector3(side * 0.17, skullY - 0.09, skullZ + 0.48),
+        new THREE.Vector3(side * 0.18, skullY + 0.02, skullZ + 0.5),
+      ];
+      headGroup.add(
+        new THREE.Mesh(buildTaperedCurveGeo(smallTuskPts, 0.024, 0.007, 8, 6), ivoryMat)
+      );
+    }
+
+    // Jagged lower row of ivory teeth
+    for (let ti = -2; ti <= 2; ti++) {
+      const tooth = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.055, 5), ivoryMat);
+      tooth.position.set(ti * 0.036, skullY - 0.15, skullZ + 0.41 - Math.abs(ti) * 0.015);
+      tooth.rotation.x = 0.2;
+      headGroup.add(tooth);
+    }
+
+    // Coarse chin beard bristles
+    for (let bi = -2; bi <= 2; bi++) {
+      const beard = new THREE.Mesh(new THREE.ConeGeometry(0.02, 0.11, 5), beardMat);
+      beard.position.set(bi * 0.055, skullY - 0.25, skullZ + 0.28 - Math.abs(bi) * 0.04);
+      beard.rotation.x = Math.PI + 0.22;
+      headGroup.add(beard);
+    }
+
+    // Crown mane spikes along top of skull
+    for (let ci = 0; ci < 5; ci++) {
+      const spike = new THREE.Mesh(
+        new THREE.ConeGeometry(0.022, 0.14 + ci * 0.025, 5),
+        beardMat
+      );
+      spike.position.set(0, skullY + 0.22, skullZ + 0.14 - ci * 0.09);
+      spike.rotation.x = -0.45;
+      headGroup.add(spike);
     }
   } else if (speciesId === 'miredrake') {
     // Sweeping glowing-tipped sensory crown antennae & cheek feeler barbels
@@ -1272,9 +1499,10 @@ export function buildAnimalMesh(
     const tailPts = longTail
       ? [
           new THREE.Vector3(0, 0, 0),
-          new THREE.Vector3(0, -0.18, -0.4),
-          new THREE.Vector3(0, -0.1, -0.82),
-          new THREE.Vector3(0, 0.14, -1.12),
+          new THREE.Vector3(0, -0.16, -0.38),
+          new THREE.Vector3(0, -0.22, -0.78),
+          new THREE.Vector3(0, 0.04, -1.08),
+          new THREE.Vector3(0, 0.28, -1.16),
         ]
       : [
           new THREE.Vector3(0, 0, 0),
@@ -1284,16 +1512,36 @@ export function buildAnimalMesh(
     const tailGeo = buildTaperedCurveGeo(
       tailPts,
       longTail ? 0.095 : 0.065,
-      0.022,
-      12,
+      longTail ? 0.048 : 0.022,
+      14,
       8
     );
     const tailMesh = new THREE.Mesh(tailGeo, secondaryMat);
     tailMesh.castShadow = true;
     tailGroup.add(tailMesh);
 
+    if (longTail) {
+      // Glowing violet banded rings along the curled cosmic panther tail
+      const tailCurve = new THREE.CatmullRomCurve3(tailPts);
+      for (let bi = 1; bi <= 6; bi++) {
+        const u = bi / 7;
+        const p = tailCurve.getPoint(u);
+        const tangent = tailCurve.getTangent(u);
+        const band = new THREE.Mesh(
+          new THREE.TorusGeometry(0.088 - u * 0.032, 0.015, 6, 12),
+          glowMat
+        );
+        band.position.copy(p);
+        band.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), tangent);
+        tailGroup.add(band);
+      }
+    }
+
     const tipPos = tailPts[tailPts.length - 1];
-    const tailTip = new THREE.Mesh(new THREE.SphereGeometry(0.065, 10, 8), glowMat);
+    const tailTip = new THREE.Mesh(
+      new THREE.SphereGeometry(longTail ? 0.072 : 0.065, 10, 8),
+      glowMat
+    );
     tailTip.position.copy(tipPos);
     tailGroup.add(tailTip);
     bodyGroup.add(tailGroup);
@@ -1701,6 +1949,8 @@ export class FaunaManager {
       thirst: 40 + Math.random() * 55,
       hunger: 45 + Math.random() * 50,
       stamina: 50 + Math.random() * 50,
+      vocalTimer: 8 + Math.random() * 18,
+      stepAudioTimer: 0.5 + Math.random() * 0.5,
     };
 
     this.animals.push(entity);
@@ -1935,14 +2185,24 @@ export class FaunaManager {
     perks: Record<PerkId, number>,
     showVitalHighlight: boolean,
     onSpawnTrack: (req: TrackSpawnRequest) => void,
-    onPredatorKillBanner: (msg: string) => void
+    onPredatorKillBanner: (msg: string) => void,
+    onAnimalSound?: (ev: {
+      speciesId: SpeciesId;
+      isMale: boolean;
+      kind: 'call' | 'mating' | 'grunt' | 'eat' | 'alert' | 'step';
+      x: number;
+      z: number;
+    }) => void
   ): void {
     const windDirX = Math.cos(windAngle);
     const windDirZ = Math.sin(windAngle);
 
-    const rainSightMod = weather === 'rain' ? 0.72 : weather === 'mist' ? 0.82 : 1.0;
-    const rainSoundMod = weather === 'rain' ? 0.62 : 1.0;
-    const rainSmellMod = weather === 'rain' ? 0.78 : 1.0;
+    const rainSightMod =
+      weather === 'heavy_rain' ? 0.58 : weather === 'rain' ? 0.72 : weather === 'mist' ? 0.82 : 1.0;
+    const rainSoundMod =
+      weather === 'heavy_rain' ? 0.42 : weather === 'rain' ? 0.65 : 1.0;
+    const rainSmellMod =
+      weather === 'heavy_rain' ? 0.62 : weather === 'rain' ? 0.78 : 1.0;
     const scentPerkMod = Math.max(0.25, 1 - (perks.scent_suppressor || 0) * 0.25);
 
     const nTemp = new THREE.Vector3();
@@ -2793,6 +3053,90 @@ export class FaunaManager {
             dirZ: Math.cos(a.yaw),
             activity: a.activity,
           });
+        }
+      }
+
+      // 7. Wildlife Audio: footsteps (mostly while walking/running), eating, grunts, & mating calls
+      if (onAnimalSound) {
+        if (moveSpeed > 0.45 && !a.isSwimming) {
+          a.stepAudioTimer -= dt * (moveSpeed / 2.8);
+          if (a.stepAudioTimer <= 0) {
+            a.stepAudioTimer = 0.48 + Math.random() * 0.22;
+            onAnimalSound({
+              speciesId: a.speciesId,
+              isMale: a.isMale,
+              kind: 'step',
+              x: a.x,
+              z: a.z,
+            });
+          }
+        }
+
+        a.vocalTimer -= dt;
+        if (a.vocalTimer <= 0) {
+          if (a.activity === 'breed') {
+            // Males call louder/more often during breeding to attract nearby females
+            a.vocalTimer = a.isMale ? 12 + Math.random() * 10 : 18 + Math.random() * 14;
+            onAnimalSound({
+              speciesId: a.speciesId,
+              isMale: a.isMale,
+              kind: 'mating',
+              x: a.x,
+              z: a.z,
+            });
+            // Draw nearby opposite-sex pack members toward male mating call
+            if (a.isMale) {
+              for (const other of this.animals) {
+                if (
+                  other.id === a.id ||
+                  other.speciesId !== a.speciesId ||
+                  other.isMale === a.isMale ||
+                  other.activity === 'dead' ||
+                  other.activity === 'flee' ||
+                  other.activity === 'alert'
+                ) {
+                  continue;
+                }
+                const dm = Math.hypot(other.x - a.x, other.z - a.z);
+                if (dm > 8 && dm < 130 && Math.random() < 0.55) {
+                  other.plannedPhase = 'breed';
+                  other.activity = 'travel';
+                  other.targetX = a.x + (Math.random() - 0.5) * 6;
+                  other.targetZ = a.z + (Math.random() - 0.5) * 6;
+                  other.stateTimer = 18 + Math.random() * 12;
+                }
+              }
+            }
+          } else if (a.activity === 'eat') {
+            a.vocalTimer = 9.5 + Math.random() * 9.0;
+            onAnimalSound({
+              speciesId: a.speciesId,
+              isMale: a.isMale,
+              kind: 'eat',
+              x: a.x,
+              z: a.z,
+            });
+          } else if (a.activity === 'alert' || a.activity === 'flee') {
+            a.vocalTimer = 8.5 + Math.random() * 6.5;
+            onAnimalSound({
+              speciesId: a.speciesId,
+              isMale: a.isMale,
+              kind: 'alert',
+              x: a.x,
+              z: a.z,
+            });
+          } else if (a.activity !== 'sleep') {
+            a.vocalTimer = 22 + Math.random() * 24;
+            onAnimalSound({
+              speciesId: a.speciesId,
+              isMale: a.isMale,
+              kind: a.speciesId === 'gloomboar' ? 'grunt' : 'call',
+              x: a.x,
+              z: a.z,
+            });
+          } else {
+            a.vocalTimer = 24 + Math.random() * 18;
+          }
         }
       }
     }

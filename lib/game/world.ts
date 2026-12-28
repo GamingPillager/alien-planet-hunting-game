@@ -3580,13 +3580,13 @@ export function buildAlienWorld(
   const spores = new THREE.Points(sporeGeo, sporeMat);
   scene.add(spores);
 
-  // 9. Light Rain Weather Streak System
-  const rainDrops = 550;
+  // 9. Wind-Reactive Rain Weather Streak System (supports Light Rain & Heavy Storm)
+  const rainDrops = 1400;
   const rainPositions = new Float32Array(rainDrops * 6);
   for (let i = 0; i < rainDrops; i++) {
-    const rx = (rand() - 0.5) * 75;
+    const rx = (rand() - 0.5) * 76;
     const ry = rand() * 34;
-    const rz = (rand() - 0.5) * 75;
+    const rz = (rand() - 0.5) * 76;
     rainPositions[i * 6] = rx;
     rainPositions[i * 6 + 1] = ry;
     rainPositions[i * 6 + 2] = rz;
@@ -3599,7 +3599,7 @@ export function buildAlienWorld(
   const rainMat = new THREE.LineBasicMaterial({
     color: 0x9ce2ff,
     transparent: true,
-    opacity: 0.36,
+    opacity: 0.42,
   });
   const rainSystem = new THREE.LineSegments(rainGeo, rainMat);
   rainSystem.visible = false;
@@ -3665,7 +3665,14 @@ export function buildAlienWorld(
       // Update wind & flora uniforms
       floraUniforms.uTime.value = elapsed;
       floraUniforms.uWindDir.value.set(Math.cos(windAngle), Math.sin(windAngle));
-      const weatherWindBoost = weather === 'rain' ? 1.65 : weather === 'mist' ? 1.15 : 1.0;
+      const weatherWindBoost =
+        weather === 'heavy_rain'
+          ? 2.25
+          : weather === 'rain'
+            ? 1.65
+            : weather === 'mist'
+              ? 1.15
+              : 1.0;
       floraUniforms.uWindStrength.value = (0.75 + windSpeed * 0.14) * weatherWindBoost;
       floraUniforms.uCameraPos.value.copy(cameraPos);
 
@@ -3690,7 +3697,14 @@ export function buildAlienWorld(
       skySunGroup.position.set(sunX * 820, sunY * 820, -240);
       skySunGroup.visible = sunY > -0.14;
       sunCoreMat.color.setHex(twilight > 0.25 ? 0xff9f68 : 0xffdfad);
-      const weatherSkyFade = weather === 'rain' ? 0.5 : weather === 'mist' ? 0.72 : 1.0;
+      const weatherSkyFade =
+        weather === 'heavy_rain'
+          ? 0.34
+          : weather === 'rain'
+            ? 0.5
+            : weather === 'mist'
+              ? 0.72
+              : 1.0;
       sunCoronaMat.opacity = (0.7 + daylight * 0.3) * weatherSkyFade;
 
       const moonY = -sunY;
@@ -3718,7 +3732,14 @@ export function buildAlienWorld(
       } else {
         sunLight.color.setHex(0xfff0db);
       }
-      const weatherDim = weather === 'rain' ? 0.74 : weather === 'mist' ? 0.86 : 1.0;
+      const weatherDim =
+        weather === 'heavy_rain'
+          ? 0.62
+          : weather === 'rain'
+            ? 0.74
+            : weather === 'mist'
+              ? 0.86
+              : 1.0;
       // Dim alien sun: daytime illumination is ~30% brighter than night
       sunLight.intensity = (0.12 + daylight * 0.52) * weatherDim;
 
@@ -3733,7 +3754,9 @@ export function buildAlienWorld(
       moonLight.intensity = (0.68 - daylight * 0.14) * weatherDim;
 
       // Perpetual cosmic twilight floor; Day only ~30% brighter than Night
-      hemiLight.intensity = (0.82 + daylight * 0.26) * (weather === 'rain' ? 0.9 : 1.0);
+      hemiLight.intensity =
+        (0.82 + daylight * 0.26) *
+        (weather === 'heavy_rain' ? 0.8 : weather === 'rain' ? 0.9 : 1.0);
       ambientLight.intensity = 0.62 + daylight * 0.12;
 
       // Skybox stays vibrant & cosmic day and night (~30% brighter during day)
@@ -3747,11 +3770,19 @@ export function buildAlienWorld(
       // Fog transitions (extended render distance!)
       activeFogColor.copy(fogColorNight).lerp(fogColorDay, daylight);
       if (twilight > 0.1) activeFogColor.lerp(fogColorDusk, twilight * 0.55);
-      if (weather === 'rain') activeFogColor.lerp(fogColorRain, 0.55);
+      if (weather === 'heavy_rain') activeFogColor.lerp(fogColorRain, 0.72);
+      else if (weather === 'rain') activeFogColor.lerp(fogColorRain, 0.55);
 
       const fog = sc.fog as THREE.FogExp2;
       fog.color.copy(activeFogColor);
-      fog.density = weather === 'rain' ? 0.0024 : weather === 'mist' ? 0.0019 : 0.00125;
+      fog.density =
+        weather === 'heavy_rain'
+          ? 0.0034
+          : weather === 'rain'
+            ? 0.0024
+            : weather === 'mist'
+              ? 0.0019
+              : 0.00125;
 
       // Animated liquid water surface uniforms (waves, sky Fresnel, sun/moon glints, fog)
       waterUniforms.uTime.value = elapsed;
@@ -3849,24 +3880,46 @@ export function buildAlienWorld(
       }
       sAttr.needsUpdate = true;
 
-      // Weather: Light Rain
-      rainSystem.visible = weather === 'rain';
-      if (weather === 'rain') {
+      // Weather: Wind-Reactive Light & Heavy Rain (streaks angled to exact wind direction & power)
+      const isRaining = weather === 'rain' || weather === 'heavy_rain';
+      const isHeavy = weather === 'heavy_rain';
+      rainSystem.visible = isRaining;
+      if (isRaining) {
+        const activeDrops = isHeavy ? rainDrops : 550;
+        rainGeo.setDrawRange(0, activeDrops * 2);
+        rainMat.opacity = isHeavy ? 0.68 : 0.42;
         rainSystem.position.set(playerPos.x, playerPos.y, playerPos.z);
+
         const rAttr = rainSystem.geometry.attributes.position as THREE.BufferAttribute;
-        const wx = Math.cos(windAngle) * windSpeed * 0.65;
-        const wz = Math.sin(windAngle) * windSpeed * 0.65;
-        for (let i = 0; i < rainDrops; i++) {
+        // Scale horizontal velocity directly by windSpeed & windAngle so gusts visibly slant the rain
+        const windFactor = isHeavy ? 1.65 : 1.35;
+        const wx = Math.cos(windAngle) * windSpeed * windFactor;
+        const wz = Math.sin(windAngle) * windSpeed * windFactor;
+        const fallSpeed = isHeavy ? 34 : 26;
+        // Streak duration controls length along the true 3D drop velocity vector
+        const streakDt = isHeavy ? 0.068 : 0.052;
+        const halfBox = 38;
+
+        for (let i = 0; i < activeDrops; i++) {
           let x = rAttr.getX(i * 2) + wx * dt;
-          let y = rAttr.getY(i * 2) - 29 * dt;
+          let y = rAttr.getY(i * 2) - fallSpeed * dt;
           let z = rAttr.getZ(i * 2) + wz * dt;
+
+          // Seamless horizontal wrap so strong winds never leave empty upwind gaps
+          if (x > halfBox) x -= halfBox * 2;
+          else if (x < -halfBox) x += halfBox * 2;
+          if (z > halfBox) z -= halfBox * 2;
+          else if (z < -halfBox) z += halfBox * 2;
+
           if (y < -4) {
             y = 30;
-            x = (Math.random() - 0.5) * 75;
-            z = (Math.random() - 0.5) * 75;
+            x = (Math.random() - 0.5) * halfBox * 2;
+            z = (Math.random() - 0.5) * halfBox * 2;
           }
+
+          // Head of streak (lower) -> tail of streak (trailing strictly opposite velocity vector)
           rAttr.setXYZ(i * 2, x, y, z);
-          rAttr.setXYZ(i * 2 + 1, x - wx * 0.04, y - 1.15, z - wz * 0.04);
+          rAttr.setXYZ(i * 2 + 1, x - wx * streakDt, y + fallSpeed * streakDt, z - wz * streakDt);
         }
         rAttr.needsUpdate = true;
       }

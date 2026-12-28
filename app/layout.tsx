@@ -3,12 +3,12 @@ import type { Metadata, Viewport } from 'next'
 import './globals.css'
 
 export const metadata: Metadata = {
-  title: 'Xeno-Reserve: Alien Planet Hunting',
+  title: 'Xeno Safari — Alien Hunt Sim',
   description: 'Pandora-inspired alien planet hunting simulation with day-night cycle, vital ballistics, track pinning, and predator-prey ecology.',
   appleWebApp: {
     capable: true,
     statusBarStyle: 'black-translucent',
-    title: 'Xeno-Reserve',
+    title: 'Xeno Safari',
   },
   icons: {
     icon: [

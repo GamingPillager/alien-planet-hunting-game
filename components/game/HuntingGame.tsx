@@ -7,8 +7,10 @@ import {
   AmmoTypeId,
   AttachmentId,
   AttachmentSlot,
+  DEFAULT_AUDIO_SETTINGS,
   DEFAULT_KEYBINDINGS,
   EquipmentId,
+  formatKeyCode,
   GameSettings,
   HarvestReport,
   HUDState,
@@ -17,6 +19,7 @@ import {
   ToolbarItemId,
   WeaponId,
 } from '@/lib/game/types';
+import { AnimalGlossary } from './AnimalGlossary';
 import {
   HarvestModal,
   InventoryModal,
@@ -28,9 +31,18 @@ import {
 import { HUD } from './HUD';
 import { WorldMap } from './WorldMap';
 
-type MenuTab = 'maps' | 'shop' | 'perks' | 'inventory' | 'settings' | 'exit';
+type MenuTab = 'maps' | 'glossary' | 'shop' | 'perks' | 'inventory' | 'settings' | 'exit';
 
 function MenuTabIcon({ id }: { id: MenuTab }) {
+  if (id === 'glossary') {
+    return (
+      <svg viewBox="0 0 20 20" className="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.6">
+        <path d="M4 3.5h9a2.5 2.5 0 0 1 2.5 2.5v10.5H6.5A2.5 2.5 0 0 0 4 19V3.5z" />
+        <line x1="7.5" y1="7.5" x2="12.5" y2="7.5" />
+        <line x1="7.5" y1="11" x2="12.5" y2="11" />
+      </svg>
+    );
+  }
   if (id === 'maps') {
     return (
       <svg viewBox="0 0 20 20" className="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.6">
@@ -191,6 +203,7 @@ export function HuntingGame() {
     gamepadSensitivity: 1.0,
     crosshairStyle: 'retro_cross',
     scopeReticleStyle: 'ballistic_grid',
+    audio: { ...DEFAULT_AUDIO_SETTINGS },
     keybindings: { ...DEFAULT_KEYBINDINGS },
     gamepadBindings: { ...CLEAN_DEFAULT_GAMEPAD_BINDINGS },
   });
@@ -402,7 +415,7 @@ export function HuntingGame() {
             Session Ended
           </div>
           <h1 className="mt-2 text-2xl font-extrabold text-white">
-            XENO-RESERVE CLOSED
+            XENO SAFARI CLOSED
           </h1>
           <p className="mt-2 text-sm text-slate-400">
             Your expedition has ended. You may close this browser tab or relaunch the game below.
@@ -435,6 +448,11 @@ export function HuntingGame() {
     !atCampInGame && activeTab === 'perks' ? 'maps' : activeTab;
   const tabs: { id: MenuTab; label: string; badge?: string }[] = [
     { id: 'maps', label: 'Maps' },
+    {
+      id: 'glossary',
+      label: 'Glossary',
+      badge: hud ? `${hud.discoveredSpecies.length}/5` : undefined,
+    },
     { id: 'inventory', label: 'Inventory' },
     {
       id: 'shop',
@@ -614,10 +632,10 @@ export function HuntingGame() {
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-cyan-400/25 bg-gradient-to-r from-cyan-950/35 via-slate-950/30 to-cyan-950/30 px-7 py-4">
               <div>
                 <div className="text-[10px] font-semibold uppercase tracking-[0.24em] text-cyan-200/75">
-                  Pandora-Inspired Exobiology Hunting Sim
+                  Alien Hunt Sim
                 </div>
-                <h1 className="mt-0.5 text-2xl font-extrabold tracking-wide text-cyan-200 drop-shadow-[0_0_16px_rgba(34,211,238,0.4)]">
-                  XENO-RESERVE: CALL OF THE CANOPY
+                <h1 className="mt-0.5 text-2xl font-extrabold uppercase tracking-wide text-cyan-200 drop-shadow-[0_0_16px_rgba(34,211,238,0.4)]">
+                  Xeno Safari
                 </h1>
               </div>
 
@@ -823,6 +841,10 @@ export function HuntingGame() {
                 </div>
               )}
 
+              {currentTab === 'glossary' && (
+                <AnimalGlossary discoveredSpecies={hud?.discoveredSpecies ?? []} />
+              )}
+
               {currentTab === 'shop' && hud && (
                 <ShopModal
                   hud={hud}
@@ -905,7 +927,7 @@ export function HuntingGame() {
                   <p className="text-xs text-slate-400">
                     {inReserve
                       ? 'Return to the reserve selection menu or close your current hunting session.'
-                      : 'End your current session and close Xeno-Reserve.'}
+                      : 'End your current session and close Xeno Safari.'}
                   </p>
                   <div className="flex flex-col gap-3 pt-2">
                     {inReserve && (
@@ -944,10 +966,12 @@ export function HuntingGame() {
         />
       )}
 
-      {/* Trophy Harvest Modal */}
+      {/* Trophy Harvest Modal — dismissible via Interact key, Enter, Escape, or Click */}
       {harvestReport && (
         <HarvestModal
           report={harvestReport}
+          interactKeyLabel={formatKeyCode(settings.keybindings.interact)}
+          interactKeyCode={settings.keybindings.interact}
           onCollect={() => {
             engineRef.current?.collectHarvest(harvestReport);
             setHarvestReport(null);

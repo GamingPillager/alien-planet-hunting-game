@@ -162,7 +162,13 @@ export function HUD({
             </span>
           </div>
           <div className="mt-1 flex items-center gap-2 border-t border-cyan-400/15 pt-1 font-mono text-[9.5px] uppercase tracking-[0.1em]">
-            <span className="text-emerald-300">{hud.weather}</span>
+            <span className="text-emerald-300">
+              {hud.weather === 'heavy_rain'
+                ? 'HEAVY RAIN'
+                : hud.weather === 'rain'
+                  ? 'LIGHT RAIN'
+                  : hud.weather}
+            </span>
             <span className="text-cyan-400/30">//</span>
             <span className="tabular-nums text-sky-200/90">
               WIND {hud.windSpeed.toFixed(1)} M/S • {windDeg}°
@@ -256,24 +262,34 @@ export function HUD({
 
             {hud.activeWeaponId === 'solstice_bow' && hud.bowDrawProgress > 0.01 && (
               <div className="absolute top-6 flex flex-col items-center gap-0.5">
-                <div className="h-1.5 w-28 overflow-hidden border border-cyan-400/35 bg-[#040d18]/90">
+                <div className="relative h-1.5 w-28 overflow-hidden border border-cyan-400/35 bg-[#040d18]/90">
                   <div
                     className={`h-full transition-[width] duration-75 ${
                       hud.bowDrawProgress >= 0.99
                         ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]'
-                        : 'bg-amber-400'
+                        : hud.bowDrawProgress >= 0.5
+                          ? 'bg-cyan-400 shadow-[0_0_6px_#22d3ee]'
+                          : 'bg-amber-400'
                     }`}
                     style={{ width: `${Math.round(hud.bowDrawProgress * 100)}%` }}
                   />
+                  {/* 50% minimum release threshold tick */}
+                  <span className="pointer-events-none absolute top-0 bottom-0 left-1/2 w-px bg-white/70" />
                 </div>
                 <span
                   className={`whitespace-nowrap border border-cyan-400/20 bg-[#040d18]/85 px-1.5 py-px font-mono text-[9px] font-bold uppercase tracking-[0.14em] ${
-                    hud.bowDrawProgress >= 0.99 ? 'text-emerald-300' : 'text-amber-300'
+                    hud.bowDrawProgress >= 0.99
+                      ? 'text-emerald-300'
+                      : hud.bowDrawProgress >= 0.5
+                        ? 'text-cyan-200'
+                        : 'text-amber-300'
                   }`}
                 >
                   {hud.bowDrawProgress >= 0.99
-                    ? 'FULL DRAW • RELEASE'
-                    : `DRAW ${Math.round(hud.bowDrawProgress * 100)}%`}
+                    ? 'FULL DRAW • 100%'
+                    : hud.bowDrawProgress >= 0.5
+                      ? `READY • ${Math.round(hud.bowDrawProgress * 100)}% POWER`
+                      : `DRAW ${Math.round(hud.bowDrawProgress * 100)}% (MIN 50%)`}
                 </span>
               </div>
             )}

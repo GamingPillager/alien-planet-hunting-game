@@ -17,7 +17,9 @@ import {
   AmmoTypeId,
   AttachmentId,
   AttachmentSlot,
+  AudioSettings,
   CROSSHAIR_OPTIONS,
+  DEFAULT_AUDIO_SETTINGS,
   DEFAULT_KEYBINDINGS,
   EquipmentId,
   formatKeyCode,
@@ -43,6 +45,7 @@ import {
   getFirstConnectedGamepad,
   isGamepadButtonDown,
 } from '@/lib/game/gamepad';
+import { AnatomyDiagramSvg } from './AnimalGlossary';
 import { CrosshairSvg, ScopeReticleSvg } from './CrosshairGraphic';
 import {
   AmmoIllustration,
@@ -1492,11 +1495,26 @@ export function RestModal({
 
 export function HarvestModal({
   report,
+  interactKeyLabel = 'E',
+  interactKeyCode = 'KeyE',
   onCollect,
 }: {
   report: HarvestReport;
+  interactKeyLabel?: string;
+  interactKeyCode?: string;
   onCollect: () => void;
 }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code === interactKeyCode || e.code === 'Enter' || e.code === 'Escape') {
+        e.preventDefault();
+        onCollect();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onCollect, interactKeyCode]);
+
   const medalColors: Record<HarvestReport['medal'], string> = {
     Diamond: 'text-cyan-300 border-cyan-400/60 bg-cyan-950/70',
     Gold: 'text-amber-300 border-amber-400/60 bg-amber-950/70',
@@ -1506,8 +1524,8 @@ export function HarvestModal({
 
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md">
-      <div className="w-full max-w-lg rounded-2xl border border-amber-400/50 bg-slate-900 p-6 text-slate-100 shadow-2xl">
-        <div className="mb-4 flex items-center justify-between">
+      <div className="w-full max-w-xl rounded-2xl border border-amber-400/50 bg-slate-900 p-6 text-slate-100 shadow-2xl">
+        <div className="mb-3 flex items-center justify-between">
           <div>
             <div className="text-xs uppercase tracking-widest text-amber-300">
               Trophy Harvested
@@ -1528,11 +1546,20 @@ export function HarvestModal({
           </div>
         </div>
 
-        <div className="mb-5 grid grid-cols-2 gap-2.5 rounded-xl border border-slate-800 bg-slate-950/60 p-4 text-xs">
+        {/* Anatomical Hit Diagram */}
+        <div className="mb-3 overflow-hidden rounded-xl border border-cyan-500/30">
+          <AnatomyDiagramSvg
+            speciesId={report.speciesId}
+            highlightOrgan={report.killedByPredator ? undefined : report.hitOrgan}
+            compact
+          />
+        </div>
+
+        <div className="mb-4 grid grid-cols-2 gap-2.5 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 text-xs">
           <div>
-            <span className="text-slate-400">Anatomical Hit &amp; Lethality:</span>
+            <span className="text-slate-400">Where Hit &amp; Lethality:</span>
             <div className="font-bold text-rose-300">
-              {ORGAN_DISPLAY_NAMES[report.hitOrgan]}
+              {report.killedByPredator ? 'Predator Kill' : ORGAN_DISPLAY_NAMES[report.hitOrgan]}
             </div>
             <div className="text-[11px] font-semibold text-amber-300">
               {report.killedByPredator
@@ -1543,7 +1570,7 @@ export function HarvestModal({
           <div>
             <span className="text-slate-400">Shot Distance:</span>
             <div className="font-bold text-cyan-200">
-              {report.killedByPredator ? 'Predator Kill' : `${report.shotDistance} m`}
+              {report.killedByPredator ? '—' : `${report.shotDistance} m`}
             </div>
           </div>
           <div>
@@ -1556,9 +1583,9 @@ export function HarvestModal({
           </div>
         </div>
 
-        <div className="mb-5 flex items-center justify-between rounded-xl border border-emerald-500/30 bg-emerald-950/30 px-4 py-3 text-sm">
+        <div className="mb-4 flex items-center justify-between rounded-xl border border-emerald-500/30 bg-emerald-950/30 px-4 py-2.5 text-sm">
           <span className="font-semibold text-emerald-300">
-            +{report.creditsEarned} ₡ Credits
+            +{report.creditsEarned} ₡ Value
           </span>
           <span className="font-semibold text-purple-300">
             +{report.xpEarned} XP
@@ -1569,7 +1596,7 @@ export function HarvestModal({
           onClick={onCollect}
           className="w-full rounded-xl bg-amber-500 py-3 text-sm font-bold text-slate-950 shadow-lg hover:bg-amber-400"
         >
-          Collect Trophy & Clear Animal Tracks
+          [{interactKeyLabel}] Collect Trophy &amp; Resume Hunt
         </button>
       </div>
     </div>
@@ -1603,7 +1630,7 @@ export function SettingsModal({
   onToggleFullscreen: () => void;
   onClose: () => void;
 }) {
-  const [settingsCat, setSettingsCat] = React.useState<'display' | 'controls'>('display');
+  const [settingsCat, setSettingsCat] = React.useState<'display' | 'audio' | 'controls'>('display');
   const [listeningAction, setListeningAction] = React.useState<KeybindAction | null>(null);
   const [listeningPadAction, setListeningPadAction] = React.useState<GamepadAction | null>(null);
   const [connectedPadId, setConnectedPadId] = React.useState<string | null>(null);
@@ -1717,6 +1744,16 @@ export function SettingsModal({
           }`}
         >
           Display &amp; Camera
+        </button>
+        <button
+          onClick={() => setSettingsCat('audio')}
+          className={`rounded-lg px-4 py-1.5 text-xs font-bold transition ${
+            settingsCat === 'audio'
+              ? 'border border-cyan-400/70 bg-cyan-500/20 text-cyan-100'
+              : 'border border-transparent bg-slate-900/60 text-slate-300 hover:bg-slate-800'
+          }`}
+        >
+          Audio
         </button>
         <button
           onClick={() => setSettingsCat('controls')}
@@ -1887,6 +1924,66 @@ export function SettingsModal({
             </div>
           </div>
         </>
+      )}
+
+      {settingsCat === 'audio' && (
+        <div className="mb-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-2.5 text-xs">
+            <span className="text-slate-300">
+              All channels are capped at <span className="font-mono font-bold text-cyan-300">100%</span> of intended mix to preserve fair stealth hunting.
+            </span>
+            <button
+              type="button"
+              onClick={() => onUpdateSettings({ audio: { ...DEFAULT_AUDIO_SETTINGS } })}
+              className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1 text-[11px] font-semibold text-slate-200 transition hover:border-cyan-400/60 hover:bg-slate-700"
+            >
+              Reset Mix
+            </button>
+          </div>
+
+          <div className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-950/60 p-4 text-xs">
+            {(
+              [
+                { key: 'master', label: 'Master Volume', desc: 'Overall game volume cap' },
+                { key: 'sfx', label: 'Weapons & SFX', desc: 'Gunfire, bow release, hit markers & UI chimes' },
+                { key: 'ambient', label: 'Rain & Ambient', desc: 'Light rain, storms & atmospheric wind' },
+                { key: 'wildlife', label: 'Wildlife Calls & Grunts', desc: 'Mating calls, grunts, eating & alert barks' },
+                { key: 'footsteps', label: 'Footsteps', desc: 'Player & animal walking/running steps' },
+              ] as { key: keyof AudioSettings; label: string; desc: string }[]
+            ).map((ch) => {
+              const val = Math.min(1, Math.max(0, settings.audio[ch.key]));
+              return (
+                <div key={ch.key} className="rounded-lg bg-slate-900/55 px-3 py-2.5">
+                  <div className="mb-1 flex items-center justify-between">
+                    <div>
+                      <span className="font-bold text-white">{ch.label}</span>
+                      <span className="ml-2 text-[10px] text-slate-400">{ch.desc}</span>
+                    </div>
+                    <span className="font-mono text-xs font-bold tabular-nums text-cyan-300">
+                      {Math.round(val * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={val}
+                    onChange={(e) =>
+                      onUpdateSettings({
+                        audio: {
+                          ...settings.audio,
+                          [ch.key]: Math.min(1, Math.max(0, parseFloat(e.target.value))),
+                        },
+                      })
+                    }
+                    className="w-full cursor-pointer accent-cyan-400"
+                  />
+                </div>
+              );
+            })}
+          </div>
+        </div>
       )}
 
       {settingsCat === 'controls' && (

@@ -1,4 +1,4 @@
-# Xeno-Reserve: Call of the Canopy
+# Xeno Safari — Alien Hunt Sim
 
 A first-person 3D alien-planet hunting simulation built with **Next.js, React, TypeScript, Tailwind CSS, and Three.js**, inspired by *theHunter: Call of the Wild* and the bioluminescent world of Pandora.
 

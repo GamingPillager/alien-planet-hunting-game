@@ -200,17 +200,34 @@ export const SCOPE_RETICLE_OPTIONS: { id: ScopeReticleStyle; label: string }[] =
   { id: 'bionic_ring', label: 'Cyber Ring' },
 ];
 
+export interface AudioSettings {
+  master: number; // 0..1 (capped to prevent cheating)
+  sfx: number; // 0..1 (weapons, hit markers, UI)
+  ambient: number; // 0..1 (rain, atmosphere)
+  wildlife: number; // 0..1 (calls, grunts, mating calls, eating)
+  footsteps: number; // 0..1 (player & animal steps)
+}
+
+export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
+  master: 0.8,
+  sfx: 0.85,
+  ambient: 0.75,
+  wildlife: 0.85,
+  footsteps: 0.8,
+};
+
 export interface GameSettings {
   resolutionPreset: ResolutionPreset;
   cameraSensitivity: number;
   gamepadSensitivity: number;
   crosshairStyle: CrosshairStyle;
   scopeReticleStyle: ScopeReticleStyle;
+  audio: AudioSettings;
   keybindings: Keybindings;
   gamepadBindings: GamepadBindings;
 }
 
-export type WeatherType = 'clear' | 'mist' | 'rain';
+export type WeatherType = 'clear' | 'mist' | 'rain' | 'heavy_rain';
 
 export type AnimalActivity =
   | 'sleep'
@@ -596,6 +613,7 @@ export interface HUDState {
   perkPoints: number;
   perks: Record<PerkId, number>;
   harvestCount: number;
+  discoveredSpecies: SpeciesId[];
   recentBanner: string | null;
   hitMarker: { organ: VitalOrgan; lethality: WoundLethality; time: number } | null;
 }
@@ -642,4 +660,5 @@ export interface SaveGameData extends SaveSummary {
   ammoReserve: Record<AmmoTypeId, number>;
   perks: Record<PerkId, number>;
   discoveredZoneIds: string[];
+  discoveredSpecies?: SpeciesId[];
 }
