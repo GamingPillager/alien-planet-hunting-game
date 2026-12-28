@@ -76,11 +76,11 @@ function SegmentedBar({
   const pct = Math.max(0, Math.min(100, Math.round(value * 100)));
   return (
     <div>
-      <div className="mb-0.5 flex items-center justify-between font-mono text-[9.5px] uppercase tracking-[0.14em] text-cyan-100/75">
-        <span>{label}</span>
+      <div className="mb-0 flex items-center justify-between font-mono text-[8px] uppercase tracking-[0.1em] text-cyan-100/75 md:mb-0.5 md:text-[9.5px] md:tracking-[0.14em]">
+        <span className="truncate">{label}</span>
         <span className="tabular-nums text-white">{pct}%</span>
       </div>
-      <div className="relative h-2 w-full overflow-hidden border border-cyan-400/20 bg-slate-950/90">
+      <div className="relative h-1.5 w-full overflow-hidden border border-cyan-400/20 bg-slate-950/90 md:h-2">
         <div
           className={`h-full transition-all duration-100 ${fillClass}`}
           style={{ width: `${pct}%` }}
@@ -118,9 +118,9 @@ export function HUD({
   return (
     <div className="hud-safe-area pointer-events-none fixed inset-0 z-10 flex flex-col justify-between text-slate-100 select-none">
       {/* Subtle Portrait Hint on narrow phones (Xbox controller + landscape recommended) */}
-      <div className="hidden max-sm:portrait:flex fixed inset-x-4 top-20 z-30 items-center justify-center">
-        <div className="border border-cyan-400/50 bg-[#040d18]/92 px-3 py-1.5 text-center font-mono text-[10px] uppercase tracking-[0.12em] text-cyan-200 backdrop-blur-sm">
-          Rotate to Landscape • Pair Xbox Controller (USB / BT)
+      <div className="hidden max-sm:portrait:flex fixed inset-x-3 top-14 z-30 items-center justify-center">
+        <div className="border border-cyan-400/50 bg-[#040d18]/92 px-2.5 py-1 text-center font-mono text-[9px] uppercase tracking-[0.1em] text-cyan-200 backdrop-blur-sm">
+          Rotate Landscape • Xbox Controller
         </div>
       </div>
       {/* Optic / Binoculars Scope Overlay */}
@@ -147,22 +147,22 @@ export function HUD({
       )}
 
       {/* Top Row: Unified Telemetry Strip | Compass | Tactical Radar */}
-      <div className="flex items-start justify-between gap-4">
-        {/* Top-Left: Unified Sci-Fi Chrono & Atmosphere Strip */}
+      <div className="flex items-start justify-between gap-1.5 md:gap-4">
+        {/* Top-Left: Unified Sci-Fi Chrono & Atmosphere Strip (compact on mobile) */}
         <div
-          className="relative flex flex-col border border-cyan-400/30 bg-[#040d18]/78 px-3 py-1.5 shadow-[0_0_20px_rgba(34,211,238,0.1)] backdrop-blur-sm"
+          className="relative flex flex-col border border-cyan-400/30 bg-[#040d18]/78 px-2 py-1 shadow-[0_0_20px_rgba(34,211,238,0.1)] backdrop-blur-sm md:px-3 md:py-1.5"
           style={SCANLINE_STYLE}
         >
           <CornerBrackets color="border-cyan-300/70" size="h-1.5 w-1.5" />
-          <div className="flex items-center gap-2 font-mono text-[11px] uppercase tracking-[0.1em]">
+          <div className="flex items-center gap-1.5 font-mono text-[9.5px] uppercase tracking-[0.08em] md:gap-2 md:text-[11px] md:tracking-[0.1em]">
             <span className="font-bold text-cyan-300">D{String(hud.dayCount).padStart(2, '0')}</span>
             <span className="text-cyan-400/35">|</span>
-            <span className="text-xs font-bold tabular-nums text-white">{clock}</span>
-            <span className="border border-indigo-400/40 bg-indigo-950/70 px-1.5 py-px text-[9px] tracking-[0.14em] text-indigo-200">
+            <span className="text-[10px] font-bold tabular-nums text-white md:text-xs">{clock}</span>
+            <span className="hidden border border-indigo-400/40 bg-indigo-950/70 px-1.5 py-px text-[9px] tracking-[0.14em] text-indigo-200 md:inline">
               {phase}
             </span>
           </div>
-          <div className="mt-1 flex items-center gap-2 border-t border-cyan-400/15 pt-1 font-mono text-[9.5px] uppercase tracking-[0.1em]">
+          <div className="hidden mt-1 items-center gap-2 border-t border-cyan-400/15 pt-1 font-mono text-[9.5px] uppercase tracking-[0.1em] md:flex">
             <span className="text-emerald-300">
               {hud.weather === 'heavy_rain'
                 ? 'HEAVY RAIN'
@@ -175,24 +175,35 @@ export function HUD({
               WIND {hud.windSpeed.toFixed(1)} M/S • {windDeg}°
             </span>
           </div>
+          <div className="mt-0.5 flex items-center gap-1 font-mono text-[8px] uppercase text-emerald-300/90 md:hidden">
+            <span>
+              {hud.weather === 'heavy_rain'
+                ? 'HVY RAIN'
+                : hud.weather === 'rain'
+                  ? 'RAIN'
+                  : hud.weather}
+            </span>
+            <span className="text-cyan-400/40">•</span>
+            <span className="tabular-nums text-sky-200/85">{hud.windSpeed.toFixed(1)}m/s</span>
+          </div>
         </div>
 
         {/* Top-Center: Minimal Heading Tape & Notification Banner */}
-        <div className="flex flex-col items-center gap-2">
+        <div className="flex flex-col items-center gap-1 md:gap-2">
           <div
-            className="relative flex items-center gap-2.5 border border-cyan-400/35 bg-[#040d18]/80 px-5 py-1 font-mono text-xs tracking-[0.18em] text-cyan-100 shadow-[0_0_16px_rgba(34,211,238,0.12)] backdrop-blur-sm"
+            className="relative flex items-center gap-1.5 border border-cyan-400/35 bg-[#040d18]/80 px-2.5 py-0.5 font-mono text-[10px] tracking-[0.12em] text-cyan-100 shadow-[0_0_16px_rgba(34,211,238,0.12)] backdrop-blur-sm md:gap-2.5 md:px-5 md:py-1 md:text-xs md:tracking-[0.18em]"
             style={SCANLINE_STYLE}
           >
             <CornerBrackets color="border-cyan-300/75" size="h-1.5 w-1.5" />
-            <span className="text-[9px] text-cyan-400/45">| |</span>
+            <span className="hidden text-[9px] text-cyan-400/45 md:inline">| |</span>
             <span className="font-bold text-cyan-300">{compass.dir}</span>
             <span className="tabular-nums text-white">{compass.deg}°</span>
-            <span className="text-[9px] text-cyan-400/45">| |</span>
+            <span className="hidden text-[9px] text-cyan-400/45 md:inline">| |</span>
           </div>
 
           {hud.recentBanner && (
             <div
-              className="relative border border-cyan-300/45 bg-[#04101d]/88 px-4 py-1 font-mono text-[11px] tracking-[0.06em] text-cyan-100 shadow-[0_0_18px_rgba(34,211,238,0.18)] backdrop-blur-sm"
+              className="relative max-w-[60vw] truncate border border-cyan-300/45 bg-[#04101d]/88 px-2.5 py-0.5 font-mono text-[9px] tracking-[0.04em] text-cyan-100 shadow-[0_0_18px_rgba(34,211,238,0.18)] backdrop-blur-sm md:max-w-none md:px-4 md:py-1 md:text-[11px] md:tracking-[0.06em]"
               style={SCANLINE_STYLE}
             >
               <CornerBrackets color="border-cyan-300/80" size="h-1.5 w-1.5" />
@@ -201,8 +212,8 @@ export function HUD({
           )}
         </div>
 
-        {/* Top-Right: Tactical Minimap */}
-        <div className="origin-top-right scale-75 sm:scale-90 md:scale-100">
+        {/* Top-Right: Tactical Minimap (compact corner footprint on mobile) */}
+        <div className="origin-top-right -mb-16 -ml-14 scale-[0.54] sm:-mb-8 sm:-ml-8 sm:scale-75 md:m-0 md:scale-100">
           <Minimap
             playerX={hud.playerX}
             playerZ={hud.playerZ}
@@ -334,7 +345,7 @@ export function HUD({
       )}
 
       {/* Lower-Center Fauna Spot Telemetry & Context Prompts (always below scope & crosshair) */}
-      <div className="pointer-events-none fixed bottom-3 left-1/2 z-20 flex -translate-x-1/2 flex-col items-center gap-1.5">
+      <div className="pointer-events-none fixed bottom-2 left-1/2 z-20 flex max-w-[78vw] -translate-x-1/2 flex-col items-center gap-1 md:bottom-3 md:max-w-none md:gap-1.5">
         {hud.isAiming && (
           <div
             className={`border px-2.5 py-0.5 font-mono text-[9.5px] font-bold uppercase tracking-[0.14em] backdrop-blur-sm ${
@@ -456,22 +467,22 @@ export function HUD({
         )}
 
         {!hud.isAiming && hud.nearOutpost && (
-          <div className="border border-amber-400/45 bg-[#180d03]/85 px-3.5 py-1 font-mono text-[10px] uppercase tracking-[0.12em] text-amber-200">
+          <div className="hidden border border-amber-400/45 bg-[#180d03]/85 px-3.5 py-1 font-mono text-[10px] uppercase tracking-[0.12em] text-amber-200 md:block">
             OUTPOST // [R] REST • [B] SHOP • [P] PERKS • [TAB] INV
           </div>
         )}
       </div>
 
       {/* Bottom Row: Bio-Stealth Module (Left) & Armory / Tool Belt Module (Right) */}
-      <div className="flex items-end justify-between gap-4">
-        {/* Bottom-Left: Bio-Stealth & Stamina Module */}
+      <div className="flex items-end justify-between gap-2 md:gap-4">
+        {/* Bottom-Left: Bio-Stealth & Stamina Module (ultra-compact on mobile) */}
         <div
-          className="relative w-44 sm:w-52 md:w-60 border border-cyan-400/30 bg-[#040d18]/80 p-2.5 md:p-3 shadow-[0_0_22px_rgba(34,211,238,0.1)] backdrop-blur-sm"
+          className="relative w-28 border border-cyan-400/30 bg-[#040d18]/80 p-1.5 shadow-[0_0_22px_rgba(34,211,238,0.1)] backdrop-blur-sm sm:w-44 md:w-60 md:p-3"
           style={SCANLINE_STYLE}
         >
-          <CornerBrackets color="border-cyan-300/75" size="h-2 w-2" />
-          <div className="mb-2 flex items-center justify-between gap-1 border-b border-cyan-400/15 pb-1.5">
-            <span className="font-mono text-[10.5px] font-bold uppercase tracking-[0.16em] text-cyan-300">
+          <CornerBrackets color="border-cyan-300/75" size="h-1.5 w-1.5 md:h-2 md:w-2" />
+          <div className="mb-1 flex items-center justify-between gap-1 border-b border-cyan-400/15 pb-0.5 md:mb-2 md:pb-1.5">
+            <span className="truncate font-mono text-[8.5px] font-bold uppercase tracking-[0.12em] text-cyan-300 md:text-[10.5px] md:tracking-[0.16em]">
               {hud.isSwimming
                 ? 'SWIMMING'
                 : hud.inTreeStand
@@ -479,27 +490,27 @@ export function HUD({
                   : hud.stance}
             </span>
             {hud.isSwimming ? (
-              <span className="border border-sky-400/40 bg-sky-950/60 px-1.5 py-px font-mono text-[9px] font-bold tracking-[0.1em] text-sky-200">
+              <span className="hidden border border-sky-400/40 bg-sky-950/60 px-1.5 py-px font-mono text-[9px] font-bold tracking-[0.1em] text-sky-200 md:inline">
                 [SPACE] UP
               </span>
             ) : hud.inTreeStand ? (
-              <span className="border border-emerald-400/40 bg-emerald-950/60 px-1.5 py-px font-mono text-[9px] font-bold tracking-[0.1em] text-emerald-300">
+              <span className="hidden border border-emerald-400/40 bg-emerald-950/60 px-1.5 py-px font-mono text-[9px] font-bold tracking-[0.1em] text-emerald-300 md:inline">
                 ELEVATED
               </span>
             ) : hud.inBush ? (
-              <span className="border border-emerald-400/45 bg-emerald-950/60 px-1.5 py-px font-mono text-[9px] font-bold tracking-[0.1em] text-emerald-300">
-                CONCEALED
+              <span className="border border-emerald-400/45 bg-emerald-950/60 px-1 py-px font-mono text-[7.5px] font-bold tracking-[0.06em] text-emerald-300 md:px-1.5 md:text-[9px] md:tracking-[0.1em]">
+                {hud.inBush ? 'HID' : ''}
               </span>
             ) : (
-              <span className="font-mono text-[9px] tracking-[0.1em] text-cyan-200/50">
+              <span className="hidden font-mono text-[9px] tracking-[0.1em] text-cyan-200/50 md:inline">
                 [C] [Z]
               </span>
             )}
           </div>
 
-          <div className="space-y-1.5">
+          <div className="space-y-1 md:space-y-1.5">
             <SegmentedBar
-              label="Visibility"
+              label="Vis"
               value={hud.visibilityLevel}
               fillClass="bg-amber-400"
             />
@@ -509,17 +520,17 @@ export function HUD({
               fillClass="bg-rose-400"
             />
             <SegmentedBar
-              label={`Stamina (${Math.round(hud.stamina)}/${hud.maxStamina})`}
+              label={`Stam ${Math.round(hud.stamina)}`}
               value={hud.maxStamina > 0 ? hud.stamina / hud.maxStamina : 0}
               fillClass="bg-cyan-400"
             />
           </div>
         </div>
 
-        {/* Bottom-Right: Weapon Readout & 9-Slot Tool Belt */}
-        <div className="flex flex-col items-end gap-1.5">
-          {/* Minimalist Retro Key Hint Strip */}
-          <div className="flex items-center gap-2.5 border border-cyan-400/20 bg-[#040d18]/72 px-2.5 py-0.5 font-mono text-[9.5px] uppercase tracking-[0.12em] text-cyan-200/75 backdrop-blur-sm">
+        {/* Bottom-Right: Weapon Readout & 9-Slot Tool Belt (compact readout only on phones) */}
+        <div className="flex flex-col items-end gap-1 md:gap-1.5">
+          {/* Minimalist Retro Key Hint Strip (desktop only) */}
+          <div className="hidden items-center gap-2.5 border border-cyan-400/20 bg-[#040d18]/72 px-2.5 py-0.5 font-mono text-[9.5px] uppercase tracking-[0.12em] text-cyan-200/75 backdrop-blur-sm md:flex">
             <span>[TAB] Inv/Map</span>
             <span className="text-cyan-400/30">•</span>
             <span>[B] Shop</span>
@@ -534,22 +545,22 @@ export function HUD({
           </div>
 
           <div
-            className="relative w-64 sm:w-76 md:w-88 border border-cyan-400/30 bg-[#040d18]/80 p-2.5 md:p-3 shadow-[0_0_22px_rgba(34,211,238,0.1)] backdrop-blur-sm"
+            className="relative w-36 border border-cyan-400/30 bg-[#040d18]/80 p-1.5 shadow-[0_0_22px_rgba(34,211,238,0.1)] backdrop-blur-sm sm:w-64 md:w-88 md:p-3"
             style={SCANLINE_STYLE}
           >
-            <CornerBrackets color="border-cyan-300/75" size="h-2 w-2" />
+            <CornerBrackets color="border-cyan-300/75" size="h-1.5 w-1.5 md:h-2 md:w-2" />
 
             {/* Header: Active Gear + Credits */}
-            <div className="flex items-baseline justify-between gap-2 border-b border-cyan-400/15 pb-1.5">
+            <div className="flex items-baseline justify-between gap-1.5 sm:border-b sm:border-cyan-400/15 sm:pb-1.5">
               <div className="min-w-0 truncate">
-                <div className="truncate font-mono text-xs font-bold uppercase tracking-[0.08em] text-white">
+                <div className="truncate font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-white md:text-xs md:tracking-[0.08em]">
                   {hud.treeStandEquippedInHand
-                    ? '360° Tree Stand'
+                    ? 'Tree Stand'
                     : weapon
                       ? weapon.name
                       : 'Hands Free'}
                 </div>
-                <div className="font-mono text-[9.5px] uppercase tracking-[0.12em] text-cyan-300/75">
+                <div className="hidden truncate font-mono text-[9.5px] uppercase tracking-[0.12em] text-cyan-300/75 sm:block">
                   {hud.treeStandEquippedInHand
                     ? `x${hud.ownedEquipment.tree_stand} • [E] Place`
                     : weapon
@@ -562,35 +573,35 @@ export function HUD({
 
               <div className="shrink-0 text-right">
                 {hud.treeStandEquippedInHand ? (
-                  <div className="font-mono text-sm font-bold text-rose-300">
+                  <div className="font-mono text-xs font-bold text-rose-300 md:text-sm">
                     x{hud.ownedEquipment.tree_stand}
                   </div>
                 ) : weapon && weapon.magSize > 0 ? (
-                  <div className="font-mono text-lg font-bold leading-none tabular-nums text-cyan-300">
+                  <div className="font-mono text-sm font-bold leading-none tabular-nums text-cyan-300 md:text-lg">
                     {hud.isReloading
                       ? 'RLD'
                       : `${String(hud.ammoInMag).padStart(2, '0')}`}
                     {!hud.isReloading && (
-                      <span className="text-xs text-cyan-200/55">
+                      <span className="text-[10px] text-cyan-200/55 md:text-xs">
                         /{hud.ammoReserve[hud.activeAmmoId]}
                       </span>
                     )}
                   </div>
                 ) : null}
-                <div className="mt-0.5 font-mono text-[10px] font-bold tabular-nums text-amber-300">
+                <div className="mt-0.5 font-mono text-[9px] font-bold tabular-nums text-amber-300 md:text-[10px]">
                   {hud.credits} ₡
                 </div>
               </div>
             </div>
 
             {hud.equippedEquipment.ghillie_cloak && (
-              <div className="mt-1.5 font-mono text-[9px] uppercase tracking-[0.14em] text-emerald-300">
+              <div className="mt-1 hidden font-mono text-[9px] uppercase tracking-[0.14em] text-emerald-300 sm:block">
                 ● Ghillie Cloak Active
               </div>
             )}
 
-            {/* Compact 9-Slot Retro Tool Belt */}
-            <div className="mt-2 grid grid-cols-9 gap-1 font-mono text-[9.5px]">
+            {/* Compact 9-Slot Retro Tool Belt (hidden on narrow phones to keep view open) */}
+            <div className="mt-2 hidden grid-cols-9 gap-1 font-mono text-[9.5px] sm:grid">
               {hud.toolbarSlots.map((itemId, idx) => {
                 const slotNum = idx + 1;
                 if (!itemId) {
