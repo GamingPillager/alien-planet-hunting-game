@@ -7,6 +7,7 @@ import {
   SpeciesId,
   VitalOrgan,
 } from '@/lib/game/types';
+import { HarvestXray3D } from './HarvestXray3D';
 
 const ALL_SPECIES: SpeciesId[] = [
   'voidhare',
@@ -314,7 +315,7 @@ export function AnimalGlossary({
           </div>
         ) : (
           <div className="space-y-4">
-            <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-800 pb-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
               <div>
                 <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-cyan-300">
                   {BODY_CLASS_LABELS[cfg.bodyClass] ?? `Class ${cfg.bodyClass}`}
@@ -322,18 +323,48 @@ export function AnimalGlossary({
                 <h2 className="text-xl font-extrabold text-white">{cfg.name}</h2>
                 <div className="text-xs italic text-slate-400">{cfg.scientificName}</div>
               </div>
+
+              {/* Color-Coded Organ Legend matching exact 3D X-ray colors */}
+              <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 rounded-lg border border-slate-800/80 bg-slate-900/60 px-3 py-1.5 font-mono text-[10px]">
+                <span className="flex items-center gap-1.5 font-semibold text-fuchsia-400">
+                  <span className="h-2 w-2 rounded-full bg-fuchsia-500" />
+                  Brain
+                </span>
+                <span className="flex items-center gap-1.5 font-semibold text-rose-400">
+                  <span className="h-2 w-2 rounded-full bg-rose-500" />
+                  Heart
+                </span>
+                <span className="flex items-center gap-1.5 font-semibold text-sky-400">
+                  <span className="h-2 w-2 rounded-full bg-sky-400" />
+                  Lungs / Neck
+                </span>
+                <span className="flex items-center gap-1.5 font-semibold text-sky-200">
+                  <span className="h-2 w-2 rounded-full bg-sky-200" />
+                  Bones (Skull / Spine / Limbs)
+                </span>
+                <span className="flex items-center gap-1.5 font-semibold text-yellow-400">
+                  <span className="h-2 w-2 rounded-full bg-yellow-400" />
+                  Stomach / Intestines
+                </span>
+              </div>
+
               <div className="rounded-lg border border-amber-400/40 bg-amber-950/30 px-3 py-1.5 text-right font-mono text-xs">
                 <div className="text-[9px] uppercase text-amber-200/70">Base Trophy</div>
                 <div className="font-bold text-amber-300">{cfg.baseCredits} ₡</div>
               </div>
             </div>
 
-            {/* Organ & Skeleton X-Ray Diagram */}
+            {/* Interactive 3D Organ & Skeleton X-Ray Viewer (no bullet trajectory) */}
             <div>
-              <div className="mb-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-cyan-300">
-                Vital Organs &amp; Skeleton Diagram
+              <div className="mb-1.5 flex items-center justify-between font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-cyan-300">
+                <span>Interactive 3D Organs &amp; Skeleton</span>
+                <span className="text-[9px] font-normal text-slate-400">
+                  Drag to Rotate • Scroll to Zoom
+                </span>
               </div>
-              <AnatomyDiagramSvg speciesId={selectedId} />
+              <div className="overflow-hidden rounded-xl border border-cyan-500/30 bg-[#030a14]">
+                <HarvestXray3D speciesId={selectedId} hideShot />
+              </div>
             </div>
 
             <p className="text-xs text-slate-300">{cfg.description}</p>

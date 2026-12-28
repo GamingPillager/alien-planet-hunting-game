@@ -130,6 +130,9 @@ export class HuntingGameEngine {
 
   private viewModels: Record<WeaponId, THREE.Group>;
   private weaponMount = new THREE.Group();
+  private muzzleFlashGroup = new THREE.Group();
+  private muzzleFlashLight = new THREE.PointLight(0xffb454, 0, 14, 2);
+  private muzzleFlashTimer = 0;
 
   // Player state
   private playerX = OUTPOST_POS.x + 8;
@@ -154,11 +157,15 @@ export class HuntingGameEngine {
   private isLocked = false;
   private isAiming = false;
   private isHoldingBreath = false;
+  private scopeZoomHigh = false; // false = 6x (24° FOV), true = 10x (14° FOV)
   private fireCooldown = 0;
   private isReloading = false;
   private reloadTimer = 0;
   private reloadDuration = 1.0;
   private recoilKick = 0;
+  private recoilPitch = 0;
+  private recoilYaw = 0;
+  private recoilRotX = 0;
 
   // World simulation
   private simTime = 0;
@@ -169,6 +176,7 @@ export class HuntingGameEngine {
   private thunderTimer = 14;
   private windAngle = 0.65;
   private windSpeed = 3.2;
+  private shadowFrameCounter = 0;
 
   // Progression & Inventory
   private credits = 450;
@@ -284,6 +292,8 @@ export class HuntingGameEngine {
     this.renderer.setSize(w, h);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
     container.appendChild(this.renderer.domElement);
@@ -322,6 +332,38 @@ export class HuntingGameEngine {
       this.viewModels[key].visible = key === this.activeWeaponId;
       this.weaponMount.add(this.viewModels[key]);
     }
+
+    // Dynamic 3D Muzzle Flash (incandescent core + crossed star flare + forward cone + transient light)
+    const flashCoreMat = new THREE.MeshBasicMaterial({
+      color: 0xfff7d6,
+      transparent: true,
+      opacity: 0.95,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const flashFlareMat = new THREE.MeshBasicMaterial({
+      color: 0xffa63a,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const flashCore = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 6), flashCoreMat);
+    this.muzzleFlashGroup.add(flashCore);
+    const flashCone = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.28, 7), flashFlareMat);
+    flashCone.rotation.x = -Math.PI / 2;
+    flashCone.position.z = -0.14;
+    this.muzzleFlashGroup.add(flashCone);
+    for (let i = 0; i < 3; i++) {
+      const fin = new THREE.Mesh(new THREE.PlaneGeometry(0.26, 0.065), flashFlareMat);
+      fin.rotation.z = (i * Math.PI) / 3;
+      this.muzzleFlashGroup.add(fin);
+    }
+    this.muzzleFlashGroup.visible = false;
+    this.weaponMount.add(this.muzzleFlashGroup);
+    this.muzzleFlashLight.position.set(0.06, -0.04, -0.95);
+    this.camera.add(this.muzzleFlashLight);
 
     // Snap player exactly to terrain at spawn, or auto-load prior expedition save
     this.playerY = getTerrainHeight(this.playerX, this.playerZ);
@@ -462,6 +504,29 @@ export class HuntingGameEngine {
     } catch {
       return null;
     }
+  }
+
+  public fastTravelToCamp(): void {
+    this.activeTreeStandId = null;
+    this.isSeatedInChair = false;
+    this.isSwimming = false;
+    this.isAiming = false;
+    this.isHoldingBreath = false;
+    this.verticalVel = 0;
+    this.playerX = OUTPOST_POS.x;
+    this.playerZ = OUTPOST_POS.z;
+    this.playerY = getTerrainHeight(this.playerX, this.playerZ);
+    // Face directly toward the tent doorway so the player looks straight out
+    const dx = this.world.tentDoorPos.x - OUTPOST_POS.x;
+    const dz = this.world.tentDoorPos.z - OUTPOST_POS.z;
+    this.yaw = Math.atan2(-dx, -dz);
+    this.pitch = 0;
+    this.world.setTentFlapsOpen(true);
+    this.isGrounded = true;
+    this.audio.playChime(620);
+    this.showBanner('Fast Traveled to Outpost Camp', 2.4);
+    this.saveGame(true);
+    this.emitHud();
   }
 
   public saveGame(silent = false): SaveSummary | null {
@@ -921,7 +986,7 @@ export class HuntingGameEngine {
         const merged: Keybindings = { ...DEFAULT_KEYBINDINGS };
         for (const action of Object.keys(DEFAULT_KEYBINDINGS) as KeybindAction[]) {
           const val = (parsed.keybindings as Partial<Keybindings>)[action];
-          if (typeof val === 'string' && val.length > 0) {
+          if (typeof val === 'string') {
             merged[action] = val;
           }
         }
@@ -1002,7 +1067,7 @@ export class HuntingGameEngine {
       const merged: Keybindings = { ...this.settings.keybindings };
       for (const action of Object.keys(DEFAULT_KEYBINDINGS) as KeybindAction[]) {
         const val = next.keybindings[action];
-        if (typeof val === 'string' && val.length > 0) {
+        if (typeof val === 'string') {
           merged[action] = val;
         }
       }
@@ -1288,7 +1353,32 @@ export class HuntingGameEngine {
 
   private onWheel = (e: WheelEvent): void => {
     if (!this.isLocked) return;
-    this.cycleGear(e.deltaY > 0 ? 1 : -1);
+    // Variable 6x / 10x scope zoom when aiming through a rifle/weapon scope
+    if (this.isAiming && this.activeWeaponId && this.activeWeaponId !== 'binoculars') {
+      const eff = getEffectiveWeaponStats(
+        this.activeWeaponId,
+        this.weaponAttachments[this.activeWeaponId]
+      );
+      if (eff.hasScopeOverlay && eff.adsFovHigh !== null && eff.zoomLabelHigh) {
+        const wantHigh = e.deltaY < 0;
+        if (wantHigh !== this.scopeZoomHigh) {
+          this.scopeZoomHigh = wantHigh;
+          this.showBanner(
+            `Scope Zoom: ${this.scopeZoomHigh ? eff.zoomLabelHigh : eff.zoomLabelLow}`,
+            1.4
+          );
+        }
+        return;
+      }
+    }
+    const wheelCode = e.deltaY < 0 ? 'WheelUp' : e.deltaY > 0 ? 'WheelDown' : '';
+    if (!wheelCode) return;
+    const kb = this.settings.keybindings;
+    if (kb.nextSlot === wheelCode) {
+      this.cycleGear(1);
+    } else if (kb.prevSlot === wheelCode) {
+      this.cycleGear(-1);
+    }
   };
 
   private onKeyDown = (e: KeyboardEvent): void => {
@@ -1378,6 +1468,10 @@ export class HuntingGameEngine {
       this.startReload();
     } else if (code === kb.swapAmmo) {
       this.cycleAmmoForActiveWeapon();
+    } else if (code && code === kb.prevSlot) {
+      this.cycleGear(-1);
+    } else if (code && code === kb.nextSlot) {
+      this.cycleGear(1);
     } else if (code === kb.shop) {
       this.releasePointerLock();
       this.callbacks.onOpenMenu('shop');
@@ -1626,7 +1720,28 @@ export class HuntingGameEngine {
 
     this.magAmmo[this.activeWeaponId]--;
     this.fireCooldown = def.fireRate;
-    this.recoilKick = this.activeWeaponId === 'solstice_bow' ? 0.04 * drawFactor : 0.11;
+
+    // Caliber-scaled firearm recoil (camera + weapon kick), which springs smoothly back to original aim
+    const stanceMul = this.stance === 'prone' ? 0.72 : this.stance === 'crouching' ? 0.86 : 1.0;
+    const breathMul = this.isHoldingBreath ? 0.8 : 1.0;
+    const stability = stanceMul * breathMul;
+    if (this.activeWeaponId === 'solstice_bow') {
+      this.recoilKick = 0.035 * drawFactor;
+      this.recoilPitch += 0.008 * drawFactor * stability;
+      this.recoilRotX += 0.025 * drawFactor;
+    } else {
+      const cal = def.caliberClass;
+      const isHandgun = this.activeWeaponId === 'obsidian_magnum';
+      const basePitch = cal >= 5 ? 0.088 : cal === 4 ? 0.062 : cal === 3 ? 0.052 : 0.032;
+      const baseZ = cal >= 5 ? 0.16 : cal === 4 ? 0.125 : cal === 3 ? 0.105 : 0.07;
+      const baseRotX = cal >= 5 ? 0.19 : cal === 4 ? 0.14 : cal === 3 ? 0.12 : 0.08;
+      const sideKick = (Math.random() - 0.5) * 2 * (isHandgun ? 0.014 : cal >= 5 ? 0.012 : 0.008);
+
+      this.recoilKick = Math.min(0.24, this.recoilKick + baseZ * (isHandgun ? 1.08 : 1.0));
+      this.recoilPitch = Math.min(0.22, this.recoilPitch + basePitch * (isHandgun ? 1.32 : 1.0) * stability);
+      this.recoilYaw = THREE.MathUtils.clamp(this.recoilYaw + sideKick * stability, -0.05, 0.05);
+      this.recoilRotX = Math.min(0.36, this.recoilRotX + baseRotX * (isHandgun ? 1.6 : 1.0));
+    }
 
     const ammoId = this.activeAmmoByWeapon[this.activeWeaponId];
     const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
@@ -1640,6 +1755,20 @@ export class HuntingGameEngine {
       penetration: eff.penetration * drawFactor * bowEffMul,
     });
     this.audio.playWeaponFire(this.activeWeaponId);
+    if (this.activeWeaponId !== 'solstice_bow') {
+      const isHeavy = this.activeWeaponId === 'thumper_carbine';
+      const isHandgun = this.activeWeaponId === 'obsidian_magnum';
+      const tipX = 0;
+      const tipY = isHandgun ? 0.042 : 0.027;
+      const tipZ = isHandgun ? -0.42 : isHeavy ? -0.64 : -0.82;
+      const fScale = (isHeavy ? 1.35 : isHandgun ? 0.92 : 1.05) * (0.88 + Math.random() * 0.28);
+      this.muzzleFlashGroup.position.set(tipX, tipY, tipZ);
+      this.muzzleFlashGroup.rotation.z = Math.random() * Math.PI * 2;
+      this.muzzleFlashGroup.scale.set(fScale, fScale, fScale * (0.9 + Math.random() * 0.35));
+      this.muzzleFlashGroup.visible = true;
+      this.muzzleFlashLight.intensity = isHeavy ? 6.5 : 5.0;
+      this.muzzleFlashTimer = 0.065;
+    }
     this.fauna.notifyGunshot(this.playerX, this.playerZ, eff.soundRadius);
 
     if (this.magAmmo[this.activeWeaponId] === 0) {
@@ -2013,12 +2142,8 @@ export class HuntingGameEngine {
       return;
     }
 
-    // 4.6. Camp Chair sit-down interaction (when near tactical chair & not swimming)
-    const chairDist = Math.hypot(
-      this.playerX - this.world.campChair.x,
-      this.playerZ - this.world.campChair.z
-    );
-    if (chairDist < 2.15 && !this.isSwimming) {
+    // 4.6. Camp Chair sit-down interaction (only when near tactical chair AND looking near it)
+    if (this.isLookingAtCampChair() && !this.isSwimming) {
       this.isSeatedInChair = true;
       this.stance = 'standing';
       this.playerX = this.world.campChair.x;
@@ -2128,6 +2253,7 @@ export class HuntingGameEngine {
       creditsEarned,
       xpEarned,
       killedByPredator: a.killedByPredator,
+      wounds: a.wounds.map((w) => ({ ...w, organsHit: [...w.organsHit] })),
     };
 
     this.callbacks.onHarvestOpened(report);
@@ -2402,6 +2528,20 @@ export class HuntingGameEngine {
     this.emitHud();
   }
 
+  private isLookingAtCampChair(): boolean {
+    const chair = this.world.campChair;
+    const dist = Math.hypot(this.playerX - chair.x, this.playerZ - chair.z);
+    if (dist >= 2.4) return false;
+    const chairY = getTerrainHeight(chair.x, chair.z) + 0.52;
+    const toChair = new THREE.Vector3(
+      chair.x - this.camera.position.x,
+      chairY - this.camera.position.y,
+      chair.z - this.camera.position.z
+    ).normalize();
+    const camDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    return camDir.dot(toChair) >= 0.72;
+  }
+
   private isNearOutpost(): boolean {
     return (
       Math.hypot(this.playerX - OUTPOST_POS.x, this.playerZ - OUTPOST_POS.z) < 11.5
@@ -2668,6 +2808,29 @@ export class HuntingGameEngine {
           const dirX = hitAnimal ? Math.sin(hitAnimal.yaw) : 0;
           const dirZ = hitAnimal ? Math.cos(hitAnimal.yaw) : 1;
 
+          // Capture exact projectile entry point & incoming direction in the animal's local root space!
+          let woundMeta:
+            | {
+                organsHit: VitalOrgan[];
+                localEntry: { x: number; y: number; z: number };
+                localDir: { x: number; y: number; z: number };
+                overPenetrated: boolean;
+              }
+            | undefined;
+          if (hitAnimal) {
+            hitAnimal.root.updateMatrixWorld(true);
+            const localEntryVec = hitAnimal.root.worldToLocal(hit.entryPoint.clone());
+            const invRootQuat = new THREE.Quaternion();
+            hitAnimal.root.getWorldQuaternion(invRootQuat).invert();
+            const localDirVec = hit.incomingDir.clone().applyQuaternion(invRootQuat).normalize();
+            woundMeta = {
+              organsHit: hit.organsHit,
+              localEntry: { x: localEntryVec.x, y: localEntryVec.y, z: localEntryVec.z },
+              localDir: { x: localDirVec.x, y: localDirVec.y, z: localDirVec.z },
+              overPenetrated: hit.overPenetrated,
+            };
+          }
+
           const res = this.fauna.applyDamage(
             hit.animalId,
             hit.organ,
@@ -2677,7 +2840,9 @@ export class HuntingGameEngine {
             hit.weaponName,
             hit.ammoName,
             hit.distance,
-            hit.caliberClass
+            hit.caliberClass,
+            { x: this.playerX, z: this.playerZ },
+            woundMeta
           );
 
           // Spawn impact blood splatter right below where the animal was shot, sized by lethality
@@ -2722,6 +2887,12 @@ export class HuntingGameEngine {
         },
         (animalId) => this.fauna.getById(animalId)?.speciesId
       );
+    }
+
+    // Throttle shadow map re-renders to every 2nd frame (sun moves on a 2h cycle)
+    this.shadowFrameCounter++;
+    if ((this.shadowFrameCounter & 1) === 0) {
+      this.renderer.shadowMap.needsUpdate = true;
     }
 
     // Render 3D scene -> offscreen target -> PS2/PS3 Light Dithering quad -> Screen!
@@ -3049,7 +3220,12 @@ export class HuntingGameEngine {
       this.playerY + this.eyeHeight + bobY,
       this.playerZ
     );
-    this.camera.rotation.set(this.pitch + swayY, this.yaw + swayX, 0, 'YXZ');
+    this.camera.rotation.set(
+      this.pitch + swayY + this.recoilPitch,
+      this.yaw + swayX + this.recoilYaw,
+      0,
+      'YXZ'
+    );
   }
 
   private updateWeapons(dt: number): void {
@@ -3112,7 +3288,25 @@ export class HuntingGameEngine {
       );
     }
 
-    this.recoilKick = THREE.MathUtils.lerp(this.recoilKick, 0, Math.min(1, dt * 12));
+    this.recoilKick = THREE.MathUtils.lerp(this.recoilKick, 0, Math.min(1, dt * 11));
+    this.recoilPitch = THREE.MathUtils.lerp(this.recoilPitch, 0, Math.min(1, dt * 6.5));
+    this.recoilYaw = THREE.MathUtils.lerp(this.recoilYaw, 0, Math.min(1, dt * 7.5));
+    this.recoilRotX = THREE.MathUtils.lerp(this.recoilRotX, 0, Math.min(1, dt * 9.5));
+    if (Math.abs(this.recoilPitch) < 0.0002) this.recoilPitch = 0;
+    if (Math.abs(this.recoilYaw) < 0.0002) this.recoilYaw = 0;
+    if (Math.abs(this.recoilRotX) < 0.0004) this.recoilRotX = 0;
+    this.weaponMount.rotation.x = this.recoilRotX;
+
+    if (this.muzzleFlashTimer > 0) {
+      this.muzzleFlashTimer = Math.max(0, this.muzzleFlashTimer - dt);
+      const frac = this.muzzleFlashTimer / 0.065;
+      this.muzzleFlashLight.intensity = 5.5 * frac;
+      this.muzzleFlashGroup.scale.multiplyScalar(0.94 + frac * 0.06);
+      if (this.muzzleFlashTimer <= 0) {
+        this.muzzleFlashGroup.visible = false;
+        this.muzzleFlashLight.intensity = 0;
+      }
+    }
 
     const eff = this.activeWeaponId
       ? getEffectiveWeaponStats(
@@ -3120,7 +3314,15 @@ export class HuntingGameEngine {
           this.weaponAttachments[this.activeWeaponId]
         )
       : null;
-    const targetFov = this.isAiming && eff ? eff.adsFov : 72;
+    const targetFov =
+      this.isAiming && eff
+        ? eff.hasScopeOverlay &&
+          this.activeWeaponId !== 'binoculars' &&
+          eff.adsFovHigh !== null &&
+          this.scopeZoomHigh
+          ? eff.adsFovHigh
+          : eff.adsFov
+        : 72;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, dt * 12));
       this.camera.updateProjectionMatrix();
@@ -3268,6 +3470,13 @@ export class HuntingGameEngine {
       deployedStandCount: this.deployedStands.size,
       isAiming: this.isAiming,
       isHoldingBreath: this.isHoldingBreath,
+      scopeZoomHigh: this.scopeZoomHigh,
+      scopeZoomLabel:
+        activeEff && activeEff.hasScopeOverlay
+          ? activeEff.adsFovHigh !== null && activeEff.zoomLabelHigh
+            ? `${this.scopeZoomHigh ? activeEff.zoomLabelHigh : activeEff.zoomLabelLow} BALLISTIC • [SCROLL]`
+            : `${activeEff.zoomLabelLow} BALLISTIC`
+          : undefined,
       isReloading: this.isReloading,
       isDrawingBow: this.isDrawingBow,
       bowDrawProgress: this.bowDrawProgress,
@@ -3296,10 +3505,7 @@ export class HuntingGameEngine {
         ? 'stand'
         : !this.isSwimming &&
             !this.activeTreeStandId &&
-            Math.hypot(
-              this.playerX - this.world.campChair.x,
-              this.playerZ - this.world.campChair.z
-            ) < 2.15
+            this.isLookingAtCampChair()
           ? 'sit'
           : null,
       nearOutpost: this.isNearOutpost(),

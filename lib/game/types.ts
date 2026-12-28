@@ -18,6 +18,8 @@ export type KeybindAction =
   | 'packStand'
   | 'reload'
   | 'swapAmmo'
+  | 'prevSlot'
+  | 'nextSlot'
   | 'holster'
   | 'binoculars'
   | 'inventory'
@@ -43,6 +45,8 @@ export const DEFAULT_KEYBINDINGS: Keybindings = {
   packStand: 'KeyG',
   reload: 'KeyT',
   swapAmmo: 'KeyQ',
+  prevSlot: '',
+  nextSlot: '',
   holster: 'KeyH',
   binoculars: 'KeyV',
   inventory: 'Tab',
@@ -84,6 +88,8 @@ export const KEYBIND_CATEGORIES: {
       { id: 'packStand', label: 'Pack Nearby Tree Stand' },
       { id: 'reload', label: 'Reload Weapon' },
       { id: 'swapAmmo', label: 'Swap Ammo Type' },
+      { id: 'prevSlot', label: 'Previous Weapon / Gear' },
+      { id: 'nextSlot', label: 'Next Weapon / Gear' },
       { id: 'holster', label: 'Holster Weapon' },
       { id: 'binoculars', label: 'Quick Binoculars' },
     ],
@@ -143,6 +149,10 @@ export function formatKeyCode(code: string): string {
       return '[';
     case 'BracketRight':
       return ']';
+    case 'WheelUp':
+      return 'Wheel ↑';
+    case 'WheelDown':
+      return 'Wheel ↓';
     case 'Backslash':
       return '\\';
     case 'Semicolon':
@@ -317,8 +327,14 @@ export type AttachmentSlot = 'optic' | 'barrel' | 'magazine';
 
 export type AttachmentId =
   | 'scope_6x'
+  | 'scope_12x16x'
+  | 'pistol_scope_4x'
   | 'reflex_holo'
   | 'bow_pin_sight'
+  | 'bow_sight_pro'
+  | 'bow_sight_3x'
+  | 'bow_sight_4x'
+  | 'bow_sight_5x'
   | 'suppressor_ti'
   | 'fluted_barrel'
   | 'gyro_stabilizer'
@@ -342,6 +358,9 @@ export interface AttachmentDef {
   windDriftMul?: number;
   swayMul?: number;
   adsFovOverride?: number;
+  adsFovHighOverride?: number;
+  zoomLabelLow?: string;
+  zoomLabelHigh?: string;
   grantsScopeOverlay?: boolean;
   statSummary: string;
   description: string;
@@ -441,6 +460,7 @@ export interface SpeciesConfig {
   walkSpeed: number;
   runSpeed: number;
   sightRange: number;
+  visionConeDeg: number; // full front field-of-view cone angle in degrees (clear weather)
   hearingRange: number;
   smellRange: number;
   fleeDistance: number;
@@ -485,6 +505,20 @@ export interface TrackNode {
 
 export type TrophyMedal = 'Bronze' | 'Silver' | 'Gold' | 'Diamond';
 
+export interface WoundRecord {
+  organ: VitalOrgan;
+  organsHit: VitalOrgan[];
+  lethality: WoundLethality;
+  weaponName: string;
+  ammoName: string;
+  distance: number;
+  /** Exact projectile entry point in the animal's local root space */
+  localEntry: { x: number; y: number; z: number };
+  /** Exact normalized incoming projectile direction in the animal's local root space */
+  localDir: { x: number; y: number; z: number };
+  overPenetrated: boolean;
+}
+
 export interface HarvestReport {
   animalId: string;
   speciesId: SpeciesId;
@@ -502,6 +536,7 @@ export interface HarvestReport {
   creditsEarned: number;
   xpEarned: number;
   killedByPredator: boolean;
+  wounds?: WoundRecord[];
 }
 
 export interface FocusedTrackPrompt {
@@ -585,6 +620,8 @@ export interface HUDState {
   deployedStandCount: number;
   isAiming: boolean;
   isHoldingBreath: boolean;
+  scopeZoomHigh: boolean; // false = base zoom, true = high variable zoom
+  scopeZoomLabel?: string;
   isReloading: boolean;
   isDrawingBow: boolean;
   bowDrawProgress: number; // 0..1

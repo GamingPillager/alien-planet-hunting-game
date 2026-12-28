@@ -45,8 +45,8 @@ import {
   getFirstConnectedGamepad,
   isGamepadButtonDown,
 } from '@/lib/game/gamepad';
-import { AnatomyDiagramSvg } from './AnimalGlossary';
 import { CrosshairSvg, ScopeReticleSvg } from './CrosshairGraphic';
+import { HarvestXray3D } from './HarvestXray3D';
 import {
   AmmoIllustration,
   EquipmentIllustration,
@@ -502,7 +502,17 @@ export function InventoryModal({
     e.stopPropagation();
     const payload = parseDragData(e as React.DragEvent<HTMLElement>);
     if (payload) {
-      if (typeof payload.fromSlot === 'number') {
+      const targetItem = hud.toolbarSlots[targetSlot];
+      const isAmmoDrop = payload.itemId in AMMO_DEFS;
+      const targetIsWeapon = targetItem !== null && targetItem in WEAPON_DEFS;
+
+      if (isAmmoDrop && targetIsWeapon) {
+        const wId = targetItem as WeaponId;
+        const aId = payload.itemId as AmmoTypeId;
+        if (WEAPON_DEFS[wId].allowedAmmo.includes(aId)) {
+          onEquipAmmo(wId, aId);
+        }
+      } else if (typeof payload.fromSlot === 'number') {
         onSwapSlots(payload.fromSlot, targetSlot);
       } else {
         onAssignSlot(targetSlot, payload.itemId);
@@ -1504,6 +1514,12 @@ export function HarvestModal({
   interactKeyCode?: string;
   onCollect: () => void;
 }) {
+  const wounds = report.wounds ?? [];
+  const [selectedHitIdx, setSelectedHitIdx] = React.useState(() =>
+    wounds.length > 0 ? wounds.length - 1 : 0
+  );
+  const activeWound = wounds[selectedHitIdx] ?? null;
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.code === interactKeyCode || e.code === 'Enter' || e.code === 'Escape') {
@@ -1515,89 +1531,216 @@ export function HarvestModal({
     return () => window.removeEventListener('keydown', onKey);
   }, [onCollect, interactKeyCode]);
 
-  const medalColors: Record<HarvestReport['medal'], string> = {
-    Diamond: 'text-cyan-300 border-cyan-400/60 bg-cyan-950/70',
-    Gold: 'text-amber-300 border-amber-400/60 bg-amber-950/70',
-    Silver: 'text-slate-200 border-slate-400/60 bg-slate-800/70',
-    Bronze: 'text-orange-300 border-orange-500/60 bg-orange-950/70',
+  const medalRingColors: Record<HarvestReport['medal'], string> = {
+    Diamond: 'border-cyan-300 text-cyan-200 shadow-[0_0_24px_rgba(34,211,238,0.4)]',
+    Gold: 'border-amber-300 text-amber-200 shadow-[0_0_24px_rgba(251,191,36,0.38)]',
+    Silver: 'border-slate-300 text-slate-100 shadow-[0_0_20px_rgba(203,213,225,0.28)]',
+    Bronze: 'border-orange-400 text-orange-200 shadow-[0_0_20px_rgba(251,146,60,0.3)]',
   };
+  const spCfg = SPECIES_CONFIGS[report.speciesId];
 
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md">
-      <div className="w-full max-w-xl rounded-2xl border border-amber-400/50 bg-slate-900 p-6 text-slate-100 shadow-2xl">
-        <div className="mb-3 flex items-center justify-between">
+    <div className="fixed inset-0 z-30 flex items-stretch bg-[#030a12]/55 backdrop-blur-[3px]">
+      <div className="grid h-full w-full grid-cols-1 lg:grid-cols-12">
+        {/* LEFT PANEL: Species Info, Trophy Medal & Rewards */}
+        <div className="flex flex-col justify-between border-r border-slate-200/15 bg-gradient-to-b from-[#0f172a]/80 via-[#09121f]/82 to-[#060d18]/88 p-6 backdrop-blur-md lg:col-span-3">
           <div>
-            <div className="text-xs uppercase tracking-widest text-amber-300">
-              Trophy Harvested
-            </div>
-            <h2 className="text-2xl font-bold text-white">
+            <h2 className="text-3xl font-black uppercase tracking-wide text-white">
               {report.speciesName}
             </h2>
-            <div className="text-xs text-slate-400">
-              {report.isMale ? 'Male' : 'Female'} • {report.weightKg} kg
+            <div className="mt-1 inline-flex items-center gap-1.5 rounded border border-emerald-400/50 bg-emerald-950/60 px-2 py-0.5 font-mono text-[11px] font-bold uppercase text-emerald-300">
+              <span>Class {spCfg.bodyClass}</span>
+              <span className="text-slate-400">•</span>
+              <span>{spCfg.role}</span>
+            </div>
+
+            <div className="mt-6 space-y-2.5 border-t border-white/10 pt-4 font-mono text-xs">
+              {[
+                ['GENDER', report.isMale ? 'MALE' : 'FEMALE'],
+                ['WEIGHT', `${report.weightKg} KG`],
+                ['FUR / HIDE', 'COMMON'],
+                ['SHOTS LANDED', wounds.length > 0 ? String(wounds.length) : report.killedByPredator ? '0' : '1'],
+                ['LETHALITY', report.killedByPredator ? 'PREDATOR KILL' : LETHALITY_DISPLAY_NAMES[report.lethality].toUpperCase()],
+                ['TROPHY ORGANS', report.speciesId === 'sporewalker' ? 'ANTLERS / SKULL' : report.speciesId === 'gloomboar' ? 'TUSKS / SKULL' : 'SKULL'],
+              ].map(([k, v]) => (
+                <div key={k} className="flex items-center justify-between border-b border-white/5 pb-1">
+                  <span className="text-slate-400">{k}</span>
+                  <span className="font-bold text-emerald-300">{v}</span>
+                </div>
+              ))}
+            </div>
+
+            {/* Diamond-rotated Trophy Medal Badge */}
+            <div className="mt-8 flex items-center gap-5">
+              <div className="flex flex-col items-center">
+                <div
+                  className={`flex h-16 w-16 rotate-45 items-center justify-center rounded-sm border-2 bg-slate-950/80 ${medalRingColors[report.medal]}`}
+                >
+                  <span className="-rotate-45 font-mono text-lg font-black">
+                    {report.medal.charAt(0)}
+                  </span>
+                </div>
+                <span className="mt-3 font-mono text-xs font-extrabold uppercase tracking-[0.18em] text-white">
+                  {report.medal}
+                </span>
+              </div>
+              <div className="space-y-1 font-mono text-xs">
+                <div className="flex items-center justify-between gap-6">
+                  <span className="text-slate-400">TROPHY RATING</span>
+                  <span className="font-bold text-emerald-300">{report.trophyScore}</span>
+                </div>
+                <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                  Ethical Harvest Check Passed
+                </div>
+              </div>
             </div>
           </div>
-          <div
-            className={`rounded-xl border px-4 py-2 text-center ${medalColors[report.medal]}`}
-          >
-            <div className="text-xs uppercase">Medal</div>
-            <div className="text-lg font-extrabold">{report.medal}</div>
-            <div className="text-[11px]">Score: {report.trophyScore}</div>
+
+          {/* Bottom Rewards Strip */}
+          <div className="mt-6 grid grid-cols-3 gap-2 border-t border-white/15 pt-4 font-mono">
+            <div>
+              <div className="text-[10px] uppercase text-slate-400">XP</div>
+              <div className="text-lg font-extrabold text-emerald-300">+{report.xpEarned}</div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase text-slate-400">Cash</div>
+              <div className="text-lg font-extrabold text-amber-300">+{report.creditsEarned}₡</div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase text-slate-400">Score</div>
+              <div className="text-lg font-extrabold text-cyan-200">{report.trophyScore}</div>
+            </div>
           </div>
         </div>
 
-        {/* Anatomical Hit Diagram */}
-        <div className="mb-3 overflow-hidden rounded-xl border border-cyan-500/30">
-          <AnatomyDiagramSvg
-            speciesId={report.speciesId}
-            highlightOrgan={report.killedByPredator ? undefined : report.hitOrgan}
-            compact
-          />
-        </div>
-
-        <div className="mb-4 grid grid-cols-2 gap-2.5 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 text-xs">
-          <div>
-            <span className="text-slate-400">Where Hit &amp; Lethality:</span>
-            <div className="font-bold text-rose-300">
-              {report.killedByPredator ? 'Predator Kill' : ORGAN_DISPLAY_NAMES[report.hitOrgan]}
-            </div>
-            <div className="text-[11px] font-semibold text-amber-300">
-              {report.killedByPredator
-                ? 'Predator Takedown'
-                : LETHALITY_DISPLAY_NAMES[report.lethality]}
-            </div>
+        {/* CENTER PANEL: Interactable 1:1 3D Holographic X-Ray Viewer */}
+        <div className="relative flex flex-col items-center justify-center p-4 lg:col-span-6">
+          <div className="pointer-events-none mb-2 rounded-full border border-cyan-400/35 bg-[#040d18]/75 px-4 py-1 font-mono text-[10px] uppercase tracking-[0.16em] text-cyan-200 backdrop-blur-sm">
+            Drag to Rotate 3D X-Ray • Scroll to Zoom
           </div>
-          <div>
-            <span className="text-slate-400">Shot Distance:</span>
-            <div className="font-bold text-cyan-200">
-              {report.killedByPredator ? '—' : `${report.shotDistance} m`}
-            </div>
+          <div className="w-full max-w-[600px]">
+            <HarvestXray3D
+              speciesId={report.speciesId}
+              isMale={report.isMale}
+              hitOrgan={report.hitOrgan}
+              wounds={wounds}
+              activeWoundIndex={selectedHitIdx}
+              killedByPredator={report.killedByPredator}
+            />
           </div>
-          <div>
-            <span className="text-slate-400">Weapon / Method:</span>
-            <div className="font-semibold text-white">{report.weaponName}</div>
-          </div>
-          <div>
-            <span className="text-slate-400">Ammo:</span>
-            <div className="font-semibold text-white">{report.ammoName}</div>
+          <div className="pointer-events-none mt-2 flex flex-wrap justify-center gap-4 font-mono text-[10px] uppercase tracking-wider text-cyan-100/80">
+            <span className="flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-full bg-rose-500 shadow-[0_0_8px_#f43f5e]" />
+              Struck Organ
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-full bg-amber-300" />
+              Exact Entry Point
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="h-0.5 w-4 bg-white" />
+              Shot Trajectory
+            </span>
           </div>
         </div>
 
-        <div className="mb-4 flex items-center justify-between rounded-xl border border-emerald-500/30 bg-emerald-950/30 px-4 py-2.5 text-sm">
-          <span className="font-semibold text-emerald-300">
-            +{report.creditsEarned} ₡ Value
-          </span>
-          <span className="font-semibold text-purple-300">
-            +{report.xpEarned} XP
-          </span>
-        </div>
+        {/* RIGHT PANEL: Full Wound History List + Selected Shot Details */}
+        <div className="flex flex-col justify-between border-l border-slate-200/15 bg-gradient-to-b from-[#0f172a]/80 via-[#09121f]/82 to-[#060d18]/88 p-6 backdrop-blur-md lg:col-span-3">
+          <div>
+            <div className="bg-amber-500 px-3 py-1 font-mono text-xs font-black uppercase tracking-wider text-slate-950">
+              Hit #{wounds.length > 0 ? selectedHitIdx + 1 : 1}
+              {wounds.length > 1 ? ` of ${wounds.length}` : ''}
+            </div>
 
-        <button
-          onClick={onCollect}
-          className="w-full rounded-xl bg-amber-500 py-3 text-sm font-bold text-slate-950 shadow-lg hover:bg-amber-400"
-        >
-          [{interactKeyLabel}] Collect Trophy &amp; Resume Hunt
-        </button>
+            <div className="mt-4 space-y-2.5 font-mono text-xs">
+              <div className="flex items-center justify-between border-b border-white/10 pb-1.5">
+                <span className="text-slate-400">WEAPON</span>
+                <span className="font-bold text-emerald-300">
+                  {activeWound ? activeWound.weaponName : report.weaponName}
+                </span>
+              </div>
+              <div className="flex items-center justify-between border-b border-white/10 pb-1.5">
+                <span className="text-slate-400">AMMO</span>
+                <span className="font-bold text-emerald-300">
+                  {activeWound ? activeWound.ammoName : report.ammoName}
+                </span>
+              </div>
+              <div className="flex items-center justify-between border-b border-white/10 pb-1.5">
+                <span className="text-slate-400">DISTANCE</span>
+                <span className="font-bold text-emerald-300">
+                  {report.killedByPredator
+                    ? '—'
+                    : `${activeWound ? activeWound.distance : report.shotDistance} m`}
+                </span>
+              </div>
+              <div className="flex items-center justify-between border-b border-white/10 pb-1.5">
+                <span className="text-slate-400">LETHALITY</span>
+                <span className="font-bold text-amber-300">
+                  {report.killedByPredator
+                    ? 'Predator Kill'
+                    : LETHALITY_DISPLAY_NAMES[
+                        activeWound ? activeWound.lethality : report.lethality
+                      ]}
+                </span>
+              </div>
+              {activeWound && activeWound.overPenetrated && (
+                <div className="text-[10px] font-bold uppercase text-cyan-300">
+                  ● Over-Penetrated (Pass-Through)
+                </div>
+              )}
+            </div>
+
+            {/* Interactive List of EVERY Wound Sustained Until Death */}
+            <div className="mt-5 max-h-[250px] space-y-1.5 overflow-y-auto pr-1">
+              {wounds.length > 0 ? (
+                wounds.map((wd, idx) => {
+                  const isActive = idx === selectedHitIdx;
+                  return (
+                    <button
+                      key={`wd-${idx}`}
+                      type="button"
+                      onClick={() => setSelectedHitIdx(idx)}
+                      className={`flex w-full items-center justify-between border px-3 py-2 text-left font-mono text-[11px] transition ${
+                        isActive
+                          ? 'border-amber-400/85 bg-amber-500/20 text-white'
+                          : 'border-white/10 bg-slate-900/55 text-slate-300 hover:border-cyan-400/45'
+                      }`}
+                    >
+                      <div className="min-w-0 truncate">
+                        <span className="mr-1.5 text-[10px] text-amber-300">#{idx + 1}</span>
+                        <span className="font-bold uppercase">
+                          {ORGAN_DISPLAY_NAMES[wd.organ]}
+                        </span>
+                      </div>
+                      <span className="ml-2 shrink-0 text-[10px] text-slate-300">
+                        {wd.distance}m
+                      </span>
+                    </button>
+                  );
+                })
+              ) : (
+                <div className="flex items-center justify-between border-y border-amber-400/60 bg-amber-500/15 px-3 py-2 font-mono text-xs">
+                  <span className="font-bold uppercase text-amber-200">
+                    {report.killedByPredator
+                      ? 'PREDATOR TAKEDOWN'
+                      : ORGAN_DISPLAY_NAMES[report.hitOrgan]}
+                  </span>
+                  <span className="font-extrabold text-white">100%</span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="mt-6 space-y-2">
+            <button
+              onClick={onCollect}
+              className="flex w-full items-center justify-center gap-2 rounded-lg border border-amber-300/90 bg-amber-500 py-3 font-mono text-sm font-black uppercase tracking-wider text-slate-950 shadow-[0_0_20px_rgba(245,158,11,0.35)] transition hover:bg-amber-400"
+            >
+              <span>[{interactKeyLabel}]</span>
+              <span>Accept &amp; Resume Hunt</span>
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -1700,14 +1843,31 @@ export function SettingsModal({
       });
       setListeningAction(null);
     };
+    const onCaptureWheel = (e: WheelEvent) => {
+      if (!listeningAction || e.deltaY === 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const wheelCode = e.deltaY < 0 ? 'WheelUp' : 'WheelDown';
+      onUpdateSettings({
+        keybindings: {
+          ...settings.keybindings,
+          [listeningAction]: wheelCode,
+        },
+      });
+      setListeningAction(null);
+    };
     window.addEventListener('keydown', onCaptureKey, true);
-    return () => window.removeEventListener('keydown', onCaptureKey, true);
+    window.addEventListener('wheel', onCaptureWheel, { capture: true, passive: false });
+    return () => {
+      window.removeEventListener('keydown', onCaptureKey, true);
+      window.removeEventListener('wheel', onCaptureWheel, true);
+    };
   }, [listeningAction, listeningPadAction, settings.keybindings, onUpdateSettings]);
 
   const keyCounts = React.useMemo(() => {
     const counts = new Map<string, number>();
     for (const code of Object.values(settings.keybindings)) {
-      counts.set(code, (counts.get(code) ?? 0) + 1);
+      if (code) counts.set(code, (counts.get(code) ?? 0) + 1);
     }
     return counts;
   }, [settings.keybindings]);
@@ -2035,26 +2195,47 @@ export function SettingsModal({
                         className="flex items-center justify-between gap-2 rounded-lg bg-slate-900/50 px-2.5 py-1.5"
                       >
                         <span className="text-slate-300">{action.label}</span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setListeningAction(isListening ? null : action.id)
-                          }
-                          title={
-                            isDuplicate
-                              ? 'This key is also bound to another action'
-                              : 'Click to remap'
-                          }
-                          className={`min-w-[84px] rounded-md border px-2.5 py-1 font-mono text-[11px] font-bold transition ${
-                            isListening
-                              ? 'animate-pulse border-amber-400 bg-amber-500/20 text-amber-200'
-                              : isDuplicate
-                                ? 'border-amber-500/70 bg-amber-950/40 text-amber-200 hover:border-amber-400'
-                                : 'border-slate-700 bg-slate-800 text-cyan-200 hover:border-cyan-400 hover:bg-slate-700'
-                          }`}
-                        >
-                          {isListening ? 'Press key...' : formatKeyCode(boundCode)}
-                        </button>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setListeningAction(isListening ? null : action.id)
+                            }
+                            title={
+                              isDuplicate
+                                ? 'This key is also bound to another action'
+                                : 'Click to remap (keyboard or scroll wheel)'
+                            }
+                            className={`min-w-[84px] rounded-md border px-2.5 py-1 font-mono text-[11px] font-bold transition ${
+                              isListening
+                                ? 'animate-pulse border-amber-400 bg-amber-500/20 text-amber-200'
+                                : isDuplicate
+                                  ? 'border-amber-500/70 bg-amber-950/40 text-amber-200 hover:border-amber-400'
+                                  : boundCode
+                                    ? 'border-slate-700 bg-slate-800 text-cyan-200 hover:border-cyan-400 hover:bg-slate-700'
+                                    : 'border-slate-800 bg-slate-900 text-slate-500 hover:border-cyan-400 hover:text-cyan-200'
+                            }`}
+                          >
+                            {isListening ? 'Press key...' : formatKeyCode(boundCode)}
+                          </button>
+                          {(action.id === 'prevSlot' || action.id === 'nextSlot') && boundCode && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateSettings({
+                                  keybindings: {
+                                    ...settings.keybindings,
+                                    [action.id]: '',
+                                  },
+                                })
+                              }
+                              title="Unbind"
+                              className="rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-[10px] text-slate-400 hover:border-rose-500/60 hover:text-rose-300"
+                            >
+                              ✕
+                            </button>
+                          )}
+                        </div>
                       </div>
                     );
                   })}
@@ -2066,7 +2247,7 @@ export function SettingsModal({
           <div className="rounded-xl border border-slate-800/80 bg-slate-950/40 px-4 py-2.5 text-[11px] text-slate-400">
             <span className="font-semibold text-slate-200">Fixed Controls:</span>{' '}
             <span className="font-mono text-white">LMB / RMB</span> Fire &amp; Scope •{' '}
-            <span className="font-mono text-white">Scroll</span> Cycle Gear •{' '}
+            <span className="font-mono text-white">Scroll (Scoped)</span> 6x / 10x Zoom •{' '}
             <span className="font-mono text-white">1–9</span> Tool Belt Slots •{' '}
             <span className="font-mono text-white">ESC</span> Pause / Unpause
           </div>

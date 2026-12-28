@@ -1709,100 +1709,131 @@ export function buildAlienWorld(
     scene.add(runMesh);
   }
 
-  // 5. Need Zone Custom Ground Textures + Glowing Markers (hidden until highlighted via [E]!)
-  const zoneTextures = {
-    feed: createZoneTexture('feed'),
-    drink: createZoneTexture('drink'),
-    sleep: createZoneTexture('sleep'),
-  };
-  const needZoneGroups = new Map<string, THREE.Group>();
+  // 5. Natural Subtle Need Zone Props (NO glowing circles; props highlight softly when interacted with via [E]!)
+  const needZoneHighlightMats = new Map<string, THREE.MeshStandardMaterial[]>();
 
   for (const zone of needZones) {
     const zGroup = new THREE.Group();
-    zGroup.visible = Boolean(zone.discovered);
+    // Natural food/bedding/shore props are always subtly present so players can spot them organically
+    zGroup.visible = true;
     scene.add(zGroup);
-    needZoneGroups.set(zone.id, zGroup);
+    const zoneMats: THREE.MeshStandardMaterial[] = [];
+    needZoneHighlightMats.set(zone.id, zoneMats);
 
-    const zy = getTerrainHeight(zone.x, zone.z);
-    const patchGeo = new THREE.PlaneGeometry(zone.radius * 1.9, zone.radius * 1.9, 6, 6);
-    patchGeo.rotateX(-Math.PI / 2);
-    const pAttr = patchGeo.attributes.position as THREE.BufferAttribute;
-    for (let i = 0; i < pAttr.count; i++) {
-      const wx = zone.x + pAttr.getX(i);
-      const wz = zone.z + pAttr.getZ(i);
-      pAttr.setY(i, getTerrainHeight(wx, wz) - zy + 0.08);
-    }
-    patchGeo.computeVertexNormals();
-
-    const patchMat = new THREE.MeshBasicMaterial({
-      map: zoneTextures[zone.type],
-      transparent: true,
-      depthWrite: false,
-      opacity: 0.92,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-    });
-    const patch = new THREE.Mesh(patchGeo, patchMat);
-    patch.position.set(zone.x, zy, zone.z);
-    zGroup.add(patch);
-
-    // Subtle ecological props matching zone type (grazed stalks / moss cushion / mineral crystals)
-    if (zone.type === 'feed') {
-      const stalkGeo = new THREE.ConeGeometry(0.28, 1.35, 5);
-      const stalkMat = new THREE.MeshStandardMaterial({
-        color: 0x3bd98e,
-        emissive: 0x1d7a4e,
-        emissiveIntensity: 0.65,
+    const makeZoneMat = (color: number, emissive: number): THREE.MeshStandardMaterial => {
+      const m = new THREE.MeshStandardMaterial({
+        color,
+        emissive,
+        emissiveIntensity: zone.discovered ? 0.92 : 0.08,
+        roughness: 0.78,
         flatShading: true,
       });
-      for (let k = 0; k < 7; k++) {
-        const ang = (k / 7) * Math.PI * 2 + rand() * 0.4;
-        const r = 3 + rand() * (zone.radius * 0.55);
-        const sx = zone.x + Math.cos(ang) * r;
-        const sz = zone.z + Math.sin(ang) * r;
-        const sy = getTerrainHeight(sx, sz);
-        const m = new THREE.Mesh(stalkGeo, stalkMat);
-        m.position.set(sx, sy + 0.5, sz);
-        m.rotation.set((rand() - 0.5) * 0.25, rand() * Math.PI, (rand() - 0.5) * 0.25);
-        zGroup.add(m);
+      zoneMats.push(m);
+      return m;
+    };
+
+    if (zone.type === 'feed') {
+      if (zone.speciesHint === 'sporewalker') {
+        // Slightly taller grazing grass clumps for Spore-Walkers (elk/deer)
+        const tallGrassMat = makeZoneMat(0x2d6a4f, 0x34d399);
+        const bladeGeo = new THREE.ConeGeometry(0.11, 1.55, 4);
+        for (let k = 0; k < 14; k++) {
+          const ang = (k / 14) * Math.PI * 2 + rand() * 0.45;
+          const r = 1.5 + rand() * (zone.radius * 0.55);
+          const sx = zone.x + Math.cos(ang) * r;
+          const sz = zone.z + Math.sin(ang) * r;
+          const sy = getTerrainHeight(sx, sz);
+          const m = new THREE.Mesh(bladeGeo, tallGrassMat);
+          m.position.set(sx, sy + 0.65, sz);
+          m.rotation.set((rand() - 0.5) * 0.28, rand() * Math.PI, (rand() - 0.5) * 0.28);
+          zGroup.add(m);
+        }
+      } else if (zone.speciesHint === 'gloomboar') {
+        // Small ground foraging mushrooms for Gloom-Boars (pigs/boars)
+        const stemMat = makeZoneMat(0x6b7280, 0xa855f7);
+        const capMat = makeZoneMat(0x5b3b6e, 0xc084fc);
+        for (let k = 0; k < 9; k++) {
+          const ang = (k / 9) * Math.PI * 2 + rand() * 0.5;
+          const r = 1.2 + rand() * (zone.radius * 0.5);
+          const sx = zone.x + Math.cos(ang) * r;
+          const sz = zone.z + Math.sin(ang) * r;
+          const sy = getTerrainHeight(sx, sz);
+          const sc = 0.7 + rand() * 0.5;
+          const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.06 * sc, 0.09 * sc, 0.36 * sc, 6), stemMat);
+          stem.position.set(sx, sy + 0.16 * sc, sz);
+          zGroup.add(stem);
+          const cap = new THREE.Mesh(
+            new THREE.SphereGeometry(0.24 * sc, 7, 5, 0, Math.PI * 2, 0, Math.PI * 0.58),
+            capMat
+          );
+          cap.position.set(sx, sy + 0.32 * sc, sz);
+          cap.scale.set(1, 0.58, 1);
+          zGroup.add(cap);
+        }
+      } else if (zone.speciesHint === 'voidhare') {
+        // Fallen glowing berries & small forage fruit for Void-Hares (rabbits)
+        const berryMat = makeZoneMat(0x7c3aed, 0x5eff7a);
+        const berryGeo = new THREE.SphereGeometry(0.11, 6, 5);
+        for (let k = 0; k < 14; k++) {
+          const ang = rand() * Math.PI * 2;
+          const r = 0.8 + rand() * (zone.radius * 0.48);
+          const sx = zone.x + Math.cos(ang) * r;
+          const sz = zone.z + Math.sin(ang) * r;
+          const sy = getTerrainHeight(sx, sz);
+          const m = new THREE.Mesh(berryGeo, berryMat);
+          m.position.set(sx, sy + 0.09, sz);
+          zGroup.add(m);
+        }
+      } else {
+        // Subtle scattered bone scraps for predator feeding zones
+        const boneMat = makeZoneMat(0x9ca3af, 0xfda4af);
+        const boneGeo = new THREE.CylinderGeometry(0.045, 0.055, 0.65, 5);
+        for (let k = 0; k < 5; k++) {
+          const ang = rand() * Math.PI * 2;
+          const r = 1.0 + rand() * (zone.radius * 0.42);
+          const sx = zone.x + Math.cos(ang) * r;
+          const sz = zone.z + Math.sin(ang) * r;
+          const sy = getTerrainHeight(sx, sz);
+          const m = new THREE.Mesh(boneGeo, boneMat);
+          m.position.set(sx, sy + 0.05, sz);
+          m.rotation.set(Math.PI / 2, rand() * Math.PI, 0);
+          zGroup.add(m);
+        }
       }
     } else if (zone.type === 'sleep') {
-      const nestGeo = new THREE.DodecahedronGeometry(1.1, 0);
-      nestGeo.scale(1.6, 0.32, 1.3);
-      const nestMat = new THREE.MeshStandardMaterial({
-        color: 0x623b8f,
-        emissive: 0x3b1e63,
-        emissiveIntensity: 0.5,
-        flatShading: true,
-      });
+      // Subtle rustled, flattened grass bedding rings (outward-pressed blades; glow softly after [E])
+      const flatBladeGeo = new THREE.ConeGeometry(0.09, 0.95, 4);
+      const bedGrassMat = makeZoneMat(0x2f5e4e, 0xa855f7);
       for (let k = 0; k < 3; k++) {
-        const ang = (k / 3) * Math.PI * 2;
-        const sx = zone.x + Math.cos(ang) * 4.2;
-        const sz = zone.z + Math.sin(ang) * 4.2;
-        const sy = getTerrainHeight(sx, sz);
-        const m = new THREE.Mesh(nestGeo, nestMat);
-        m.position.set(sx, sy + 0.12, sz);
-        m.rotation.y = rand() * Math.PI;
-        zGroup.add(m);
+        const bedAng = (k / 3) * Math.PI * 2 + rand() * 0.4;
+        const bx = zone.x + Math.cos(bedAng) * 3.8;
+        const bz = zone.z + Math.sin(bedAng) * 3.8;
+        for (let b = 0; b < 12; b++) {
+          const ba = (b / 12) * Math.PI * 2 + rand() * 0.25;
+          const br = 0.65 + rand() * 0.65;
+          const sx = bx + Math.cos(ba) * br;
+          const sz = bz + Math.sin(ba) * br;
+          const sy = getTerrainHeight(sx, sz);
+          const blade = new THREE.Mesh(flatBladeGeo, bedGrassMat);
+          blade.position.set(sx, sy + 0.14, sz);
+          // Press blades nearly flat outward to look rustled & laid upon
+          blade.rotation.set(Math.sin(ba) * 1.18, ba, -Math.cos(ba) * 1.18);
+          zGroup.add(blade);
+        }
       }
     } else {
-      // drink: glowing shoreline mineral crystals
-      const cryGeo = new THREE.OctahedronGeometry(0.55, 0);
-      cryGeo.scale(0.65, 1.8, 0.65);
-      const cryMat = new THREE.MeshStandardMaterial({
-        color: 0x52e8ff,
-        emissive: 0x1ba3c7,
-        emissiveIntensity: 0.75,
-        flatShading: true,
-      });
-      for (let k = 0; k < 4; k++) {
-        const ang = (k / 4) * Math.PI * 2;
-        const sx = zone.x + Math.cos(ang) * 5.0;
-        const sz = zone.z + Math.sin(ang) * 5.0;
-        const sy = getTerrainHeight(sx, sz);
-        const m = new THREE.Mesh(cryGeo, cryMat);
-        m.position.set(sx, sy + 0.35, sz);
-        m.rotation.set((rand() - 0.5) * 0.3, rand() * Math.PI, (rand() - 0.5) * 0.3);
+      // drink: subtle shoreline water reeds / sedges (always near water)
+      const reedGeo = new THREE.ConeGeometry(0.08, 1.25, 4);
+      const reedMat = makeZoneMat(0x2d6d78, 0x38bdf8);
+      for (let k = 0; k < 10; k++) {
+        const ang = (k / 10) * Math.PI * 2 + rand() * 0.4;
+        const r = 1.6 + rand() * 4.5;
+        const sx = zone.x + Math.cos(ang) * r;
+        const sz = zone.z + Math.sin(ang) * r;
+        const sy = Math.max(WATER_LEVEL - 0.1, getTerrainHeight(sx, sz));
+        const m = new THREE.Mesh(reedGeo, reedMat);
+        m.position.set(sx, sy + 0.52, sz);
+        m.rotation.set((rand() - 0.5) * 0.2, rand() * Math.PI, (rand() - 0.5) * 0.2);
         zGroup.add(m);
       }
     }
@@ -2972,24 +3003,340 @@ export function buildAlienWorld(
   radarGroup.add(dishSweepGroup);
   campGroup.add(radarGroup);
 
-  // G) Twin Tripod Floodlight Towers flanking the dome
-  for (const [fx, fz] of [
-    [-4.35, 1.95],
-    [4.15, 2.05],
-  ]) {
-    const pole = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.04, 0.06, 2.75, 6),
-      frameDarkMat
-    );
-    pole.position.set(fx, 1.38, fz);
-    campGroup.add(pole);
+  // G) Twin Industrial Quad-LED Tripod Floodlight Towers flanking the dome (with battery pack & soft volumetric beams)
+  const floodMetalMat = new THREE.MeshStandardMaterial({
+    color: 0x3b424c,
+    metalness: 0.72,
+    roughness: 0.38,
+    flatShading: true,
+  });
+  const floodDarkMat = new THREE.MeshStandardMaterial({
+    color: 0x22272f,
+    metalness: 0.58,
+    roughness: 0.5,
+    flatShading: true,
+  });
+  const floodAmberMat = new THREE.MeshStandardMaterial({
+    color: 0xd97706,
+    emissive: 0x451a03,
+    roughness: 0.55,
+  });
+  const floodLedMat = new THREE.MeshBasicMaterial({ color: 0xe6f7ff });
+  const floodCyanLedMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+  const floodBeamMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    uniforms: {
+      uColor: { value: new THREE.Color(0xbbeaff) },
+      uOpacity: { value: 0.06 },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uColor;
+      uniform float uOpacity;
+      varying vec2 vUv;
+      void main() {
+        // vUv.y = 1.0 at lens tip -> 0.0 near ground (smooth transparent fade!)
+        float fade = pow(smoothstep(0.0, 1.0, vUv.y), 2.2);
+        gl_FragColor = vec4(uColor, uOpacity * fade);
+      }
+    `,
+  });
 
-    const lampHead = new THREE.Mesh(
-      new THREE.BoxGeometry(0.42, 0.22, 0.14),
-      warmLampMat
+  for (const [fx, fz, yaw] of [
+    [-4.35, 1.95, 0.42],
+    [4.15, 2.05, -0.45],
+  ] as [number, number, number][]) {
+    const tower = new THREE.Group();
+    tower.position.set(fx, 0, fz);
+    tower.rotation.y = yaw;
+
+    // 1. Heavy Central Tripod Hub
+    const hub = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.14, 0.16, 0.32, 8),
+      floodDarkMat
     );
-    lampHead.position.set(fx, 2.78, fz);
-    campGroup.add(lampHead);
+    hub.position.y = 0.42;
+    tower.add(hub);
+
+    const baseCollar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.11, 0.13, 0.14, 8),
+      floodMetalMat
+    );
+    baseCollar.position.y = 0.12;
+    tower.add(baseCollar);
+
+    // 2. Three Splayed Armored Tripod Legs with Anchor Pads, Pistons & Amber Hazard Stripes
+    for (let li = 0; li < 3; li++) {
+      const ang = (li / 3) * Math.PI * 2 + 0.52;
+      const legPivot = new THREE.Group();
+      legPivot.rotation.y = ang;
+
+      // Upper armored thigh strut
+      const upperLeg = new THREE.Mesh(
+        new THREE.BoxGeometry(0.14, 0.12, 0.54),
+        floodMetalMat
+      );
+      upperLeg.position.set(0, 0.34, 0.3);
+      upperLeg.rotation.x = 0.52;
+      upperLeg.castShadow = true;
+      legPivot.add(upperLeg);
+
+      // Amber caution stripe on upper leg
+      const stripe = new THREE.Mesh(
+        new THREE.BoxGeometry(0.145, 0.025, 0.09),
+        floodAmberMat
+      );
+      stripe.position.set(0, 0.37, 0.31);
+      stripe.rotation.x = 0.52;
+      legPivot.add(stripe);
+
+      // Lower telescoping piston shaft
+      const piston = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.032, 0.038, 0.42, 7),
+        pylonMetalMat
+      );
+      piston.position.set(0, 0.16, 0.58);
+      piston.rotation.x = 0.92;
+      legPivot.add(piston);
+
+      // Heavy rectangular anchor footpad
+      const pad = new THREE.Mesh(
+        new THREE.BoxGeometry(0.24, 0.045, 0.28),
+        floodDarkMat
+      );
+      pad.position.set(0, 0.022, 0.72);
+      pad.receiveShadow = true;
+      legPivot.add(pad);
+
+      const ankle = new THREE.Mesh(
+        new THREE.BoxGeometry(0.12, 0.08, 0.1),
+        floodMetalMat
+      );
+      ankle.position.set(0, 0.07, 0.7);
+      legPivot.add(ankle);
+
+      // Upper hydraulic brace up to the mast collar
+      const brace = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.02, 0.024, 0.62, 6),
+        pylonMetalMat
+      );
+      brace.position.set(0, 0.76, 0.18);
+      brace.rotation.x = 0.36;
+      legPivot.add(brace);
+
+      tower.add(legPivot);
+    }
+
+    // 3. Telescoping 3-Stage Steel Mast + Collars + Cyan Status LED
+    const mast1 = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.068, 0.076, 0.95, 8),
+      floodMetalMat
+    );
+    mast1.position.y = 0.92;
+    mast1.castShadow = true;
+    tower.add(mast1);
+
+    const mast2 = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.052, 0.058, 0.92, 8),
+      floodMetalMat
+    );
+    mast2.position.y = 1.72;
+    mast2.castShadow = true;
+    tower.add(mast2);
+
+    const mast3 = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.04, 0.044, 0.72, 8),
+      pylonMetalMat
+    );
+    mast3.position.y = 2.4;
+    mast3.castShadow = true;
+    tower.add(mast3);
+
+    for (const [cy, cr] of [
+      [1.26, 0.095],
+      [2.05, 0.08],
+      [2.68, 0.068],
+    ]) {
+      const collar = new THREE.Mesh(
+        new THREE.CylinderGeometry(cr, cr, 0.09, 8),
+        floodDarkMat
+      );
+      collar.position.y = cy;
+      tower.add(collar);
+    }
+
+    // Junction box on lower mast with glowing cyan power indicator
+    const jBox = new THREE.Mesh(
+      new THREE.BoxGeometry(0.14, 0.22, 0.12),
+      floodDarkMat
+    );
+    jBox.position.set(0.08, 0.68, 0.1);
+    tower.add(jBox);
+    const jLed = new THREE.Mesh(
+      new THREE.BoxGeometry(0.04, 0.018, 0.01),
+      floodCyanLedMat
+    );
+    jLed.position.set(0.08, 0.74, 0.162);
+    tower.add(jLed);
+
+    const mastStatusLed = new THREE.Mesh(
+      new THREE.BoxGeometry(0.035, 0.018, 0.012),
+      floodCyanLedMat
+    );
+    mastStatusLed.position.set(0, 1.26, 0.096);
+    tower.add(mastStatusLed);
+
+    // Curved braided cable running up the side of the mast
+    const mastCableCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0.08, 0.79, 0.1),
+      new THREE.Vector3(0.11, 1.28, 0.06),
+      new THREE.Vector3(0.085, 1.95, 0.04),
+      new THREE.Vector3(0.06, 2.55, 0.02),
+    ]);
+    tower.add(
+      new THREE.Mesh(
+        new THREE.TubeGeometry(mastCableCurve, 14, 0.013, 5, false),
+        floodDarkMat
+      )
+    );
+
+    // 4. Quad 2x2 Cool-White LED Floodlight Head Assembly (angled steeply downward toward camp ground)
+    const headPivot = new THREE.Group();
+    headPivot.position.set(0, 2.86, 0);
+    headPivot.rotation.x = 1.05; // ~60° downward so housings & beams aim steeply at the ground
+
+    const yokeBar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.045, 0.045, 0.56, 8),
+      floodDarkMat
+    );
+    yokeBar.rotation.z = Math.PI / 2;
+    headPivot.add(yokeBar);
+
+    const centerMount = new THREE.Mesh(
+      new THREE.BoxGeometry(0.14, 0.18, 0.14),
+      floodMetalMat
+    );
+    headPivot.add(centerMount);
+
+    for (const [lx, ly, yawOff] of [
+      [-0.26, 0.15, 0.14],
+      [0.26, 0.15, -0.14],
+      [-0.26, -0.13, 0.14],
+      [0.26, -0.13, -0.14],
+    ]) {
+      const lamp = new THREE.Group();
+      lamp.position.set(lx, ly, 0.08);
+      lamp.rotation.y = yawOff;
+
+      // Armored outer lamp housing
+      const housing = new THREE.Mesh(
+        new THREE.BoxGeometry(0.38, 0.21, 0.16),
+        floodMetalMat
+      );
+      housing.castShadow = true;
+      lamp.add(housing);
+
+      // Rear cooling heatsink fins
+      for (let fi = -2; fi <= 2; fi++) {
+        const fin = new THREE.Mesh(
+          new THREE.BoxGeometry(0.34, 0.016, 0.05),
+          floodDarkMat
+        );
+        fin.position.set(0, fi * 0.036, -0.095);
+        lamp.add(fin);
+      }
+
+      // Cool-white LED lens face
+      const lens = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.32, 0.15),
+        floodLedMat
+      );
+      lens.position.set(0, 0, 0.082);
+      lamp.add(lens);
+
+      // Soft gradient-faded volumetric light beam cone matching exact housing facing direction
+      const beam = new THREE.Mesh(
+        new THREE.ConeGeometry(0.62, 2.55, 14, 1, true),
+        floodBeamMat
+      );
+      beam.rotation.x = -Math.PI / 2;
+      beam.position.set(0, 0, 1.35);
+      lamp.add(beam);
+
+      headPivot.add(lamp);
+    }
+    tower.add(headPivot);
+
+    // 5. Portable Battery / Generator Pack beside Tripod Base + Power Cable
+    const genGroup = new THREE.Group();
+    genGroup.position.set(0.46, 0, 0.42);
+    genGroup.rotation.y = -0.35;
+
+    const genBody = new THREE.Mesh(
+      new THREE.BoxGeometry(0.44, 0.28, 0.26),
+      floodDarkMat
+    );
+    genBody.position.y = 0.14;
+    genBody.castShadow = true;
+    genGroup.add(genBody);
+
+    const genHandle = new THREE.Mesh(
+      new THREE.BoxGeometry(0.24, 0.03, 0.045),
+      floodMetalMat
+    );
+    genHandle.position.set(0, 0.32, 0);
+    genGroup.add(genHandle);
+    for (const sx of [-0.1, 0.1]) {
+      const hPost = new THREE.Mesh(
+        new THREE.BoxGeometry(0.03, 0.05, 0.045),
+        floodMetalMat
+      );
+      hPost.position.set(sx, 0.295, 0);
+      genGroup.add(hPost);
+    }
+
+    // Glowing cyan charge bars + amber accent stripe on generator front
+    for (let bi = 0; bi < 4; bi++) {
+      const bar = new THREE.Mesh(
+        new THREE.BoxGeometry(0.022, 0.055, 0.01),
+        floodCyanLedMat
+      );
+      bar.position.set(0.05 + bi * 0.032, 0.18, 0.132);
+      genGroup.add(bar);
+    }
+    const genStripe = new THREE.Mesh(
+      new THREE.BoxGeometry(0.14, 0.02, 0.01),
+      floodAmberMat
+    );
+    genStripe.position.set(-0.1, 0.22, 0.132);
+    genGroup.add(genStripe);
+
+    tower.add(genGroup);
+
+    // Curved power cord linking battery pack to lower mast junction box
+    const genCable = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0.32, 0.12, 0.44),
+      new THREE.Vector3(0.18, 0.04, 0.36),
+      new THREE.Vector3(0.12, 0.32, 0.22),
+      new THREE.Vector3(0.08, 0.58, 0.11),
+    ]);
+    tower.add(
+      new THREE.Mesh(
+        new THREE.TubeGeometry(genCable, 12, 0.016, 5, false),
+        floodDarkMat
+      )
+    );
+
+    campGroup.add(tower);
   }
 
   // H) Tactical Carbon-Frame Camping Chair (next to stove fire)
@@ -3019,8 +3366,8 @@ export function buildAlienWorld(
   });
 
   const chairGroup = new THREE.Group();
-  chairGroup.position.set(0.32, 0, 6.72);
-  chairGroup.rotation.y = Math.atan2(fireX - 0.32, fireZ - 6.72);
+  chairGroup.position.set(0.18, 0, 7.95);
+  chairGroup.rotation.y = Math.atan2(fireX - 0.18, fireZ - 7.95);
 
   // 4 stabilizing feet + angled corner legs + metal brackets
   const legCorners: [number, number][] = [
@@ -3214,7 +3561,7 @@ export function buildAlienWorld(
 
   // I) Cryogenic Field Cooler (-18°C Digital Display & Overhead Metal Bail Handle)
   const coolerGroup = new THREE.Group();
-  coolerGroup.position.set(1.24, 0, 7.22);
+  coolerGroup.position.set(1.18, 0, 8.05);
   coolerGroup.rotation.y = 2.68;
 
   const coolerBody = new THREE.Mesh(
@@ -3319,8 +3666,8 @@ export function buildAlienWorld(
 
   // Camp Outpost Prop Colliders (fence pylons, barrier walls, table, crates, weapon rack, radar, firepit, cooler, cot, desk, chair)
   const chairYaw = chairGroup.rotation.y;
-  const chairWorldX = OUTPOST_POS.x + 0.32;
-  const chairWorldZ = OUTPOST_POS.z + 6.72;
+  const chairWorldX = OUTPOST_POS.x + 0.18;
+  const chairWorldZ = OUTPOST_POS.z + 7.95;
   const campChair = {
     x: chairWorldX,
     z: chairWorldZ,
@@ -3341,7 +3688,7 @@ export function buildAlienWorld(
     // Satellite radar comms relay chassis
     { x: OUTPOST_POS.x - 6.15, z: OUTPOST_POS.z + 1.55, halfW: 0.56, halfD: 0.42, yaw: 0.48 },
     // Cryogenic -18°C field cooler
-    { x: OUTPOST_POS.x + 1.24, z: OUTPOST_POS.z + 7.22, halfW: 0.35, halfD: 0.25, yaw: 2.68 },
+    { x: OUTPOST_POS.x + 1.18, z: OUTPOST_POS.z + 8.05, halfW: 0.35, halfD: 0.25, yaw: 2.68 },
     // Interior tent sleeping cot & desk crate
     { x: OUTPOST_POS.x - 1.55, z: OUTPOST_POS.z - 0.85, halfW: 0.49, halfD: 1.04, yaw: 0.32 },
     { x: OUTPOST_POS.x + 1.42, z: OUTPOST_POS.z - 1.25, halfW: 0.56, halfD: 0.35, yaw: -0.45 },
@@ -3387,8 +3734,88 @@ export function buildAlienWorld(
     uCameraPos: { value: new THREE.Vector3() },
   };
 
+  // Spatial Chunking Helper (5x5 grid) for zero-quality-loss frustum culling & distance-gated shadows
+  const FLORA_GRID = 5;
+  const HALF_WORLD = WORLD_SIZE * 0.5;
+  const CHUNK_SIZE = WORLD_SIZE / FLORA_GRID;
+  const floraChunks: {
+    cx: number;
+    cz: number;
+    radius: number;
+    shadowObjects: THREE.Object3D[];
+  }[] = [];
+  for (let gz = 0; gz < FLORA_GRID; gz++) {
+    for (let gx = 0; gx < FLORA_GRID; gx++) {
+      floraChunks.push({
+        cx: -HALF_WORLD + (gx + 0.5) * CHUNK_SIZE,
+        cz: -HALF_WORLD + (gz + 0.5) * CHUNK_SIZE,
+        radius: Math.hypot(CHUNK_SIZE * 0.5, CHUNK_SIZE * 0.5) + 18,
+        shadowObjects: [],
+      });
+    }
+  }
+  const getFloraChunkIndex = (x: number, z: number): number => {
+    const gx = THREE.MathUtils.clamp(
+      Math.floor((x + HALF_WORLD) / CHUNK_SIZE),
+      0,
+      FLORA_GRID - 1
+    );
+    const gz = THREE.MathUtils.clamp(
+      Math.floor((z + HALF_WORLD) / CHUNK_SIZE),
+      0,
+      FLORA_GRID - 1
+    );
+    return gz * FLORA_GRID + gx;
+  };
+  const _chunkMat = new THREE.Matrix4();
+  const _chunkCol = new THREE.Color();
+  const addChunkedInstancedMesh = (
+    base: THREE.InstancedMesh,
+    wantShadow: boolean
+  ): void => {
+    const total = base.count;
+    if (total <= 0) return;
+    const buckets: number[][] = Array.from({ length: FLORA_GRID * FLORA_GRID }, () => []);
+    for (let i = 0; i < total; i++) {
+      base.getMatrixAt(i, _chunkMat);
+      const cell = getFloraChunkIndex(_chunkMat.elements[12], _chunkMat.elements[14]);
+      buckets[cell].push(i);
+    }
+    const hasColor = Boolean(base.instanceColor);
+    for (let c = 0; c < buckets.length; c++) {
+      const indices = buckets[c];
+      if (indices.length === 0) continue;
+      const chunkMesh = new THREE.InstancedMesh(
+        base.geometry,
+        base.material,
+        indices.length
+      );
+      chunkMesh.castShadow = wantShadow;
+      chunkMesh.receiveShadow = base.receiveShadow;
+      chunkMesh.frustumCulled = true;
+      for (let j = 0; j < indices.length; j++) {
+        const srcIdx = indices[j];
+        base.getMatrixAt(srcIdx, _chunkMat);
+        chunkMesh.setMatrixAt(j, _chunkMat);
+        if (hasColor) {
+          base.getColorAt(srcIdx, _chunkCol);
+          chunkMesh.setColorAt(j, _chunkCol);
+        }
+      }
+      chunkMesh.instanceMatrix.needsUpdate = true;
+      if (chunkMesh.instanceColor) chunkMesh.instanceColor.needsUpdate = true;
+      chunkMesh.computeBoundingSphere();
+      scene.add(chunkMesh);
+      if (wantShadow) {
+        floraChunks[c].shadowObjects.push(chunkMesh);
+      }
+    }
+  };
+  let lastShadowGateX = 1e9;
+  let lastShadowGateZ = 1e9;
+
   // A) Tall Bioluminescent Mushroom Trees & Clustered Groves
-  const treeCount = 310;
+  const treeCount = 950;
   const trees: TallTree[] = [];
   const solidObstacles: { x: number; z: number; radius: number }[] = [];
 
@@ -3650,9 +4077,9 @@ export function buildAlienWorld(
     );
   }
 
-  for (let attempt = 0; attempt < 1100 && tPlaced < treeCount; attempt++) {
-    const x = (rand() - 0.5) * 780;
-    const z = (rand() - 0.5) * 780;
+  for (let attempt = 0; attempt < 4500 && tPlaced < treeCount; attempt++) {
+    const x = (rand() - 0.5) * (WORLD_SIZE - 140);
+    const z = (rand() - 0.5) * (WORLD_SIZE - 140);
     tryPlaceTree(x, z, 0.9, 1.45);
   }
   for (let v = 0; v < 3; v++) {
@@ -3662,8 +4089,8 @@ export function buildAlienWorld(
     capInsts[v].instanceMatrix.needsUpdate = true;
     if (trunkInsts[v].instanceColor) trunkInsts[v].instanceColor!.needsUpdate = true;
     if (capInsts[v].instanceColor) capInsts[v].instanceColor!.needsUpdate = true;
-    scene.add(trunkInsts[v]);
-    scene.add(capInsts[v]);
+    addChunkedInstancedMesh(trunkInsts[v], true);
+    addChunkedInstancedMesh(capInsts[v], true);
 
     compStalkInsts[v].castShadow = false;
     compCapInsts[v].castShadow = false;
@@ -3673,18 +4100,18 @@ export function buildAlienWorld(
     compCapInsts[v].instanceMatrix.needsUpdate = true;
     if (compStalkInsts[v].instanceColor) compStalkInsts[v].instanceColor!.needsUpdate = true;
     if (compCapInsts[v].instanceColor) compCapInsts[v].instanceColor!.needsUpdate = true;
-    scene.add(compStalkInsts[v]);
-    scene.add(compCapInsts[v]);
+    addChunkedInstancedMesh(compStalkInsts[v], false);
+    addChunkedInstancedMesh(compCapInsts[v], false);
   }
   gillInst.count = tPlaced;
   gillInst.instanceMatrix.needsUpdate = true;
   if (gillInst.instanceColor) gillInst.instanceColor.needsUpdate = true;
-  scene.add(gillInst);
+  addChunkedInstancedMesh(gillInst, false);
 
   compGillInst.count = cPlaced;
   compGillInst.instanceMatrix.needsUpdate = true;
   if (compGillInst.instanceColor) compGillInst.instanceColor.needsUpdate = true;
-  scene.add(compGillInst);
+  addChunkedInstancedMesh(compGillInst, false);
 
   // A2) Myco-Canopy Gnarled Trees (4 color/form variations, strictly spaced away from Giant Mushrooms)
   const canopyPalette: { bark: number; cap: number; leaf: number; vein: number }[] = [
@@ -3982,38 +4409,62 @@ export function buildAlienWorld(
       }
     });
 
+    // Bucket matrices by spatial chunk so every gnarled tree & vein gets real frustum culling + shadow gating
+    const matrixBuckets: THREE.Matrix4[][] = Array.from(
+      { length: FLORA_GRID * FLORA_GRID },
+      () => []
+    );
+    for (const m of matrices) {
+      const cell = getFloraChunkIndex(m.elements[12], m.elements[14]);
+      matrixBuckets[cell].push(m);
+    }
+
     for (const [mat, geos] of meshBuckets.entries()) {
       const merged = mergeGeometries(geos, false);
       geos.forEach((g) => g.dispose());
       if (!merged) continue;
-      const inst = new THREE.InstancedMesh(merged, mat, matrices.length);
-      for (let i = 0; i < matrices.length; i++) {
-        inst.setMatrixAt(i, matrices[i]);
+      const wantShadow = shadowCastMaterials ? shadowCastMaterials.has(mat) : false;
+      for (let c = 0; c < matrixBuckets.length; c++) {
+        const cellMats = matrixBuckets[c];
+        if (cellMats.length === 0) continue;
+        const inst = new THREE.InstancedMesh(merged, mat, cellMats.length);
+        for (let i = 0; i < cellMats.length; i++) {
+          inst.setMatrixAt(i, cellMats[i]);
+        }
+        inst.instanceMatrix.needsUpdate = true;
+        inst.castShadow = wantShadow;
+        inst.receiveShadow = true;
+        inst.frustumCulled = true;
+        inst.computeBoundingSphere();
+        scene.add(inst);
+        if (wantShadow) {
+          floraChunks[c].shadowObjects.push(inst);
+        }
       }
-      inst.instanceMatrix.needsUpdate = true;
-      inst.castShadow = shadowCastMaterials ? shadowCastMaterials.has(mat) : false;
-      inst.receiveShadow = true;
-      inst.frustumCulled = false;
-      scene.add(inst);
     }
 
     for (const [mat, segs] of lineBuckets.entries()) {
       if (segs.length === 0) continue;
-      const out = new Float32Array(segs.length * matrices.length);
-      let cursor = 0;
-      for (const m of matrices) {
-        for (let i = 0; i < segs.length; i += 3) {
-          vTmp.set(segs[i], segs[i + 1], segs[i + 2]).applyMatrix4(m);
-          out[cursor++] = vTmp.x;
-          out[cursor++] = vTmp.y;
-          out[cursor++] = vTmp.z;
+      for (let c = 0; c < matrixBuckets.length; c++) {
+        const cellMats = matrixBuckets[c];
+        if (cellMats.length === 0) continue;
+        const out = new Float32Array(segs.length * cellMats.length);
+        let cursor = 0;
+        for (const m of cellMats) {
+          for (let i = 0; i < segs.length; i += 3) {
+            vTmp.set(segs[i], segs[i + 1], segs[i + 2]).applyMatrix4(m);
+            out[cursor++] = vTmp.x;
+            out[cursor++] = vTmp.y;
+            out[cursor++] = vTmp.z;
+          }
         }
+        const lineGeo = new THREE.BufferGeometry();
+        lineGeo.setAttribute('position', new THREE.BufferAttribute(out, 3));
+        lineGeo.computeBoundingSphere();
+        const ls = new THREE.LineSegments(lineGeo, mat);
+        ls.frustumCulled = true;
+        scene.add(ls);
       }
-      const lineGeo = new THREE.BufferGeometry();
-      lineGeo.setAttribute('position', new THREE.BufferAttribute(out, 3));
-      const ls = new THREE.LineSegments(lineGeo, mat);
-      ls.frustumCulled = false;
-      scene.add(ls);
     }
   };
 
@@ -4030,7 +4481,7 @@ export function buildAlienWorld(
     return s;
   });
   const mycoTreePositions: { x: number; z: number }[] = [];
-  const canopyTreeCount = 220;
+  const canopyTreeCount = 620;
   const maxMushroomClearance = 14;
   let mycoPlaced = 0;
   const _mTmp = new THREE.Matrix4();
@@ -4039,7 +4490,7 @@ export function buildAlienWorld(
   const _eTmp = new THREE.Euler();
   const _sTmp = new THREE.Vector3();
 
-  for (let attempt = 0; attempt < 6000 && mycoPlaced < canopyTreeCount; attempt++) {
+  for (let attempt = 0; attempt < 18000 && mycoPlaced < canopyTreeCount; attempt++) {
     const x = (rand() - 0.5) * (WORLD_SIZE - 140);
     const z = (rand() - 0.5) * (WORLD_SIZE - 140);
     if (Math.hypot(x - OUTPOST_POS.x, z - OUTPOST_POS.z) < 34) continue;
@@ -4159,10 +4610,10 @@ export function buildAlienWorld(
   const buttressShadowMats = new Set<THREE.Material>([rootBarkMat]);
   const buttressPositions: { x: number; z: number }[] = [];
   const giantMushroomsOnly = trees.filter((t) => !t.id.startsWith('myco-tree-'));
-  const buttressTarget = 95;
+  const buttressTarget = 260;
   let buttressPlaced = 0;
 
-  for (let attempt = 0; attempt < 2200 && buttressPlaced < buttressTarget; attempt++) {
+  for (let attempt = 0; attempt < 7000 && buttressPlaced < buttressTarget; attempt++) {
     // Pick near a random Giant Mushroom (between 9.5m and 18m away — nestled in groves, never colliding!)
     if (giantMushroomsOnly.length === 0) break;
     const anchor = giantMushroomsOnly[Math.floor(rand() * giantMushroomsOnly.length)];
@@ -4211,7 +4662,7 @@ export function buildAlienWorld(
   }
 
   // B) Solid Leafy Alien Hedge Bushes / Shrubs (impassable + fully block animal sightlines!)
-  const bushCount = 960;
+  const bushCount = 3200;
   const bushes: BushCluster[] = [];
 
   const hedgeFoliageGeos: THREE.BufferGeometry[] = [];
@@ -4348,9 +4799,9 @@ export function buildAlienWorld(
     );
   }
 
-  for (let attempt = 0; attempt < 1800 && bPlaced < bushCount; attempt++) {
-    const x = (rand() - 0.5) * 760;
-    const z = (rand() - 0.5) * 760;
+  for (let attempt = 0; attempt < 10500 && bPlaced < bushCount; attempt++) {
+    const x = (rand() - 0.5) * (WORLD_SIZE - 140);
+    const z = (rand() - 0.5) * (WORLD_SIZE - 140);
     tryPlaceBush(x, z);
   }
   bushInst.count = bPlaced;
@@ -4358,11 +4809,11 @@ export function buildAlienWorld(
   bushInst.instanceMatrix.needsUpdate = true;
   bushWoodInst.instanceMatrix.needsUpdate = true;
   if (bushInst.instanceColor) bushInst.instanceColor.needsUpdate = true;
-  scene.add(bushInst);
-  scene.add(bushWoodInst);
+  addChunkedInstancedMesh(bushInst, true);
+  addChunkedInstancedMesh(bushWoodInst, false);
 
   // C) Bulbous Lavender-Violet Tendril Bushes (walk-through concealment flora)
-  const sporePodCount = 560;
+  const sporePodCount = 1850;
   const tendrilStalkGeos: THREE.BufferGeometry[] = [];
   const tendrilBulbGeos: THREE.BufferGeometry[] = [];
 
@@ -4477,9 +4928,9 @@ export function buildAlienWorld(
     );
   }
 
-  for (let attempt = 0; attempt < 1100 && pPlaced < sporePodCount; attempt++) {
-    const x = (rand() - 0.5) * 760;
-    const z = (rand() - 0.5) * 760;
+  for (let attempt = 0; attempt < 6000 && pPlaced < sporePodCount; attempt++) {
+    const x = (rand() - 0.5) * (WORLD_SIZE - 140);
+    const z = (rand() - 0.5) * (WORLD_SIZE - 140);
     tryPlaceBulbBush(x, z);
   }
   podStalkInst.count = pPlaced;
@@ -4487,11 +4938,11 @@ export function buildAlienWorld(
   podStalkInst.instanceMatrix.needsUpdate = true;
   podBulbInst.instanceMatrix.needsUpdate = true;
   if (podBulbInst.instanceColor) podBulbInst.instanceColor.needsUpdate = true;
-  scene.add(podStalkInst);
-  scene.add(podBulbInst);
+  addChunkedInstancedMesh(podStalkInst, false);
+  addChunkedInstancedMesh(podBulbInst, false);
 
   // D) DRG-style Jagged Basalt, Aquamarine/Amethyst Crystal & Stepped Bismuth Outcrops
-  const rockCount = 280;
+  const rockCount = 980;
 
   // Craggy, fractured dark basalt core sculpted with ridge/pit displacement + stone slabs
   const basaltGeos: THREE.BufferGeometry[] = [];
@@ -4715,9 +5166,9 @@ export function buildAlienWorld(
     );
   }
 
-  for (let attempt = 0; attempt < 600 && rPlaced < rockCount; attempt++) {
-    const x = (rand() - 0.5) * 780;
-    const z = (rand() - 0.5) * 780;
+  for (let attempt = 0; attempt < 3400 && rPlaced < rockCount; attempt++) {
+    const x = (rand() - 0.5) * (WORLD_SIZE - 140);
+    const z = (rand() - 0.5) * (WORLD_SIZE - 140);
     tryPlaceRock(x, z);
   }
   rockInst.count = rPlaced;
@@ -4728,13 +5179,13 @@ export function buildAlienWorld(
   rockCyanInst.instanceMatrix.needsUpdate = true;
   rockAmethystInst.instanceMatrix.needsUpdate = true;
   rockBismuthInst.instanceMatrix.needsUpdate = true;
-  scene.add(rockInst);
-  scene.add(rockCyanInst);
-  scene.add(rockAmethystInst);
-  scene.add(rockBismuthInst);
+  addChunkedInstancedMesh(rockInst, true);
+  addChunkedInstancedMesh(rockCyanInst, true);
+  addChunkedInstancedMesh(rockAmethystInst, true);
+  addChunkedInstancedMesh(rockBismuthInst, false);
 
   // E) Low Spiky Cyan/Violet Alien Grass Tufts & Loose Ground Gravel
-  const tuftCount = 1900;
+  const tuftCount = 6200;
   const tuftBladeGeos: THREE.BufferGeometry[] = [];
   for (let b = 0; b < 9; b++) {
     const ang = (b / 9) * Math.PI * 2 + (b % 3) * 0.25;
@@ -4762,9 +5213,9 @@ export function buildAlienWorld(
   const tuftInst = new THREE.InstancedMesh(tuftGeo, tuftMat, tuftCount);
   const tuftColor = new THREE.Color();
   let tuftPlaced = 0;
-  for (let attempt = 0; attempt < 2600 && tuftPlaced < tuftCount; attempt++) {
-    const x = (rand() - 0.5) * 620;
-    const z = (rand() - 0.5) * 620;
+  for (let attempt = 0; attempt < 18000 && tuftPlaced < tuftCount; attempt++) {
+    const x = (rand() - 0.5) * (WORLD_SIZE - 160);
+    const z = (rand() - 0.5) * (WORLD_SIZE - 160);
     if (Math.hypot(x - OUTPOST_POS.x, z - OUTPOST_POS.z) < 9) continue;
     const y = getTerrainHeight(x, z);
     if (y < WATER_LEVEL + 0.35) continue;
@@ -4783,7 +5234,7 @@ export function buildAlienWorld(
   tuftInst.count = tuftPlaced;
   tuftInst.instanceMatrix.needsUpdate = true;
   if (tuftInst.instanceColor) tuftInst.instanceColor.needsUpdate = true;
-  scene.add(tuftInst);
+  addChunkedInstancedMesh(tuftInst, false);
 
   // 8. Drifting Bioluminescent Mushroom / Dandelion Seed Spores (Pandora atmosphere)
   const sporeCount = 620;
@@ -4891,8 +5342,11 @@ export function buildAlienWorld(
     },
     syncNeedZoneVisibility(zones) {
       for (const z of zones) {
-        const grp = needZoneGroups.get(z.id);
-        if (grp) grp.visible = Boolean(z.discovered);
+        const mats = needZoneHighlightMats.get(z.id);
+        if (!mats) continue;
+        for (const m of mats) {
+          m.emissiveIntensity = z.discovered ? 0.92 : 0.08;
+        }
       }
     },
     updateEnvironment(
@@ -4919,6 +5373,19 @@ export function buildAlienWorld(
               : 1.0;
       floraUniforms.uWindStrength.value = (0.75 + windSpeed * 0.14) * weatherWindBoost;
       floraUniforms.uCameraPos.value.copy(cameraPos);
+
+      // Distance-gate castShadow per spatial flora chunk (only chunks overlapping the 95m sun shadow frustum cast)
+      if (Math.hypot(playerPos.x - lastShadowGateX, playerPos.z - lastShadowGateZ) >= 6) {
+        lastShadowGateX = playerPos.x;
+        lastShadowGateZ = playerPos.z;
+        for (const ch of floraChunks) {
+          const nearShadow =
+            Math.hypot(playerPos.x - ch.cx, playerPos.z - ch.cz) <= ch.radius + 125;
+          for (const obj of ch.shadowObjects) {
+            obj.castShadow = nearShadow;
+          }
+        }
+      }
 
       // Day-Night Cycle (2 real hours = 24h): Day spans 60% (06:00 -> 20:24, 14.4h); Night spans 40% (20:24 -> 06:00, 9.6h)
       const hNorm = ((timeOfDayHours % 24) + 24) % 24;
@@ -5042,18 +5509,19 @@ export function buildAlienWorld(
       // Fog transitions (extended render distance!)
       activeFogColor.copy(fogColorNight).lerp(fogColorDay, daylight);
       if (twilight > 0.1) activeFogColor.lerp(fogColorDusk, twilight * 0.55);
-      if (weather === 'heavy_rain') activeFogColor.lerp(fogColorRain, 0.72);
-      else if (weather === 'rain') activeFogColor.lerp(fogColorRain, 0.55);
+      if (weather === 'heavy_rain') activeFogColor.lerp(fogColorRain, 0.84);
+      else if (weather === 'rain') activeFogColor.lerp(fogColorRain, 0.66);
+      else if (weather === 'mist') activeFogColor.lerp(new THREE.Color(0x1e3c4f), 0.62);
 
       const fog = sc.fog as THREE.FogExp2;
       fog.color.copy(activeFogColor);
       fog.density =
         weather === 'heavy_rain'
-          ? 0.0034
+          ? 0.00432
           : weather === 'rain'
-            ? 0.0024
+            ? 0.00288
             : weather === 'mist'
-              ? 0.0019
+              ? 0.0042
               : 0.00125;
 
       // Animated liquid water surface uniforms (waves, sky Fresnel, sun/moon glints, fog)
@@ -5175,19 +5643,20 @@ export function buildAlienWorld(
       const isHeavy = weather === 'heavy_rain';
       rainSystem.visible = isRaining;
       if (isRaining) {
-        const activeDrops = isHeavy ? rainDrops : 550;
+        const activeDrops = isHeavy ? rainDrops : 850;
         rainGeo.setDrawRange(0, activeDrops * 2);
-        rainMat.opacity = isHeavy ? 0.68 : 0.42;
+        rainMat.opacity = isHeavy ? 0.85 : 0.62;
+        rainMat.color.setHex(isHeavy ? 0xbfefff : 0x9ce2ff);
         rainSystem.position.set(playerPos.x, playerPos.y, playerPos.z);
 
         const rAttr = rainSystem.geometry.attributes.position as THREE.BufferAttribute;
         // Scale horizontal velocity directly by windSpeed & windAngle so gusts visibly slant the rain
-        const windFactor = isHeavy ? 1.65 : 1.35;
+        const windFactor = isHeavy ? 1.8 : 1.45;
         const wx = Math.cos(windAngle) * windSpeed * windFactor;
         const wz = Math.sin(windAngle) * windSpeed * windFactor;
-        const fallSpeed = isHeavy ? 34 : 26;
-        // Streak duration controls length along the true 3D drop velocity vector
-        const streakDt = isHeavy ? 0.068 : 0.052;
+        const fallSpeed = isHeavy ? 38 : 28;
+        // Longer, more obvious rain streaks along the exact 3D drop velocity vector
+        const streakDt = isHeavy ? 0.022 : 0.034;
         const halfBox = 38;
 
         for (let i = 0; i < activeDrops; i++) {

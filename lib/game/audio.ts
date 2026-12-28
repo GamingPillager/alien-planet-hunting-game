@@ -209,11 +209,60 @@ export class SoundSynth {
       return;
     }
 
-    const dur = weaponId === 'viper7' ? 0.34 : weaponId === 'obsidian_magnum' ? 0.28 : 0.25;
-    const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
+    // Multi-layered realistic firearm synthesis:
+    // 1. Soft-clip saturation curve so transients crack/pop crisply like a real shot
+    const isHeavy = weaponId === 'thumper_carbine';
+    const isRifle = weaponId === 'viper7';
+    const isMagnum = weaponId === 'obsidian_magnum';
+    const dur = isHeavy ? 0.92 : isRifle ? 0.78 : isMagnum ? 0.62 : 0.65;
+
+    const makeSoftClip = (drive: number): WaveShaperNode => {
+      const shaper = ctx.createWaveShaper();
+      const samples = 256;
+      const curve = new Float32Array(samples);
+      for (let i = 0; i < samples; i++) {
+        const x = (i * 2) / samples - 1;
+        curve[i] = Math.tanh(x * drive);
+      }
+      shaper.curve = curve;
+      return shaper;
+    };
+
+    const masterGain = ctx.createGain();
+    masterGain.gain.setValueAtTime((isHeavy ? 0.95 : isRifle ? 0.88 : 0.84) * volMul, now);
+    const clip = makeSoftClip(isHeavy ? 3.2 : 2.8);
+    clip.connect(masterGain);
+    masterGain.connect(ctx.destination);
+
+    // Layer 1: Razor-sharp supersonic muzzle crack / pop (first ~28ms)
+    const crackDur = isMagnum ? 0.032 : 0.026;
+    const crackBuf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * crackDur), ctx.sampleRate);
+    const cData = crackBuf.getChannelData(0);
+    for (let i = 0; i < cData.length; i++) {
+      const t = i / cData.length;
+      cData[i] = (Math.random() * 2 - 1) * Math.pow(1 - t, 3.6);
+    }
+    const crackSrc = ctx.createBufferSource();
+    crackSrc.buffer = crackBuf;
+    const crackHp = ctx.createBiquadFilter();
+    crackHp.type = 'bandpass';
+    crackHp.frequency.setValueAtTime(isMagnum ? 2400 : isRifle ? 2100 : 1600, now);
+    crackHp.Q.setValueAtTime(0.65, now);
+    const crackGain = ctx.createGain();
+    crackGain.gain.setValueAtTime(1.15, now);
+    crackGain.gain.exponentialRampToValueAtTime(0.01, now + crackDur);
+    crackSrc.connect(crackHp);
+    crackHp.connect(crackGain);
+    crackGain.connect(clip);
+    crackSrc.start(now);
+
+    // Layer 2: Primary muzzle blast / bang (shaped broadband roar)
+    const blastDur = isHeavy ? 0.34 : isRifle ? 0.28 : 0.22;
+    const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * blastDur), ctx.sampleRate);
     const ch = buf.getChannelData(0);
     for (let i = 0; i < ch.length; i++) {
-      const env = Math.pow(1 - i / ch.length, 2.2);
+      const t = i / ch.length;
+      const env = Math.exp(-t * (isHeavy ? 6.2 : 7.8));
       ch[i] = (Math.random() * 2 - 1) * env;
     }
     const noise = ctx.createBufferSource();
@@ -221,29 +270,53 @@ export class SoundSynth {
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(weaponId === 'viper7' ? 2800 : 2100, now);
-    filter.frequency.exponentialRampToValueAtTime(260, now + dur);
+    filter.frequency.setValueAtTime(isRifle ? 5200 : isHeavy ? 3800 : 4600, now);
+    filter.frequency.exponentialRampToValueAtTime(isHeavy ? 180 : 280, now + blastDur);
 
     const nGain = ctx.createGain();
-    nGain.gain.setValueAtTime(0.32 * volMul, now);
-    nGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    nGain.gain.setValueAtTime(0.95, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + blastDur);
 
     noise.connect(filter);
     filter.connect(nGain);
-    nGain.connect(ctx.destination);
+    nGain.connect(clip);
     noise.start(now);
 
+    // Layer 3: Low-end chest punch / boom
     const punch = ctx.createOscillator();
     const pGain = ctx.createGain();
-    punch.type = 'sine';
-    punch.frequency.setValueAtTime(140, now);
-    punch.frequency.exponentialRampToValueAtTime(38, now + 0.14);
-    pGain.gain.setValueAtTime(0.28 * volMul, now);
-    pGain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+    punch.type = 'triangle';
+    punch.frequency.setValueAtTime(isHeavy ? 165 : isRifle ? 195 : 230, now);
+    punch.frequency.exponentialRampToValueAtTime(isHeavy ? 32 : 42, now + (isHeavy ? 0.19 : 0.14));
+    pGain.gain.setValueAtTime(isHeavy ? 0.85 : 0.72, now);
+    pGain.gain.exponentialRampToValueAtTime(0.001, now + (isHeavy ? 0.2 : 0.15));
     punch.connect(pGain);
-    pGain.connect(ctx.destination);
+    pGain.connect(clip);
     punch.start(now);
-    punch.stop(now + 0.16);
+    punch.stop(now + 0.22);
+
+    // Layer 4: Rolling outdoor canyon echo tail
+    const echoBuf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
+    const eData = echoBuf.getChannelData(0);
+    for (let i = 0; i < eData.length; i++) {
+      const t = i / eData.length;
+      const swell = Math.min(1, t * 14) * Math.exp(-t * 3.8);
+      eData[i] = (Math.random() * 2 - 1) * swell;
+    }
+    const echoSrc = ctx.createBufferSource();
+    echoSrc.buffer = echoBuf;
+    const echoLp = ctx.createBiquadFilter();
+    echoLp.type = 'lowpass';
+    echoLp.frequency.setValueAtTime(isHeavy ? 950 : 1200, now);
+    echoLp.frequency.exponentialRampToValueAtTime(220, now + dur);
+    const echoGain = ctx.createGain();
+    echoGain.gain.setValueAtTime(0.001, now);
+    echoGain.gain.linearRampToValueAtTime(0.24 * volMul, now + 0.045);
+    echoGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    echoSrc.connect(echoLp);
+    echoLp.connect(echoGain);
+    echoGain.connect(ctx.destination);
+    echoSrc.start(now);
   }
 
   public playFootstep(volume = 0.08): void {

@@ -372,15 +372,22 @@ export function createNeedZones(): NeedZone[] {
     let zx = zone.x;
     let zz = zone.z;
     if (zone.type === 'drink') {
-      // Find nearby shoreline point just above water level
-      for (let r = 0; r < 55; r += 3) {
-        const h = getTerrainHeight(zx, zz);
-        if (h >= WATER_LEVEL + 0.3 && h <= WATER_LEVEL + 2.4) break;
-        const dir = h < WATER_LEVEL + 0.3 ? 1 : -1;
-        zx += dir * 2.5;
+      // Snap strictly onto the nearest shoreline of the winding main river or lagoons
+      const riverX = Math.sin(zz * 0.0046) * 185 + Math.cos(zz * 0.0022) * 85;
+      const westD = Math.hypot(zx + 310, zz + 190);
+      const eastD = Math.hypot(zx - 390, zz - 240);
+      const riverD = Math.abs(zx - riverX);
+      if (riverD <= westD && riverD <= eastD) {
+        const side = zx >= riverX ? 1 : -1;
+        zx = riverX + side * 24;
+        for (let step = 0; step < 36; step++) {
+          const h = getTerrainHeight(zx, zz);
+          if (h >= WATER_LEVEL + 0.25 && h <= WATER_LEVEL + 1.8) break;
+          zx += side * 2.5;
+        }
       }
-      if (getTerrainHeight(zx, zz) < WATER_LEVEL + 0.25) {
-        const dry = findNearestDryLand(zx, zz, 0.35);
+      if (getTerrainHeight(zx, zz) < WATER_LEVEL + 0.2) {
+        const dry = findNearestDryLand(zx, zz, 0.3);
         zx = dry.x;
         zz = dry.z;
       }

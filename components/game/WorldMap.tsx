@@ -3,10 +3,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { PLAYABLE_LIMIT, WORLD_SIZE } from '@/lib/game/config';
 import { getTerrainHeight, WATER_LEVEL } from '@/lib/game/terrain';
+import { formatXboxButton, GamepadBindings } from '@/lib/game/gamepad';
 import { HUDState } from '@/lib/game/types';
 
 interface WorldMapProps {
   hud: HUDState;
+  onFastTravelCamp?: () => void;
+  gamepadBindings?: GamepadBindings;
 }
 
 const MAP_RES = 400;
@@ -23,10 +26,13 @@ const FLOATING_ISLAND_WATERFALLS: { x: number; z: number; label: string }[] = [
   { x: -165, z: 360, label: 'Basin Falls S' },
 ];
 
-export function WorldMap({ hud }: WorldMapProps) {
+export function WorldMap({ hud, onFastTravelCamp, gamepadBindings }: WorldMapProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [cursorCoords, setCursorCoords] = useState<{ x: number; z: number } | null>(null);
+  const [confirmCampTravel, setConfirmCampTravel] = useState(false);
+  const [padFocus, setPadFocus] = useState<'camp' | 'zoomOut' | 'zoomIn' | 'me' | null>(null);
+  const [padCursorActive, setPadCursorActive] = useState(false);
   const [zoom, setZoom] = useState(1);
   // Pan center in normalized world coords (-0.5..0.5)
   const [center, setCenter] = useState<{ nx: number; nz: number }>({ nx: 0, nz: 0 });
@@ -167,6 +173,90 @@ export function WorldMap({ hud }: WorldMapProps) {
   const yawDeg = (-hud.yaw * 180) / Math.PI;
   const windDeg = Math.round(((hud.windAngle * 180) / Math.PI + 360) % 360);
 
+  // Xbox Controller support inside Interactive Map:
+  // D-pad cycles clickable controls (tent, zoom -, zoom +, Me), Interact button activates the same actions as mouse clicks!
+  const confirmRef = useRef(confirmCampTravel);
+  confirmRef.current = confirmCampTravel;
+  const focusRef = useRef(padFocus);
+  focusRef.current = padFocus;
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const hudRef = useRef(hud);
+  hudRef.current = hud;
+  const fastTravelRef = useRef(onFastTravelCamp);
+  fastTravelRef.current = onFastTravelCamp;
+
+  useEffect(() => {
+    const interactBtn = gamepadBindings?.interact ?? 0;
+    const targets: ('camp' | 'zoomOut' | 'zoomIn' | 'me')[] = [
+      'camp',
+      'zoomOut',
+      'zoomIn',
+      'me',
+    ];
+    let prevBtns: boolean[] = [];
+    let raf = 0;
+
+    const tick = () => {
+      const pads = typeof navigator !== 'undefined' && navigator.getGamepads ? navigator.getGamepads() : [];
+      const pad = pads.find((p): p is Gamepad => Boolean(p && p.connected));
+      if (pad) {
+        const nowBtns = pad.buttons.map((b) => Boolean(b?.pressed));
+        const justPressed = (idx: number) => idx >= 0 && nowBtns[idx] && !prevBtns[idx];
+
+        if (justPressed(12) || justPressed(14)) {
+          setPadCursorActive(true);
+          const cur = focusRef.current;
+          const nextIdx = cur ? (targets.indexOf(cur) - 1 + targets.length) % targets.length : 0;
+          setPadFocus(targets[nextIdx]);
+        } else if (justPressed(13) || justPressed(15)) {
+          setPadCursorActive(true);
+          const cur = focusRef.current;
+          const nextIdx = cur ? (targets.indexOf(cur) + 1) % targets.length : 0;
+          setPadFocus(targets[nextIdx]);
+        } else if (justPressed(1) && confirmRef.current) {
+          setConfirmCampTravel(false);
+        } else if (justPressed(interactBtn)) {
+          setPadCursorActive(true);
+          if (confirmRef.current) {
+            setConfirmCampTravel(false);
+            fastTravelRef.current?.();
+          } else {
+            const active = focusRef.current ?? 'camp';
+            setPadFocus(active);
+            if (active === 'camp') {
+              setConfirmCampTravel(true);
+            } else if (active === 'zoomOut') {
+              const nz = Math.max(1, Math.min(MAX_ZOOM, zoomRef.current / 1.5));
+              setZoom(nz);
+              setCenter((prev) => clampCenter(prev.nx, prev.nz, nz));
+            } else if (active === 'zoomIn') {
+              const nz = Math.max(1, Math.min(MAX_ZOOM, zoomRef.current * 1.5));
+              setZoom(nz);
+              setCenter((prev) => clampCenter(prev.nx, prev.nz, nz));
+            } else if (active === 'me') {
+              const nz = Math.max(zoomRef.current, 2.5);
+              setZoom(nz);
+              setCenter(
+                clampCenter(
+                  hudRef.current.playerX / WORLD_SIZE,
+                  hudRef.current.playerZ / WORLD_SIZE,
+                  nz
+                )
+              );
+            }
+          }
+        }
+        prevBtns = nowBtns;
+      } else {
+        prevBtns = [];
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [gamepadBindings?.interact]);
+
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
       {/* Main 1:1 Interactive Zoomable Reserve Map */}
@@ -282,14 +372,50 @@ export function WorldMap({ hud }: WorldMapProps) {
               );
             })}
 
-            {/* Outpost Camp Marker */}
-            <div
-              title="Outpost Camp"
-              className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2"
+            {/* Outpost Camp Tent Marker (Click to Fast Travel) */}
+            <button
+              type="button"
+              title="Outpost Camp — Click to Fast Travel"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                setConfirmCampTravel(true);
+              }}
+              className={`pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 cursor-pointer rounded-md p-0.5 transition hover:scale-125 focus:outline-none focus:ring-2 focus:ring-amber-300 ${
+                padCursorActive && padFocus === 'camp'
+                  ? 'scale-125 bg-amber-400/25 ring-2 ring-amber-300'
+                  : ''
+              }`}
               style={{ left: `${outpostPct.left}%`, top: `${outpostPct.top}%` }}
             >
-              <div className="h-3.5 w-3.5 rotate-45 border border-orange-100 bg-orange-400 shadow-[0_0_10px_rgba(251,146,60,0.85)]" />
-            </div>
+              <svg
+                width="20"
+                height="20"
+                viewBox="0 0 24 24"
+                className="drop-shadow-[0_0_8px_rgba(251,146,60,0.95)]"
+              >
+                <path
+                  d="M12 4L3 19H21L12 4Z"
+                  fill="#fb923c"
+                  stroke="#fff7ed"
+                  strokeWidth="1.6"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M12 11L9 19H15L12 11Z"
+                  fill="#1e1b2e"
+                />
+                <line
+                  x1="12"
+                  y1="2"
+                  x2="12"
+                  y2="4.5"
+                  stroke="#fff7ed"
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </button>
 
             {/* Live Pulsing Player Blip + Heading Chevron */}
             <div
@@ -322,7 +448,9 @@ export function WorldMap({ hud }: WorldMapProps) {
             <button
               type="button"
               onClick={() => applyZoom(zoom / 1.5)}
-              className="h-6 w-6 rounded bg-slate-800 font-mono text-sm font-bold text-cyan-200 hover:bg-slate-700"
+              className={`h-6 w-6 rounded bg-slate-800 font-mono text-sm font-bold text-cyan-200 hover:bg-slate-700 ${
+                padCursorActive && padFocus === 'zoomOut' ? 'ring-2 ring-cyan-300' : ''
+              }`}
               title="Zoom Out"
             >
               −
@@ -333,7 +461,9 @@ export function WorldMap({ hud }: WorldMapProps) {
             <button
               type="button"
               onClick={() => applyZoom(zoom * 1.5)}
-              className="h-6 w-6 rounded bg-slate-800 font-mono text-sm font-bold text-cyan-200 hover:bg-slate-700"
+              className={`h-6 w-6 rounded bg-slate-800 font-mono text-sm font-bold text-cyan-200 hover:bg-slate-700 ${
+                padCursorActive && padFocus === 'zoomIn' ? 'ring-2 ring-cyan-300' : ''
+              }`}
               title="Zoom In"
             >
               +
@@ -341,7 +471,9 @@ export function WorldMap({ hud }: WorldMapProps) {
             <button
               type="button"
               onClick={centerOnPlayer}
-              className="ml-0.5 rounded bg-cyan-900/70 px-1.5 py-1 font-mono text-[9px] font-bold uppercase text-cyan-200 hover:bg-cyan-700"
+              className={`ml-0.5 rounded bg-cyan-900/70 px-1.5 py-1 font-mono text-[9px] font-bold uppercase text-cyan-200 hover:bg-cyan-700 ${
+                padCursorActive && padFocus === 'me' ? 'ring-2 ring-cyan-200' : ''
+              }`}
               title="Center on Player"
             >
               Me
@@ -394,7 +526,11 @@ export function WorldMap({ hud }: WorldMapProps) {
             </div>
           </div>
           <div className="mt-2.5 text-[10px] text-slate-400">
-            Scroll to zoom (up to {MAX_ZOOM}×) • Drag to pan when zoomed
+            Scroll to zoom (up to {MAX_ZOOM}×) • Drag to pan • Click tent or press{' '}
+            <span className="font-mono text-cyan-200">
+              {formatXboxButton(gamepadBindings?.interact ?? 0)}
+            </span>{' '}
+            (D-Pad to focus)
           </div>
         </div>
 
@@ -408,8 +544,17 @@ export function WorldMap({ hud }: WorldMapProps) {
               You (Live Blip)
             </li>
             <li className="flex items-center gap-2">
-              <span className="h-2.5 w-2.5 rotate-45 bg-orange-400" />
-              Outpost Camp
+              <svg width="13" height="13" viewBox="0 0 24 24" className="shrink-0">
+                <path
+                  d="M12 4L3 19H21L12 4Z"
+                  fill="#fb923c"
+                  stroke="#fff7ed"
+                  strokeWidth="1.6"
+                  strokeLinejoin="round"
+                />
+                <path d="M12 11L9 19H15L12 11Z" fill="#1e1b2e" />
+              </svg>
+              Outpost Camp (Fast Travel)
             </li>
             <li className="flex items-center gap-2">
               <span className="h-2.5 w-2.5 rounded-[2px] bg-cyan-400" />
@@ -436,6 +581,60 @@ export function WorldMap({ hud }: WorldMapProps) {
           </ul>
         </div>
       </div>
+      {/* Fast Travel Confirmation Prompt */}
+      {confirmCampTravel && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#02070e]/70 p-4 backdrop-blur-[2px]"
+          onClick={() => setConfirmCampTravel(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl border border-amber-400/55 bg-[#071320]/95 p-5 text-slate-100 shadow-[0_0_40px_rgba(251,146,60,0.25)]"
+          >
+            <div className="mb-1 flex items-center gap-2">
+              <svg width="20" height="20" viewBox="0 0 24 24" className="shrink-0">
+                <path
+                  d="M12 4L3 19H21L12 4Z"
+                  fill="#fb923c"
+                  stroke="#fff7ed"
+                  strokeWidth="1.6"
+                  strokeLinejoin="round"
+                />
+                <path d="M12 11L9 19H15L12 11Z" fill="#1e1b2e" />
+              </svg>
+              <h3 className="font-mono text-sm font-bold uppercase tracking-[0.14em] text-amber-200">
+                Fast Travel to Camp?
+              </h3>
+            </div>
+            <p className="mb-4 text-xs text-slate-300">
+              Return immediately to <span className="font-semibold text-white">Outpost Camp</span> (
+              {Math.round(
+                Math.hypot(hud.playerX - hud.outpostPos.x, hud.playerZ - hud.outpostPos.z)
+              )}{' '}
+              m away)?
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmCampTravel(false)}
+                className="rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-1.5 font-mono text-[11px] font-bold uppercase text-slate-200 transition hover:bg-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmCampTravel(false);
+                  onFastTravelCamp?.();
+                }}
+                className="rounded-lg border border-amber-300/70 bg-amber-500 px-4 py-1.5 font-mono text-[11px] font-bold uppercase text-slate-950 transition hover:bg-amber-400"
+              >
+                Confirm Fast Travel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

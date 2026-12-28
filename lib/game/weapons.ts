@@ -22,6 +22,7 @@ export interface ActiveProjectile {
   penetration: number; // initial effective penetration power
   remainingPen: number; // remaining penetration budget after passing through targets
   caliberClass: number;
+  isArrow: boolean;
   weaponName: string;
   ammoName: string;
   origin: THREE.Vector3;
@@ -44,6 +45,8 @@ export interface ProjectileHitResult {
   weaponName: string;
   ammoName: string;
   distance: number;
+  entryPoint: THREE.Vector3;
+  incomingDir: THREE.Vector3;
 }
 
 const ORGAN_PEN_COST: Record<VitalOrgan, number> = {
@@ -483,6 +486,7 @@ export function buildWeaponViewModels(): Record<WeaponId, THREE.Group> {
 
   viper7.userData.attachmentNodes = {
     scope_6x: viperScopeGroup,
+    scope_12x16x: viperScopeGroup,
     reflex_holo: viperReflex,
     suppressor_ti: viperSuppressorGroup,
     fluted_barrel: viperFlutedBarrelGroup,
@@ -768,6 +772,10 @@ export function buildWeaponViewModels(): Record<WeaponId, THREE.Group> {
 
   solstice_bow.userData.attachmentNodes = {
     bow_pin_sight: bowPinSightGroup,
+    bow_sight_pro: bowPinSightGroup,
+    bow_sight_3x: bowPinSightGroup,
+    bow_sight_4x: bowPinSightGroup,
+    bow_sight_5x: bowPinSightGroup,
     reflex_holo: bowReflex,
     gyro_stabilizer: bowStabilizerGroup,
     carbon_quiver: bowQuiverGroup,
@@ -1113,6 +1121,7 @@ export function buildWeaponViewModels(): Record<WeaponId, THREE.Group> {
 
   thumper_carbine.userData.attachmentNodes = {
     scope_6x: cScope,
+    scope_12x16x: cScope,
     reflex_holo: cReflex,
     suppressor_ti: cSuppressor,
     fluted_barrel: cFlutedBarrel,
@@ -1368,6 +1377,7 @@ export function buildWeaponViewModels(): Record<WeaponId, THREE.Group> {
   obsidian_magnum.add(revFastMag);
 
   obsidian_magnum.userData.attachmentNodes = {
+    pistol_scope_4x: revReflex,
     reflex_holo: revReflex,
     suppressor_ti: revSuppressor,
     fluted_barrel: revFluted,
@@ -1696,8 +1706,14 @@ export function syncWeaponAttachmentVisuals(
       | Partial<Record<AttachmentId, THREE.Object3D>>
       | undefined;
     if (nodes) {
+      const visibility = new Map<THREE.Object3D, boolean>();
       for (const [attId, obj] of Object.entries(nodes)) {
-        if (obj) obj.visible = equippedIds.has(attId as AttachmentId);
+        if (!obj) continue;
+        const active = equippedIds.has(attId as AttachmentId);
+        visibility.set(obj, Boolean(visibility.get(obj) || active));
+      }
+      for (const [obj, vis] of visibility.entries()) {
+        obj.visible = vis;
       }
     }
     const ironNode = vm.userData.ironSightNode as THREE.Object3D | undefined;
@@ -1918,11 +1934,23 @@ function createBulletGeometry(): THREE.LatheGeometry {
 export class BallisticsSystem {
   private scene: THREE.Scene;
   private projectiles: ActiveProjectile[] = [];
+  private impacts: {
+    group: THREE.Group;
+    age: number;
+    maxAge: number;
+    kind: 'puff' | 'stuck_arrow';
+    baseRot?: THREE.Euler;
+    specks?: { mesh: THREE.Mesh; vel: THREE.Vector3 }[];
+    ring?: THREE.Mesh;
+  }[] = [];
   private raycaster = new THREE.Raycaster();
   private bulletGeo = createBulletGeometry();
+  private speckGeo = new THREE.DodecahedronGeometry(0.055, 0);
+  private ringGeo = new THREE.RingGeometry(0.08, 0.22, 16);
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
+    this.ringGeo.rotateX(-Math.PI / 2);
   }
 
   public spawnProjectile(
@@ -1972,6 +2000,7 @@ export class BallisticsSystem {
       penetration: basePen,
       remainingPen: basePen,
       caliberClass: w.caliberClass,
+      isArrow,
       weaponName: w.name,
       ammoName: a.name,
       origin: origin.clone(),
@@ -2030,7 +2059,7 @@ export class BallisticsSystem {
       if (segLen > 0.0001) {
         segDir.divideScalar(segLen);
         this.raycaster.set(p.pos, segDir);
-        this.raycaster.far = Math.min(segLen + 0.15, terrainHitDist);
+        this.raycaster.far = Math.min(segLen, terrainHitDist);
 
         const intersects = this.raycaster.intersectObjects(targets, false);
         if (intersects.length > 0 && intersects[0].distance <= terrainHitDist) {
@@ -2168,6 +2197,8 @@ export class BallisticsSystem {
               weaponName: p.weaponName,
               ammoName: p.ammoName,
               distance: distFromOrigin,
+              entryPoint: firstHit.point.clone(),
+              incomingDir: p.vel.clone().normalize(),
             });
 
             if (!overPenetrated) {
@@ -2176,6 +2207,18 @@ export class BallisticsSystem {
             }
           }
         }
+      }
+
+      if (terrainHitDist < Infinity && !stopped) {
+        const tHit = segLen > 0.0001 ? Math.min(1, terrainHitDist / segLen) : 0;
+        const hx = p.pos.x + (nextPos.x - p.pos.x) * tHit;
+        const hz = p.pos.z + (nextPos.z - p.pos.z) * tHit;
+        const hy = getTerrainHeight(hx, hz);
+        this.spawnGroundImpact(
+          new THREE.Vector3(hx, hy, hz),
+          p.vel.clone().normalize(),
+          p.isArrow
+        );
       }
 
       if (stopped || terrainHitDist < Infinity) {
@@ -2187,6 +2230,131 @@ export class BallisticsSystem {
       p.mesh.position.copy(p.pos);
       p.mesh.lookAt(p.pos.clone().add(p.vel));
     }
+
+    this.updateImpacts(dt);
+  }
+
+  private spawnGroundImpact(point: THREE.Vector3, dir: THREE.Vector3, isArrow: boolean): void {
+    // Cap active impacts so long sessions stay lightweight
+    if (this.impacts.length > 26) {
+      this.disposeImpact(0);
+    }
+
+    // 1. Expanding dust/spark puff + 5 flying specks
+    const puffGroup = new THREE.Group();
+    puffGroup.position.copy(point);
+
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: isArrow ? 0x67e8f9 : 0xfde68a,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const ring = new THREE.Mesh(this.ringGeo, ringMat);
+    ring.position.y = 0.06;
+    puffGroup.add(ring);
+
+    const specks: { mesh: THREE.Mesh; vel: THREE.Vector3 }[] = [];
+    const speckColor = isArrow ? 0x7dd3fc : 0xd6d3d1;
+    for (let s = 0; s < 5; s++) {
+      const sm = new THREE.Mesh(
+        this.speckGeo,
+        new THREE.MeshBasicMaterial({
+          color: s === 0 && !isArrow ? 0xfbbf24 : speckColor,
+          transparent: true,
+          opacity: 0.85,
+        })
+      );
+      sm.position.set(0, 0.06, 0);
+      const ang = (s / 5) * Math.PI * 2 + Math.random() * 0.6;
+      const spd = isArrow ? 1.1 + Math.random() * 1.1 : 1.8 + Math.random() * 1.8;
+      puffGroup.add(sm);
+      specks.push({
+        mesh: sm,
+        vel: new THREE.Vector3(Math.cos(ang) * spd, 2.1 + Math.random() * 1.8, Math.sin(ang) * spd),
+      });
+    }
+    this.scene.add(puffGroup);
+    this.impacts.push({ group: puffGroup, age: 0, maxAge: 0.68, kind: 'puff', specks, ring });
+
+    // 2. For arrows, leave the shaft visibly stuck angled into the ground for 12s
+    if (isArrow) {
+      const stuckGroup = new THREE.Group();
+      stuckGroup.position.set(point.x, point.y + 0.02, point.z);
+      const shaft = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.015, 0.015, 0.58, 5),
+        new THREE.MeshBasicMaterial({ color: 0x52f2ff, transparent: true, opacity: 0.92 })
+      );
+      shaft.rotation.x = Math.PI / 2;
+      shaft.position.z = -0.18;
+      stuckGroup.add(shaft);
+      stuckGroup.lookAt(point.clone().add(dir));
+      this.scene.add(stuckGroup);
+      this.impacts.push({
+        group: stuckGroup,
+        age: 0,
+        maxAge: 12.0,
+        kind: 'stuck_arrow',
+        baseRot: stuckGroup.rotation.clone(),
+      });
+    }
+  }
+
+  private updateImpacts(dt: number): void {
+    for (let i = this.impacts.length - 1; i >= 0; i--) {
+      const imp = this.impacts[i];
+      imp.age += dt;
+      if (imp.age >= imp.maxAge) {
+        this.disposeImpact(i);
+        continue;
+      }
+      const t = imp.age / imp.maxAge;
+      if (imp.kind === 'puff') {
+        if (imp.ring) {
+          const sc = 0.6 + t * 3.8;
+          imp.ring.scale.set(sc, 1, sc);
+          (imp.ring.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.72 * (1 - t));
+        }
+        if (imp.specks) {
+          for (const sp of imp.specks) {
+            sp.vel.y -= 9.5 * dt;
+            sp.mesh.position.addScaledVector(sp.vel, dt);
+            if (sp.mesh.position.y < 0.02) sp.mesh.position.y = 0.02;
+            (sp.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.85 * (1 - t));
+          }
+        }
+      } else if (imp.kind === 'stuck_arrow' && imp.baseRot) {
+        // Subtle twang vibration right after hitting the dirt
+        if (imp.age < 0.35) {
+          const vib = Math.sin(imp.age * 52) * 0.07 * (1 - imp.age / 0.35);
+          imp.group.rotation.x = imp.baseRot.x + vib;
+        }
+        if (t > 0.82) {
+          const fade = Math.max(0, (1 - t) / 0.18);
+          imp.group.traverse((c) => {
+            if ((c as THREE.Mesh).isMesh) {
+              ((c as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = 0.92 * fade;
+            }
+          });
+        }
+      }
+    }
+  }
+
+  private disposeImpact(index: number): void {
+    const imp = this.impacts[index];
+    this.scene.remove(imp.group);
+    imp.group.traverse((c) => {
+      if ((c as THREE.Mesh).isMesh) {
+        const m = c as THREE.Mesh;
+        if (m.geometry !== this.speckGeo && m.geometry !== this.ringGeo) {
+          m.geometry.dispose();
+        }
+        (m.material as THREE.Material).dispose();
+      }
+    });
+    this.impacts.splice(index, 1);
   }
 
   private removeProjectile(index: number): void {

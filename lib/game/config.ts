@@ -20,7 +20,7 @@ import {
 export const WORLD_SIZE = 1840;
 export const PLAYABLE_LIMIT = 860;
 export const RENDER_FAR_DISTANCE = 1900;
-export const ANIMAL_VISIBLE_DISTANCE = 440;
+export const ANIMAL_VISIBLE_DISTANCE = 1012;
 export const FLORA_VISIBLE_DISTANCE = 380;
 
 export const OUTPOST_POS = { x: -35, z: 45 };
@@ -40,6 +40,7 @@ export const SPECIES_CONFIGS: Record<SpeciesId, SpeciesConfig> = {
     walkSpeed: 3.6,
     runSpeed: 14.8,
     sightRange: 135,
+    visionConeDeg: 110,
     hearingRange: 165,
     smellRange: 125,
     fleeDistance: 170,
@@ -73,6 +74,7 @@ export const SPECIES_CONFIGS: Record<SpeciesId, SpeciesConfig> = {
     walkSpeed: 2.9,
     runSpeed: 11.4,
     sightRange: 95,
+    visionConeDeg: 88,
     hearingRange: 110,
     smellRange: 160,
     fleeDistance: 140,
@@ -106,6 +108,7 @@ export const SPECIES_CONFIGS: Record<SpeciesId, SpeciesConfig> = {
     walkSpeed: 3.1,
     runSpeed: 12.2,
     sightRange: 165,
+    visionConeDeg: 142,
     hearingRange: 115,
     smellRange: 115,
     fleeDistance: 190,
@@ -139,6 +142,7 @@ export const SPECIES_CONFIGS: Record<SpeciesId, SpeciesConfig> = {
     walkSpeed: 3.9,
     runSpeed: 15.2,
     sightRange: 160,
+    visionConeDeg: 142,
     hearingRange: 145,
     smellRange: 125,
     fleeDistance: 185,
@@ -173,6 +177,7 @@ export const SPECIES_CONFIGS: Record<SpeciesId, SpeciesConfig> = {
     walkSpeed: 3.6,
     runSpeed: 14.0,
     sightRange: 135,
+    visionConeDeg: 110,
     hearingRange: 135,
     smellRange: 155,
     fleeDistance: 165,
@@ -205,7 +210,7 @@ export const WEAPON_DEFS: Record<WeaponId, WeaponDef> = {
     magSize: 5,
     reloadTime: 2.1,
     fireRate: 0.95,
-    muzzleVelocity: 720,
+    muzzleVelocity: 864,
     gravityScale: 0.35,
     windDriftScale: 0.08,
     baseDamage: 58,
@@ -230,7 +235,7 @@ export const WEAPON_DEFS: Record<WeaponId, WeaponDef> = {
     magSize: 1,
     reloadTime: 0.85,
     fireRate: 0.85,
-    muzzleVelocity: 82,
+    muzzleVelocity: 120,
     gravityScale: 1.0,
     windDriftScale: 0.45,
     baseDamage: 66,
@@ -255,7 +260,7 @@ export const WEAPON_DEFS: Record<WeaponId, WeaponDef> = {
     magSize: 6,
     reloadTime: 1.85,
     fireRate: 0.55,
-    muzzleVelocity: 175,
+    muzzleVelocity: 562,
     gravityScale: 0.55,
     windDriftScale: 0.14,
     baseDamage: 68,
@@ -280,7 +285,7 @@ export const WEAPON_DEFS: Record<WeaponId, WeaponDef> = {
     magSize: 6,
     reloadTime: 1.75,
     fireRate: 0.38,
-    muzzleVelocity: 145,
+    muzzleVelocity: 389,
     gravityScale: 0.65,
     windDriftScale: 0.16,
     baseDamage: 60,
@@ -499,11 +504,99 @@ export const ATTACHMENT_DEFS: Record<AttachmentId, AttachmentDef> = {
     price: 260,
     compatibleWeapons: ['viper7', 'thumper_carbine'],
     adsFovOverride: 22,
+    adsFovHighOverride: 14,
+    zoomLabelLow: '6X',
+    zoomLabelHigh: '10X',
     grantsScopeOverlay: true,
     swayMul: 0.78,
-    statSummary: '6x Zoom Scope • -22% Sway',
+    statSummary: '6x–10x Variable Zoom • -22% Sway',
     description:
       'Long-range variable optic with illuminated ballistic reticle for vital precision shots.',
+  },
+  scope_12x16x: {
+    id: 'scope_12x16x',
+    name: 'Apex-12x–16x Long-Range Scope',
+    slot: 'optic',
+    price: 540,
+    compatibleWeapons: ['viper7', 'thumper_carbine'],
+    adsFovOverride: 12,
+    adsFovHighOverride: 9,
+    zoomLabelLow: '12X',
+    zoomLabelHigh: '16X',
+    grantsScopeOverlay: true,
+    swayMul: 0.72,
+    statSummary: '12x–16x Variable Zoom • -28% Sway',
+    description:
+      'Ultra-high magnification sniper optic designed for extreme-distance trophy shots across open basins.',
+  },
+  pistol_scope_4x: {
+    id: 'pistol_scope_4x',
+    name: 'Valkyrie-4x Sidearm Scope',
+    slot: 'optic',
+    price: 220,
+    compatibleWeapons: ['obsidian_magnum'],
+    adsFovOverride: 28,
+    zoomLabelLow: '4X',
+    grantsScopeOverlay: true,
+    swayMul: 0.8,
+    statSummary: '4x Sidearm Scope • -20% Sway',
+    description:
+      'Compact eye-relief 4x optic calibrated for the Obsidian Magnum revolver.',
+  },
+  bow_sight_pro: {
+    id: 'bow_sight_pro',
+    name: 'Apex Pro Clean Pin Sight',
+    slot: 'optic',
+    price: 110,
+    compatibleWeapons: ['solstice_bow'],
+    adsFovOverride: 42,
+    grantsScopeOverlay: false,
+    swayMul: 0.74,
+    statSummary: 'Sharp 1x Fiber Pins • -26% Sway',
+    description:
+      'Refined ultra-crisp micro-fiber bow sight with minimal housing for a clean, sharp unobstructed view.',
+  },
+  bow_sight_3x: {
+    id: 'bow_sight_3x',
+    name: 'Canopy-3x Bow Optic',
+    slot: 'optic',
+    price: 190,
+    compatibleWeapons: ['solstice_bow'],
+    adsFovOverride: 33,
+    zoomLabelLow: '3X',
+    grantsScopeOverlay: true,
+    swayMul: 0.78,
+    statSummary: '3x Bow Scope • -22% Sway',
+    description:
+      'Lightweight magnified compound bow optic for mid-range silent hunting.',
+  },
+  bow_sight_4x: {
+    id: 'bow_sight_4x',
+    name: 'Canopy-4x Bow Optic',
+    slot: 'optic',
+    price: 260,
+    compatibleWeapons: ['solstice_bow'],
+    adsFovOverride: 28,
+    zoomLabelLow: '4X',
+    grantsScopeOverlay: true,
+    swayMul: 0.75,
+    statSummary: '4x Bow Scope • -25% Sway',
+    description:
+      'Balanced 4x magnified bow scope delivering crisp drop estimation on distant targets.',
+  },
+  bow_sight_5x: {
+    id: 'bow_sight_5x',
+    name: 'Canopy-5x Bow Optic',
+    slot: 'optic',
+    price: 340,
+    compatibleWeapons: ['solstice_bow'],
+    adsFovOverride: 24,
+    zoomLabelLow: '5X',
+    grantsScopeOverlay: true,
+    swayMul: 0.72,
+    statSummary: '5x Bow Scope • -28% Sway',
+    description:
+      'Maximum-magnification compound bow sight built for precision archery across open clearings.',
   },
   reflex_holo: {
     id: 'reflex_holo',
@@ -649,6 +742,9 @@ export interface EffectiveWeaponStats {
   windDriftScale: number;
   swayScale: number;
   adsFov: number;
+  adsFovHigh: number | null;
+  zoomLabelLow: string;
+  zoomLabelHigh: string | null;
   hasScopeOverlay: boolean;
 }
 
@@ -668,6 +764,9 @@ export function getEffectiveWeaponStats(
   let swayScale = 1.0;
   // Iron-sight fallback when optic is removed (e.g., Viper-7 without scope zooms less than 6x)
   let adsFov = weaponId === 'viper7' ? 44 : def.adsFov;
+  let adsFovHigh: number | null = null;
+  let zoomLabelLow = weaponId === 'binoculars' ? '8X' : '6X';
+  let zoomLabelHigh: string | null = null;
   let hasScopeOverlay = weaponId === 'binoculars';
 
   if (loadout) {
@@ -687,6 +786,9 @@ export function getEffectiveWeaponStats(
       if (att.swayMul) swayScale *= att.swayMul;
       if (slot === 'optic') {
         if (att.adsFovOverride) adsFov = att.adsFovOverride;
+        adsFovHigh = att.adsFovHighOverride ?? null;
+        if (att.zoomLabelLow) zoomLabelLow = att.zoomLabelLow;
+        zoomLabelHigh = att.zoomLabelHigh ?? null;
         hasScopeOverlay = Boolean(att.grantsScopeOverlay);
       }
     }
@@ -703,6 +805,9 @@ export function getEffectiveWeaponStats(
     windDriftScale,
     swayScale,
     adsFov,
+    adsFovHigh,
+    zoomLabelLow,
+    zoomLabelHigh,
     hasScopeOverlay,
   };
 }

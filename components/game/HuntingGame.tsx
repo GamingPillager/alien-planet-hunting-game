@@ -636,7 +636,14 @@ export function HuntingGame() {
                   }
                 />
               ) : (
-                <WorldMap hud={hud} />
+                <WorldMap
+                  hud={hud}
+                  gamepadBindings={settings.gamepadBindings}
+                  onFastTravelCamp={() => {
+                    engineRef.current?.fastTravelToCamp();
+                    enterOrResumeMap();
+                  }}
+                />
               )}
             </div>
           </div>

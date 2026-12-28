@@ -22,6 +22,7 @@ import {
   VitalOrgan,
   WeatherType,
   WoundLethality,
+  WoundRecord,
 } from './types';
 
 export function getWoundLethality(organ: VitalOrgan): WoundLethality {
@@ -76,6 +77,7 @@ export interface AnimalEntity {
   lastHitWeapon: string;
   lastHitAmmo: string;
   lastHitDistance: number;
+  wounds: WoundRecord[];
   killedByPredator: boolean;
   harvested: boolean;
   activity: AnimalActivity;
@@ -98,6 +100,21 @@ export interface AnimalEntity {
   stamina: number; // tiredness — drains slowest
   vocalTimer: number;
   stepAudioTimer: number;
+  // Smooth terrain-aligned death animation state
+  deathAnimProgress: number;
+  deathDuration: number;
+  deathSide: 1 | -1;
+  deathStartRoll: number;
+  deathStartBodyY: number;
+  deathStartBodyX: number;
+  deathStartHeadX: number;
+  deathStartHeadZ: number;
+  deathStartLegRots: number[];
+  deathStartQuat: THREE.Quaternion;
+  deathTargetQuat: THREE.Quaternion;
+  deathNormal: THREE.Vector3;
+  deathSettled: boolean;
+  lodAccum: number;
 }
 
 export interface TrackSpawnRequest {
@@ -1547,22 +1564,30 @@ export function buildAnimalMesh(
     bodyGroup.add(tailGroup);
   }
 
-  // Anatomical Organ & Skeletal Hitboxes (Brain, Skull, Neck, Heart, Lungs, Stomach, Intestines, Spine, Outer Skin Graze)
+  // Anatomical Organ & Skeletal Hitboxes derived directly from each species' real visible skull geometry
+  // so shots passing between ears or outside the head silhouette cleanly miss!
+  const skullVisR = speciesId === 'gloomboar' ? 0.3 : speciesId === 'miredrake' ? 0.3 : 0.24;
+  const skullScaleX = speciesId === 'miredrake' ? 1.18 : 0.88;
+  const skullScaleY = speciesId === 'miredrake' ? 0.56 : 0.84;
+  const skullScaleZ = speciesId === 'miredrake' ? 1.18 : 1.22;
+
+  const brainHitGeo = new THREE.SphereGeometry(skullVisR * 0.56, 8, 6);
+  brainHitGeo.scale(skullScaleX, skullScaleY * 0.92, skullScaleZ * 0.92);
   addHitbox(
     headGroup,
-    new THREE.SphereGeometry(0.18, 8, 6),
+    brainHitGeo,
     'brain',
-    [0, skullY + 0.02, skullZ + 0.02]
+    [0, skullY + 0.01 * skullVisR, skullZ]
   );
 
-  // Outer bony cranium & brow skull plate wrapping brain (Very-Lethal Instant Drop)
-  const skullHitGeo = new THREE.SphereGeometry(0.26, 8, 6);
-  skullHitGeo.scale(0.95, 0.92, 1.25);
+  // Outer bony cranium plate hugging strictly inside the visible skull silhouette (0.96x)
+  const skullHitGeo = new THREE.SphereGeometry(skullVisR * 0.96, 10, 8);
+  skullHitGeo.scale(skullScaleX, skullScaleY, skullScaleZ);
   addHitbox(
     headGroup,
     skullHitGeo,
     'skull',
-    [0, skullY - 0.01, skullZ + 0.08]
+    [0, skullY, skullZ]
   );
 
   // Cervical spine / major neck vessels along curved neck (Very-Lethal)
@@ -1583,44 +1608,60 @@ export function buildAnimalMesh(
     headTip.clone().normalize()
   );
 
-  // Heart (Very-Lethal)
-  addHitbox(
-    bodyGroup,
-    new THREE.SphereGeometry(0.22, 8, 6),
-    'heart',
-    [0, torsoY - 0.1, 0.42]
-  );
+  // Anatomical Organ Placement (100% consistent with live hit detection & 1:1 3D X-ray viewer):
+  // - Lungs: strictly between the shoulder blades / forelegs
+  // - Heart: small, nestled between the lungs (front half for hare/elk/drake; back half for boar/prowler)
+  // - Stomach: center mass behind the lungs
+  // - Intestines: directly behind the stomach
+  const frontShoulderZ =
+    speciesId === 'voidhare'
+      ? 0.4
+      : speciesId === 'miredrake'
+        ? 0.62
+        : 0.5;
+  const lungCenterZ = frontShoulderZ - 0.04;
+  const heartFrontHalf =
+    speciesId === 'voidhare' || speciesId === 'sporewalker' || speciesId === 'miredrake';
+  const heartZ = heartFrontHalf ? lungCenterZ + 0.1 : lungCenterZ - 0.1;
 
-  // Separate Left & Right Lungs (1 lung hit = Medium-Lethal ~35s; Both = Double Lung Very-Lethal)
+  // Separate Left & Right Lungs between shoulder blades / forelegs
   for (const side of [-1, 1] as const) {
-    const lungGeo = new THREE.SphereGeometry(0.23, 8, 6);
-    lungGeo.scale(0.86, 1.04, 1.32);
+    const lungGeo = new THREE.SphereGeometry(0.19, 8, 6);
+    lungGeo.scale(0.82, 0.96, 1.38);
     addHitbox(
       bodyGroup,
       lungGeo,
       'single_lung',
-      [side * 0.17 * torsoW, torsoY + 0.06, 0.3],
+      [side * 0.145 * torsoW, torsoY + 0.04, lungCenterZ],
       { lungSide: side < 0 ? 'left' : 'right' }
     );
   }
 
+  // Small Heart nestled cleanly between the lungs (front half or back half depending on species)
+  addHitbox(
+    bodyGroup,
+    new THREE.SphereGeometry(0.115, 8, 6),
+    'heart',
+    [0, torsoY - 0.04, heartZ]
+  );
+
   // Thoracic & Lumbar Spine (Very-Lethal)
   const spineMesh = addHitbox(
     bodyGroup,
-    new THREE.CylinderGeometry(0.135, 0.135, torsoLen * 0.74, 6),
+    new THREE.CylinderGeometry(0.12, 0.12, torsoLen * 0.74, 6),
     'spine',
     [0, torsoY + torsoH * 0.32, 0.02]
   );
   spineMesh.rotation.x = Math.PI / 2;
 
-  // Abdominal Digestive Organs: Stomach & Intestines (Low-Lethal ~2m bleed)
-  const stomachGeo = new THREE.SphereGeometry(0.26, 8, 6);
-  stomachGeo.scale(0.95, 0.88, 1.05);
-  addHitbox(bodyGroup, stomachGeo, 'stomach', [0, torsoY - 0.04, -0.05]);
+  // Abdominal Digestive Organs: Stomach (center mass) & Intestines (right behind stomach)
+  const stomachGeo = new THREE.SphereGeometry(0.24, 8, 6);
+  stomachGeo.scale(0.92, 0.86, 0.98);
+  addHitbox(bodyGroup, stomachGeo, 'stomach', [0, torsoY - 0.03, 0.0]);
 
-  const intestineGeo = new THREE.SphereGeometry(0.29, 8, 6);
-  intestineGeo.scale(0.92, 0.84, 1.25);
-  addHitbox(bodyGroup, intestineGeo, 'intestines', [0, torsoY - 0.06, -0.36]);
+  const intestineGeo = new THREE.SphereGeometry(0.25, 8, 6);
+  intestineGeo.scale(0.9, 0.82, 1.18);
+  addHitbox(bodyGroup, intestineGeo, 'intestines', [0, torsoY - 0.05, -0.35]);
 
   // Outer flesh / skin-graze shell covering exterior silhouette outside internal organs & bones
   const torsoSkinGeo = new THREE.SphereGeometry(0.56, 10, 8);
@@ -2018,6 +2059,7 @@ export class FaunaManager {
       lastHitWeapon: 'None',
       lastHitAmmo: 'None',
       lastHitDistance: 0,
+      wounds: [],
       killedByPredator: false,
       harvested: false,
       activity: 'eat',
@@ -2039,6 +2081,20 @@ export class FaunaManager {
       stamina: 50 + Math.random() * 50,
       vocalTimer: 8 + Math.random() * 18,
       stepAudioTimer: 0.5 + Math.random() * 0.5,
+      deathAnimProgress: 0,
+      deathDuration: 1.6,
+      deathSide: 1,
+      deathStartRoll: 0,
+      deathStartBodyY: 0,
+      deathStartBodyX: 0,
+      deathStartHeadX: 0,
+      deathStartHeadZ: 0,
+      deathStartLegRots: [],
+      deathStartQuat: new THREE.Quaternion(),
+      deathTargetQuat: new THREE.Quaternion(),
+      deathNormal: new THREE.Vector3(0, 1, 0),
+      deathSettled: false,
+      lodAccum: Math.random() * 0.075,
     };
 
     this.animals.push(entity);
@@ -2069,7 +2125,14 @@ export class FaunaManager {
     weaponName: string,
     ammoName: string,
     distance: number,
-    caliberClass = 4
+    caliberClass = 4,
+    shooterPos?: { x: number; z: number },
+    woundMeta?: {
+      organsHit?: VitalOrgan[];
+      localEntry?: { x: number; y: number; z: number };
+      localDir?: { x: number; y: number; z: number };
+      overPenetrated?: boolean;
+    }
   ): { diedNow: boolean; organ: VitalOrgan; lethality: WoundLethality } {
     const a = this.getById(animalId);
     if (!a || a.activity === 'dead') {
@@ -2084,6 +2147,21 @@ export class FaunaManager {
     const effBleed = baseBleed * Math.max(0.4, caliberDamageMul);
 
     const incomingLethality = getWoundLethality(organ);
+    // Record every wound sustained up until death with exact local-space entry & direction
+    a.wounds.push({
+      organ,
+      organsHit:
+        woundMeta?.organsHit && woundMeta.organsHit.length > 0
+          ? [...woundMeta.organsHit]
+          : [organ],
+      lethality: incomingLethality,
+      weaponName,
+      ammoName,
+      distance: Math.round(distance),
+      localEntry: woundMeta?.localEntry ? { ...woundMeta.localEntry } : { x: 0, y: 0.9, z: 0 },
+      localDir: woundMeta?.localDir ? { ...woundMeta.localDir } : { x: 0, y: 0, z: -1 },
+      overPenetrated: Boolean(woundMeta?.overPenetrated),
+    });
     const lethalityRank: Record<WoundLethality, number> = {
       non_lethal: 1,
       low: 2,
@@ -2179,7 +2257,56 @@ export class FaunaManager {
       return { diedNow: true, organ, lethality: incomingLethality };
     } else {
       a.activity = 'flee';
-      a.stateTimer = Math.max(12, Math.min(36, bleedDuration * 0.6));
+      a.plannedPhase = null;
+      a.stateTimer = Math.max(18, Math.min(45, bleedDuration * 0.8));
+
+      // Immediately set a distant panic flee target away from the shooter so it sprints right away!
+      let awayAngle = a.yaw;
+      if (shooterPos) {
+        const dx = a.x - shooterPos.x;
+        const dz = a.z - shooterPos.z;
+        awayAngle =
+          Math.hypot(dx, dz) > 0.1
+            ? Math.atan2(dx, dz) + (Math.random() - 0.5) * 0.45
+            : Math.random() * Math.PI * 2;
+      } else {
+        awayAngle = Math.random() * Math.PI * 2;
+      }
+      const fleeDist = Math.max(150, a.config.fleeDistance || 165);
+      const tx = THREE.MathUtils.clamp(
+        a.x + Math.sin(awayAngle) * fleeDist,
+        -PLAYABLE_LIMIT + 30,
+        PLAYABLE_LIMIT - 30
+      );
+      const tz = THREE.MathUtils.clamp(
+        a.z + Math.cos(awayAngle) * fleeDist,
+        -PLAYABLE_LIMIT + 30,
+        PLAYABLE_LIMIT - 30
+      );
+      const dryTarget = findNearestDryLand(tx, tz, 0.5);
+      a.targetX = dryTarget.x;
+      a.targetZ = dryTarget.z;
+      a.yaw = awayAngle;
+
+      // Also spook nearby herd members within 16m (even on silent bow hits)
+      for (const other of this.animals) {
+        if (other.id === a.id || other.activity === 'dead' || other.harvested) continue;
+        if (Math.hypot(other.x - a.x, other.z - a.z) < 16) {
+          other.alertness = 1.0;
+          other.activity = 'flee';
+          other.plannedPhase = null;
+          other.stateTimer = 14 + Math.random() * 10;
+          const oAng = awayAngle + (Math.random() - 0.5) * 0.8;
+          const oDry = findNearestDryLand(
+            THREE.MathUtils.clamp(other.x + Math.sin(oAng) * 125, -PLAYABLE_LIMIT + 30, PLAYABLE_LIMIT - 30),
+            THREE.MathUtils.clamp(other.z + Math.cos(oAng) * 125, -PLAYABLE_LIMIT + 30, PLAYABLE_LIMIT - 30),
+            0.5
+          );
+          other.targetX = oDry.x;
+          other.targetZ = oDry.z;
+        }
+      }
+
       return { diedNow: false, organ, lethality: incomingLethality };
     }
   }
@@ -2190,22 +2317,48 @@ export class FaunaManager {
     a.bleedRate = 0;
     a.killedByPredator = byPredator;
 
+    // Initialize smooth slow roll-over death animation aligned to the terrain slope
     const groundY = getTerrainHeight(a.x, a.z);
-    a.y = groundY;
-    a.root.position.set(a.x, groundY, a.z);
-    a.root.rotation.y = a.yaw;
-    a.bodyGroup.position.y = 0;
-    a.bodyGroup.rotation.z = Math.PI / 2;
-    a.headGroup.rotation.x = 0.18;
-    a.root.updateMatrixWorld(true);
+    const n = new THREE.Vector3();
+    getTerrainNormal(a.x, a.z, n).normalize();
+    a.deathNormal.copy(n);
 
-    // Measure exact world lowest point of the fallen carcass so it always rests flush on the ground
-    const carcassBox = new THREE.Box3().setFromObject(a.bodyGroup);
-    if (Number.isFinite(carcassBox.min.y)) {
-      const dropOffset = groundY - carcassBox.min.y - 0.03;
-      a.root.position.y += dropOffset;
-      a.y = a.root.position.y;
+    // Choose roll side slightly favoring downhill on slopes for realism
+    const rightVec = new THREE.Vector3(Math.cos(a.yaw), 0, -Math.sin(a.yaw));
+    const slopeRight = rightVec.dot(n);
+    if (Math.abs(slopeRight) > 0.08) {
+      a.deathSide = slopeRight < 0 ? 1 : -1;
+    } else {
+      a.deathSide = Math.random() < 0.5 ? 1 : -1;
     }
+
+    a.deathDuration =
+      a.speciesId === 'voidhare'
+        ? 1.05
+        : a.speciesId === 'gloomboar'
+          ? 1.45
+          : a.speciesId === 'rimeprowler'
+            ? 1.55
+            : a.speciesId === 'miredrake'
+              ? 1.7
+              : 2.0; // sporewalker (heavy elk)
+
+    a.deathAnimProgress = 0;
+    a.deathSettled = false;
+    a.deathStartRoll = a.bodyGroup.rotation.z;
+    a.deathStartBodyY = a.bodyGroup.position.y;
+    a.deathStartBodyX = a.bodyGroup.rotation.x;
+    a.deathStartHeadX = a.headGroup.rotation.x;
+    a.deathStartHeadZ = a.headGroup.rotation.z;
+    a.deathStartLegRots = a.legs.map((l) => l.rotation.x);
+
+    a.root.position.set(a.x, groundY, a.z);
+    a.deathStartQuat.copy(a.root.quaternion);
+
+    const up = new THREE.Vector3(0, 1, 0);
+    const qYaw = new THREE.Quaternion().setFromAxisAngle(up, a.yaw);
+    const qSlope = new THREE.Quaternion().setFromUnitVectors(up, n);
+    a.deathTargetQuat.copy(qSlope).multiply(qYaw);
   }
 
   public notifyGunshot(
@@ -2259,7 +2412,7 @@ export class FaunaManager {
   }
 
   public update(
-    dt: number,
+    frameDt: number,
     timeOfDayHours: number,
     weather: WeatherType,
     windAngle: number,
@@ -2286,10 +2439,12 @@ export class FaunaManager {
     const windDirZ = Math.sin(windAngle);
 
     // Dynamically replenish reserve from far-away spawners based on current population cap
-    this.tryDynamicSpawnerTick(dt, playerPos);
+    this.tryDynamicSpawnerTick(frameDt, playerPos);
 
     const rainSightMod =
       weather === 'heavy_rain' ? 0.58 : weather === 'rain' ? 0.72 : weather === 'mist' ? 0.82 : 1.0;
+    const weatherConeMod =
+      weather === 'heavy_rain' ? 0.62 : weather === 'rain' ? 0.76 : weather === 'mist' ? 0.88 : 1.0;
     const rainSoundMod =
       weather === 'heavy_rain' ? 0.42 : weather === 'rain' ? 0.65 : 1.0;
     const rainSmellMod =
@@ -2301,6 +2456,7 @@ export class FaunaManager {
     for (const a of this.animals) {
       if (a.harvested) continue;
 
+      let dt = frameDt;
       const distToPlayer = Math.hypot(a.x - playerPos.x, a.z - playerPos.z);
       a.root.visible = distToPlayer <= ANIMAL_VISIBLE_DISTANCE;
 
@@ -2317,7 +2473,147 @@ export class FaunaManager {
         }
       }
 
-      if (a.activity === 'dead') continue;
+      if (a.activity === 'dead') {
+        if (!a.deathSettled) {
+          a.deathAnimProgress = Math.min(
+            1,
+            a.deathAnimProgress + dt / Math.max(0.4, a.deathDuration)
+          );
+          const t = a.deathAnimProgress;
+
+          // Phase 1: knee buckle / drop (0.0 -> 0.40)
+          const collapseRaw = Math.min(1, t / 0.4);
+          const collapseEase = 1 - Math.pow(1 - collapseRaw, 2.2);
+
+          // Phase 2: heavy roll-over onto side (0.12 -> 0.90) with subtle settle bounce (0.82 -> 1.0)
+          const rollRaw = THREE.MathUtils.clamp((t - 0.12) / 0.78, 0, 1);
+          const rollEase =
+            rollRaw < 0.5
+              ? 4 * rollRaw * rollRaw * rollRaw
+              : 1 - Math.pow(-2 * rollRaw + 2, 3) / 2;
+          const settleWobble =
+            t > 0.82
+              ? Math.sin(((t - 0.82) / 0.18) * Math.PI) * 0.048 * a.deathSide
+              : 0;
+
+          // Smoothly rotate carcass onto its side and flatten pitch
+          a.bodyGroup.rotation.z =
+            THREE.MathUtils.lerp(
+              a.deathStartRoll,
+              a.deathSide * (Math.PI / 2),
+              rollEase
+            ) + settleWobble;
+          a.bodyGroup.rotation.x = THREE.MathUtils.lerp(
+            a.deathStartBodyX,
+            0,
+            rollEase
+          );
+          a.bodyGroup.position.y = THREE.MathUtils.lerp(
+            a.deathStartBodyY,
+            0,
+            collapseEase
+          );
+
+          // Head drops and relaxes slightly with gravity
+          a.headGroup.rotation.x = THREE.MathUtils.lerp(
+            a.deathStartHeadX,
+            0.24,
+            collapseEase
+          );
+          a.headGroup.rotation.z = THREE.MathUtils.lerp(
+            a.deathStartHeadZ,
+            a.deathSide * 0.18,
+            rollEase
+          );
+
+          // Legs buckle & relax instead of freezing rigidly mid-stride
+          for (let li = 0; li < a.legs.length; li++) {
+            const startRot = a.deathStartLegRots[li] ?? 0;
+            const isFront = li < 2;
+            const targetRot = isFront
+              ? (li % 2 === 0 ? 0.32 : -0.18)
+              : (li % 2 === 0 ? -0.34 : 0.22);
+            a.legs[li].rotation.x = THREE.MathUtils.lerp(
+              startRot,
+              targetRot,
+              collapseEase
+            );
+          }
+
+          // Tail relaxes flat
+          if (a.tailGroup) {
+            a.tailGroup.rotation.x = THREE.MathUtils.lerp(
+              a.tailGroup.rotation.x,
+              -0.18,
+              dt * 4
+            );
+            a.tailGroup.rotation.y = THREE.MathUtils.lerp(
+              a.tailGroup.rotation.y,
+              a.deathSide * 0.28,
+              dt * 4
+            );
+          }
+
+          // Smoothly align carcass plane to the exact terrain slope normal
+          const alignEase = 1 - Math.pow(1 - Math.min(1, t / 0.88), 2);
+          a.root.quaternion.slerpQuaternions(
+            a.deathStartQuat,
+            a.deathTargetQuat,
+            alignEase
+          );
+
+          // Seat the carcass flush along the terrain surface normal so it neither floats nor sinks on hills
+          const groundY = getTerrainHeight(a.x, a.z);
+          const groundCenter = new THREE.Vector3(a.x, groundY, a.z);
+          a.root.position.set(a.x, groundY, a.z);
+          a.root.updateMatrixWorld(true);
+
+          const carcassBox = new THREE.Box3().setFromObject(a.bodyGroup);
+          if (Number.isFinite(carcassBox.min.y)) {
+            const corners = [
+              new THREE.Vector3(carcassBox.min.x, carcassBox.min.y, carcassBox.min.z),
+              new THREE.Vector3(carcassBox.max.x, carcassBox.min.y, carcassBox.min.z),
+              new THREE.Vector3(carcassBox.min.x, carcassBox.min.y, carcassBox.max.z),
+              new THREE.Vector3(carcassBox.max.x, carcassBox.min.y, carcassBox.max.z),
+              new THREE.Vector3(carcassBox.min.x, carcassBox.max.y, carcassBox.min.z),
+              new THREE.Vector3(carcassBox.max.x, carcassBox.max.y, carcassBox.min.z),
+              new THREE.Vector3(carcassBox.min.x, carcassBox.max.y, carcassBox.max.z),
+              new THREE.Vector3(carcassBox.max.x, carcassBox.max.y, carcassBox.max.z),
+            ];
+            let minNormalDist = Infinity;
+            for (const c of corners) {
+              const d = c.sub(groundCenter).dot(a.deathNormal);
+              if (d < minNormalDist) minNormalDist = d;
+            }
+            if (Number.isFinite(minNormalDist)) {
+              // Tuck very slightly (0.04m) into terrain so curved edges visually rest on the ground
+              a.root.position.addScaledVector(a.deathNormal, -minNormalDist - 0.04);
+            }
+            a.y = a.root.position.y;
+          }
+
+          if (t >= 1) {
+            a.deathSettled = true;
+          }
+        }
+        continue;
+      }
+
+      // Distance-based simulation & animation LOD:
+      // Nearby / fleeing / wounded animals update at full 60Hz; distant healthy animals step at ~13Hz (staggered).
+      if (
+        distToPlayer > 120 &&
+        a.activity !== 'flee' &&
+        a.bleedTimeRemaining <= 0
+      ) {
+        a.lodAccum += frameDt;
+        if (a.lodAccum < 0.075) continue;
+        dt = Math.min(0.14, a.lodAccum);
+        a.lodAccum = 0;
+      } else if (a.lodAccum > 0) {
+        dt = Math.min(0.14, frameDt + a.lodAccum);
+        a.lodAccum = 0;
+      }
 
       // Wound bleed timer & tracking blood drops
       if (a.bleedTimeRemaining > 0) {
@@ -2387,8 +2683,11 @@ export class FaunaManager {
               : 1.0;
         const treeStandSightMul = playerInTreeStand ? 0.72 : 1.0;
 
+        const effectiveHalfConeRad =
+          ((a.config.visionConeDeg * weatherConeMod) / 2) * (Math.PI / 180);
+        const inFrontCone = facingDot > Math.cos(effectiveHalfConeRad);
         const sightCone =
-          a.activity === 'sleep' ? 0.25 : facingDot > 0.1 ? 1.0 : 0.32;
+          a.activity === 'sleep' ? 0.25 : inFrontCone ? 1.0 : 0.32;
         const effectiveSight =
           a.config.sightRange *
           rainSightMod *

@@ -140,7 +140,7 @@ export function HUD({
             <div className="absolute top-5 left-1/2 -translate-x-1/2 border border-cyan-400/40 bg-[#040d18]/85 px-3 py-0.5 font-mono text-[10px] tracking-[0.2em] text-cyan-200">
               {weapon.id === 'binoculars'
                 ? '8X RECON RANGEFINDER'
-                : `6X BALLISTIC // ${weapon.caliberLabel.toUpperCase()}`}
+                : `${hud.scopeZoomLabel ?? `${hud.scopeZoomHigh ? '10X' : '6X'} BALLISTIC • [SCROLL]`} // ${weapon.caliberLabel.toUpperCase()}`}
             </div>
           </div>
         </div>
