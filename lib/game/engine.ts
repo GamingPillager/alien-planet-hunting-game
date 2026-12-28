@@ -134,10 +134,10 @@ export class HuntingGameEngine {
   private muzzleFlashLight = new THREE.PointLight(0xffb454, 0, 14, 2);
   private muzzleFlashTimer = 0;
 
-  // Player state
-  private playerX = OUTPOST_POS.x + 8;
+  // Player state (spawn near the campfire inside the fenced Outpost Camp)
+  private playerX = OUTPOST_POS.x + 1.85;
   private playerY = 0;
-  private playerZ = OUTPOST_POS.z + 10;
+  private playerZ = OUTPOST_POS.z + 5.25;
   private verticalVel = 0;
   private isGrounded = true;
   private yaw = -0.5;
@@ -798,13 +798,14 @@ export class HuntingGameEngine {
       // Ignore storage errors
     }
 
-    this.playerX = OUTPOST_POS.x + 8;
-    this.playerZ = OUTPOST_POS.z + 10;
+    this.playerX = OUTPOST_POS.x + 1.85;
+    this.playerZ = OUTPOST_POS.z + 5.25;
     this.playerY = getTerrainHeight(this.playerX, this.playerZ);
     this.verticalVel = 0;
     this.isGrounded = true;
-    this.yaw = -0.5;
-    this.pitch = 0;
+    // Face comfortably toward the campfire inside the fenced camp perimeter
+    this.yaw = Math.atan2(-(3.4 - 1.85), -(6.16 - 5.25));
+    this.pitch = -0.05;
     this.stance = 'standing';
     this.eyeHeight = 1.72;
     this.stamina = 100;

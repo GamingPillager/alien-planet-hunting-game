@@ -192,6 +192,7 @@ export function HuntingGame() {
   const [inReserve, setInReserve] = useState(false);
   const [menuOpen, setMenuOpen] = useState(true);
   const [escPaused, setEscPaused] = useState(false);
+  const [confirmQuitTarget, setConfirmQuitTarget] = useState<'menu' | 'desktop' | null>(null);
   const [fieldTab, setFieldTab] = useState<'inventory' | 'map' | 'perks' | null>(null);
   const [windowFocused, setWindowFocused] = useState(true);
   const [exitedGame, setExitedGame] = useState(false);
@@ -514,9 +515,25 @@ export function HuntingGame() {
             >
               Resume Hunt
             </button>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                onClick={handleSaveGame}
+                className="rounded-lg border border-emerald-400/70 bg-emerald-500/20 px-3 py-1.5 text-center text-[11px] font-bold text-emerald-100 transition hover:bg-emerald-500/35"
+              >
+                {saveFeedback === 'Progress saved!' ? 'Saved ✓' : 'Save Game'}
+              </button>
+              <button
+                disabled={!saveSummary}
+                onClick={handleLoadGame}
+                className="rounded-lg border border-sky-400/55 bg-sky-950/55 px-3 py-1.5 text-center text-[11px] font-bold text-sky-100 transition hover:bg-sky-800/60 disabled:cursor-not-allowed disabled:border-slate-800 disabled:bg-slate-900/50 disabled:text-slate-500"
+              >
+                Load Save
+              </button>
+            </div>
             <button
               onClick={() => {
                 setEscPaused(false);
+                setConfirmQuitTarget(null);
                 setActiveTab('settings');
                 setMenuOpen(true);
               }}
@@ -525,17 +542,67 @@ export function HuntingGame() {
               Settings
             </button>
             <button
-              onClick={handleReturnToMainMenu}
+              onClick={() => setConfirmQuitTarget('menu')}
               className="rounded-lg border border-slate-500/60 bg-slate-800/70 px-4 py-1.5 text-left text-xs font-semibold text-slate-100 transition hover:bg-slate-700/80"
             >
               Exit to Main Menu
             </button>
             <button
-              onClick={() => void handleExitGame()}
+              onClick={() => setConfirmQuitTarget('desktop')}
               className="rounded-lg border border-rose-400/60 bg-rose-950/55 px-4 py-1.5 text-left text-xs font-semibold text-rose-200 transition hover:bg-rose-600/80 hover:text-white"
             >
               Exit to Desktop
             </button>
+
+            {confirmQuitTarget && (
+              <div className="mt-1.5 rounded-xl border border-amber-400/60 bg-[#050f1b]/95 p-3 shadow-[0_0_20px_rgba(251,191,36,0.18)]">
+                <div className="mb-1 text-[11px] font-bold text-amber-200">
+                  {confirmQuitTarget === 'menu'
+                    ? 'Exit to Main Menu?'
+                    : 'Exit to Desktop?'}
+                </div>
+                <p className="mb-2.5 text-[10px] leading-snug text-slate-300">
+                  Any unsaved progress since your last manual save will be lost.
+                </p>
+                <div className="flex flex-col gap-1">
+                  <button
+                    onClick={() => {
+                      const target = confirmQuitTarget;
+                      handleSaveGame();
+                      setConfirmQuitTarget(null);
+                      if (target === 'menu') {
+                        handleReturnToMainMenu();
+                      } else {
+                        void handleExitGame();
+                      }
+                    }}
+                    className="rounded-md border border-emerald-400/75 bg-emerald-500/25 px-3 py-1 text-[11px] font-bold text-emerald-100 transition hover:bg-emerald-500/45"
+                  >
+                    Save &amp; {confirmQuitTarget === 'menu' ? 'Exit' : 'Quit'}
+                  </button>
+                  <button
+                    onClick={() => {
+                      const target = confirmQuitTarget;
+                      setConfirmQuitTarget(null);
+                      if (target === 'menu') {
+                        handleReturnToMainMenu();
+                      } else {
+                        void handleExitGame();
+                      }
+                    }}
+                    className="rounded-md border border-rose-400/60 bg-rose-950/60 px-3 py-1 text-[11px] font-semibold text-rose-200 transition hover:bg-rose-600/80 hover:text-white"
+                  >
+                    Exit Without Saving
+                  </button>
+                  <button
+                    onClick={() => setConfirmQuitTarget(null)}
+                    className="rounded-md border border-slate-700 bg-slate-800/80 px-3 py-1 text-[11px] font-semibold text-slate-200 transition hover:bg-slate-700"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
