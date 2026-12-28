@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OUTPOST_POS, PLAYABLE_LIMIT, WORLD_SIZE } from './config';
 import { NeedZone } from './types';
 
-export const TERRAIN_SEGMENTS = 180;
+export const TERRAIN_SEGMENTS = 220;
 export const WATER_LEVEL = -1.35;
 
 const HALF = WORLD_SIZE / 2;
@@ -42,42 +42,94 @@ function fbm(x: number, z: number): number {
   return value;
 }
 
+/** Ridged multifractal noise for sharp mountain ridges, crags, and soaring alpine peaks */
+function ridgedFbm(x: number, z: number): number {
+  let sum = 0;
+  let amp = 0.52;
+  let freq = 1;
+  let weight = 1;
+  for (let i = 0; i < 4; i++) {
+    let n = 1 - Math.abs(valueNoise(x * freq, z * freq) * 2 - 1);
+    n = n * n * weight;
+    weight = Math.min(1, Math.max(0.25, n * 1.4));
+    sum += n * amp;
+    freq *= 2.12;
+    amp *= 0.48;
+  }
+  return sum;
+}
+
 /**
- * Analytical base heightmap for the Pandora-inspired alien valley:
- * - Winding central bioluminescent river/basin
- * - Rolling valleys, mesas, and gentle ridges
- * - Flattened pad around the Outpost Rest Camp
+ * Analytical heightmap for the dramatic alien mountainous reserve (1840×1840):
+ * - Soaring ridged mountain ranges, steep rock cliffs, and terraced alpine benches
+ * - Winding main river canyon + NW highland tributary + two alpine drinking lagoons
+ * - Smooth flat scenic plateau around Outpost Camp
  */
 export function computeAnalyticalHeight(x: number, z: number): number {
-  // Winding river channel running roughly SW to NE
-  const riverCenterX = Math.sin(z * 0.0085) * 95 + Math.cos(z * 0.004) * 35;
+  // Primary winding river canyon sweeping across the entire 1840×1840 reserve
+  const riverCenterX = Math.sin(z * 0.0046) * 185 + Math.cos(z * 0.0022) * 85;
   const distToRiver = Math.abs(x - riverCenterX);
-  const riverCarve = Math.exp(-(distToRiver * distToRiver) / (46 * 46)) * 6.8;
 
-  // Secondary western lagoon basin for drinking zones
-  const dxLagoon = x + 150;
-  const dzLagoon = z + 95;
-  const lagoonDistSq = dxLagoon * dxLagoon + dzLagoon * dzLagoon;
-  const lagoonCarve = Math.exp(-lagoonDistSq / (58 * 58)) * 5.6;
+  // Secondary highland tributary curving from NW mountains into main river
+  const tribCenterZ = -180 + Math.sin(x * 0.0055) * 120;
+  const distToTrib = Math.abs(z - tribCenterZ);
+  const tribMask = x < riverCenterX + 40 ? 1.0 : Math.max(0, 1 - (x - riverCenterX - 40) / 140);
 
-  // Macro rolling terrain + finer ridges
-  const macro = fbm(x * 0.0045 + 3.1, z * 0.0045 - 1.7) * 22.0;
-  const detail = fbm(x * 0.017 - 4.2, z * 0.017 + 2.8) * 3.8;
+  // Two deep alpine lagoon basins (West & East drinking hollows)
+  const dxWest = x + 310;
+  const dzWest = z + 190;
+  const westDist = Math.hypot(dxWest, dzWest);
 
-  // Outer perimeter amphitheater rim so valley feels vast and natural
+  const dxEast = x - 390;
+  const dzEast = z - 240;
+  const eastDist = Math.hypot(dxEast, dzEast);
+
+  // Dramatic interior mountains, soaring ridges & steep rock cliffs
+  const rolling = fbm(x * 0.0024 + 2.7, z * 0.0024 - 1.4) * 34.0;
+  const ridges = ridgedFbm(x * 0.0031 - 1.2, z * 0.0031 + 3.6) * 58.0;
+  const detail = fbm(x * 0.014 - 4.2, z * 0.014 + 2.8) * 6.2;
+
+  // Light rock-shelf terracing for natural cliff benches & vertical contrast
+  const rawElevated = Math.max(0, ridges + rolling * 0.55);
+  const terraceStep = 14.0;
+  const terraced =
+    Math.floor(rawElevated / terraceStep) * terraceStep +
+    THREE.MathUtils.smoothstep(
+      (rawElevated % terraceStep) / terraceStep,
+      0.18,
+      0.82
+    ) *
+      terraceStep;
+  const mountainMass = THREE.MathUtils.lerp(rawElevated, terraced, 0.34);
+
+  // Outer perimeter alpine peak wall properly scaled for the doubled 1840×1840 world
   const radial = Math.hypot(x, z);
-  const rim = Math.max(0, (radial - 340) * 0.22);
+  const rim = Math.max(0, (radial - 690) * 0.32);
 
-  let h = 3.2 + macro + detail + rim - riverCarve - lagoonCarve;
+  let h = 2.8 + mountainMass + detail + rim;
 
-  // Smooth plateau around the Outpost Camp
+  // Guaranteed deep water blend so BOTH winding rivers & lagoons ALWAYS slice cleanly below WATER_LEVEL!
+  const riverBed = WATER_LEVEL - 4.8;
+  const mainRiverBlend = 1 - THREE.MathUtils.smoothstep(distToRiver, 22, 74);
+  h = THREE.MathUtils.lerp(h, riverBed, mainRiverBlend);
+
+  const tribRiverBlend = (1 - THREE.MathUtils.smoothstep(distToTrib, 16, 56)) * tribMask;
+  h = THREE.MathUtils.lerp(h, riverBed + 0.6, tribRiverBlend);
+
+  const westLagoonBlend = 1 - THREE.MathUtils.smoothstep(westDist, 36, 98);
+  h = THREE.MathUtils.lerp(h, WATER_LEVEL - 5.5, westLagoonBlend);
+
+  const eastLagoonBlend = 1 - THREE.MathUtils.smoothstep(eastDist, 40, 106);
+  h = THREE.MathUtils.lerp(h, WATER_LEVEL - 5.8, eastLagoonBlend);
+
+  // Smooth flat scenic plateau around the Outpost Camp (elevated slightly overlooking the canyon)
   const dxCamp = x - OUTPOST_POS.x;
   const dzCamp = z - OUTPOST_POS.z;
   const campDist = Math.hypot(dxCamp, dzCamp);
-  if (campDist < 28) {
-    const t = Math.max(0, Math.min(1, (campDist - 10) / 18));
+  if (campDist < 36) {
+    const t = Math.max(0, Math.min(1, (campDist - 12) / 24));
     const smoothT = t * t * (3 - 2 * t);
-    const campFlatHeight = 2.6;
+    const campFlatHeight = 4.2;
     h = campFlatHeight * (1 - smoothT) + h * smoothT;
   }
 

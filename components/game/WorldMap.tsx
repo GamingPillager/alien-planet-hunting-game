@@ -9,13 +9,36 @@ interface WorldMapProps {
   hud: HUDState;
 }
 
-const MAP_RES = 260;
+const MAP_RES = 400;
+const MIN_ZOOM = 1;
+const MAX_ZOOM = 8;
+
+// Exact 1:1 world positions of the 6 Pandora Floating Rock Islands & Waterfalls (matching lib/game/world.ts)
+const FLOATING_ISLAND_WATERFALLS: { x: number; z: number; label: string }[] = [
+  { x: -248, z: -158, label: 'Floating Falls NW' },
+  { x: -340, z: -265, label: 'High Spire Falls' },
+  { x: 320, z: 185, label: 'Canyon Cascade E' },
+  { x: 455, z: 295, label: 'Twin Peak Falls' },
+  { x: 115, z: -310, label: 'Ridge Falls N' },
+  { x: -165, z: 360, label: 'Basin Falls S' },
+];
 
 export function WorldMap({ hud }: WorldMapProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
   const [cursorCoords, setCursorCoords] = useState<{ x: number; z: number } | null>(null);
+  const [zoom, setZoom] = useState(1);
+  // Pan center in normalized world coords (-0.5..0.5)
+  const [center, setCenter] = useState<{ nx: number; nz: number }>({ nx: 0, nz: 0 });
+  const dragRef = useRef<{ active: boolean; startX: number; startY: number; origNx: number; origNz: number }>({
+    active: false,
+    startX: 0,
+    startY: 0,
+    origNx: 0,
+    origNz: 0,
+  });
 
-  // Render real terrain contours + river/lagoon bathymetry once onto offscreen map canvas
+  // Render exact 1:1 terrain heightfield, mountain ridges, rock cliffs, rivers & lagoons
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -38,30 +61,28 @@ export function WorldMap({ hud }: WorldMapProps) {
         let b = 46;
 
         if (h < WATER_LEVEL) {
-          // Deep to shallow water gradient
-          const depth = Math.min(1, (WATER_LEVEL - h) / 4.5);
+          const depth = Math.min(1, (WATER_LEVEL - h) / 7.5);
           r = Math.round(28 - depth * 18);
-          g = Math.round(122 - depth * 68);
-          b = Math.round(156 - depth * 54);
-          // Crisp shoreline highlight rim
-          if (WATER_LEVEL - h < 0.25) {
-            r = 88;
-            g = 212;
-            b = 232;
+          g = Math.round(132 - depth * 72);
+          b = Math.round(168 - depth * 56);
+          if (WATER_LEVEL - h < 0.35) {
+            r = 96;
+            g = 220;
+            b = 240;
           }
         } else {
-          // Dry terrain elevation bands (mossy lowlands -> violet ridges)
-          const t = Math.min(1, (h - WATER_LEVEL) / 18);
-          r = Math.round(22 + t * 44);
-          g = Math.round(42 + t * 28 - Math.max(0, t - 0.5) * 20);
-          b = Math.round(52 + t * 58);
+          // Elevation bands covering lowlands -> mountain cliffs -> high peaks
+          const t = Math.min(1, (h - WATER_LEVEL) / 68);
+          r = Math.round(20 + t * 62);
+          g = Math.round(40 + t * 34 - Math.max(0, t - 0.55) * 26);
+          b = Math.round(48 + t * 72);
 
-          // Subtle topographic contour rings every 2.5 units
-          const band = Math.abs(((h - WATER_LEVEL) % 2.5) - 1.25);
-          if (band > 1.15) {
-            r = Math.min(255, r + 14);
-            g = Math.min(255, g + 18);
-            b = Math.min(255, b + 20);
+          // Crisp topographic contour lines every 6m
+          const band = Math.abs(((h - WATER_LEVEL) % 6) - 3);
+          if (band > 2.75) {
+            r = Math.min(255, r + 18);
+            g = Math.min(255, g + 22);
+            b = Math.min(255, b + 24);
           }
         }
 
@@ -74,208 +95,345 @@ export function WorldMap({ hud }: WorldMapProps) {
     ctx.putImageData(img, 0, 0);
   }, []);
 
-  const worldToPct = (wx: number, wz: number) => ({
-    left: ((wx + WORLD_SIZE * 0.5) / WORLD_SIZE) * 100,
-    top: ((wz + WORLD_SIZE * 0.5) / WORLD_SIZE) * 100,
-  });
-
-  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const nx = (e.clientX - rect.left) / rect.width;
-    const ny = (e.clientY - rect.top) / rect.height;
-    setCursorCoords({
-      x: Math.round((nx - 0.5) * WORLD_SIZE),
-      z: Math.round((ny - 0.5) * WORLD_SIZE),
-    });
+  const clampCenter = (nx: number, nz: number, z: number) => {
+    const maxPan = Math.max(0, 0.5 - 0.5 / z);
+    return {
+      nx: Math.max(-maxPan, Math.min(maxPan, nx)),
+      nz: Math.max(-maxPan, Math.min(maxPan, nz)),
+    };
   };
 
-  const playerPct = worldToPct(hud.playerX, hud.playerZ);
-  const outpostPct = worldToPct(hud.outpostPos.x, hud.outpostPos.z);
+  const applyZoom = (nextZoom: number) => {
+    const clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number(nextZoom.toFixed(2))));
+    setZoom(clamped);
+    setCenter((c) => clampCenter(c.nx, c.nz, clamped));
+  };
+
+  const centerOnPlayer = () => {
+    const targetNx = hud.playerX / WORLD_SIZE;
+    const targetNz = hud.playerZ / WORLD_SIZE;
+    const nextZoom = Math.max(zoom, 2);
+    setZoom(nextZoom);
+    setCenter(clampCenter(targetNx, targetNz, nextZoom));
+  };
+
+  // Static 1:1 coordinate inside the zoomed inner layer (canvas & ALL icons share the exact same transform!)
+  const layerPct = (wx: number, wz: number) => ({
+    left: (wx / WORLD_SIZE + 0.5) * 100,
+    top: (wz / WORLD_SIZE + 0.5) * 100,
+  });
+
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.28 : 1 / 1.28;
+    applyZoom(zoom * factor);
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (zoom <= 1) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragRef.current = {
+      active: true,
+      startX: e.clientX,
+      startY: e.clientY,
+      origNx: center.nx,
+      origNz: center.nz,
+    };
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const mx = (e.clientX - rect.left) / rect.width - 0.5;
+    const my = (e.clientY - rect.top) / rect.height - 0.5;
+    const wx = (mx / zoom + center.nx) * WORLD_SIZE;
+    const wz = (my / zoom + center.nz) * WORLD_SIZE;
+    setCursorCoords({ x: Math.round(wx), z: Math.round(wz) });
+
+    if (dragRef.current.active) {
+      const dxNorm = (e.clientX - dragRef.current.startX) / (rect.width * zoom);
+      const dzNorm = (e.clientY - dragRef.current.startY) / (rect.height * zoom);
+      setCenter(clampCenter(dragRef.current.origNx - dxNorm, dragRef.current.origNz - dzNorm, zoom));
+    }
+  };
+
+  const handlePointerUp = () => {
+    dragRef.current.active = false;
+  };
+
+  const playerPct = layerPct(hud.playerX, hud.playerZ);
+  const outpostPct = layerPct(hud.outpostPos.x, hud.outpostPos.z);
+  const borderTL = layerPct(-PLAYABLE_LIMIT, -PLAYABLE_LIMIT);
+  const borderBR = layerPct(PLAYABLE_LIMIT, PLAYABLE_LIMIT);
   const yawDeg = (-hud.yaw * 180) / Math.PI;
   const windDeg = Math.round(((hud.windAngle * 180) / Math.PI + 360) % 360);
 
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-      {/* Main Top-Down Reserve Map */}
+      {/* Main 1:1 Interactive Zoomable Reserve Map */}
       <div className="lg:col-span-9">
         <div
-          onMouseMove={handleMouseMove}
-          onMouseLeave={() => setCursorCoords(null)}
-          className="relative mx-auto aspect-square w-full max-w-[540px] overflow-hidden rounded-xl border border-cyan-400/50 bg-[#06131f] shadow-[0_0_28px_rgba(34,211,238,0.16)]"
+          ref={viewportRef}
+          onWheel={handleWheel}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
+          onMouseLeave={() => {
+            setCursorCoords(null);
+            dragRef.current.active = false;
+          }}
+          className={`relative mx-auto aspect-square w-full max-w-[540px] select-none overflow-hidden rounded-xl border border-cyan-400/50 bg-[#040d18] shadow-[0_0_28px_rgba(34,211,238,0.16)] ${
+            zoom > 1 ? 'cursor-grab active:cursor-grabbing' : 'cursor-crosshair'
+          }`}
         >
-          <canvas
-            ref={canvasRef}
-            width={MAP_RES}
-            height={MAP_RES}
-            className="h-full w-full object-cover"
-          />
+          {/* Single Unified Zoomed Layer: Canvas + Border + ALL Markers locked 1:1 */}
+          <div
+            className="pointer-events-none absolute"
+            style={{
+              width: `${zoom * 100}%`,
+              height: `${zoom * 100}%`,
+              left: `${(0.5 - (center.nx + 0.5) * zoom) * 100}%`,
+              top: `${(0.5 - (center.nz + 0.5) * zoom) * 100}%`,
+            }}
+          >
+            <canvas
+              ref={canvasRef}
+              width={MAP_RES}
+              height={MAP_RES}
+              className="h-full w-full"
+            />
 
-          {/* Subtle Grid Overlay + Playable Reserve Border */}
-          <div className="pointer-events-none absolute inset-0 border border-cyan-500/20">
-            <div className="absolute inset-x-0 top-1/2 h-px bg-cyan-300/15" />
-            <div className="absolute inset-y-0 left-1/2 w-px bg-cyan-300/15" />
+            {/* Exact 1:1 Playable Reserve Boundary */}
             <div
-              className="absolute border border-dashed border-cyan-400/35"
+              className="pointer-events-none absolute border border-dashed border-cyan-300/45"
               style={{
-                left: `${((WORLD_SIZE * 0.5 - PLAYABLE_LIMIT) / WORLD_SIZE) * 100}%`,
-                top: `${((WORLD_SIZE * 0.5 - PLAYABLE_LIMIT) / WORLD_SIZE) * 100}%`,
-                right: `${((WORLD_SIZE * 0.5 - PLAYABLE_LIMIT) / WORLD_SIZE) * 100}%`,
-                bottom: `${((WORLD_SIZE * 0.5 - PLAYABLE_LIMIT) / WORLD_SIZE) * 100}%`,
+                left: `${borderTL.left}%`,
+                top: `${borderTL.top}%`,
+                width: `${borderBR.left - borderTL.left}%`,
+                height: `${borderBR.top - borderTL.top}%`,
               }}
             />
-          </div>
 
-          {/* Highlighted / Discovered Need Zones */}
-          {hud.minimapZones.map((z, idx) => {
-            if (!z.discovered) return null;
-            const pos = worldToPct(z.x, z.z);
-            const colorClass =
-              z.type === 'feed'
-                ? 'border-emerald-300 bg-emerald-400/35 text-emerald-100'
-                : z.type === 'drink'
-                  ? 'border-cyan-300 bg-cyan-400/35 text-cyan-100'
-                  : 'border-violet-300 bg-violet-400/35 text-violet-100';
-            return (
-              <div
-                key={`z-${idx}`}
-                style={{ left: `${pos.left}%`, top: `${pos.top}%` }}
-                title={z.label}
-                className={`absolute h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 shadow ${colorClass}`}
-              />
-            );
-          })}
+            {/* Discovered Need Zones */}
+            {hud.minimapZones.map((z, i) => {
+              if (!z.discovered) return null;
+              const p = layerPct(z.x, z.z);
+              const cls =
+                z.type === 'feed'
+                  ? 'border-emerald-300 bg-emerald-400/45'
+                  : z.type === 'drink'
+                    ? 'border-cyan-300 bg-cyan-400/45'
+                    : 'border-purple-300 bg-purple-400/45';
+              return (
+                <div
+                  key={`z-${i}`}
+                  title={`${z.type.toUpperCase()} Zone`}
+                  className={`pointer-events-none absolute h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border ${cls}`}
+                  style={{ left: `${p.left}%`, top: `${p.top}%` }}
+                />
+              );
+            })}
 
-          {/* Highlighted / Pinned Animal Tracks */}
-          {hud.minimapTracks.map((t, idx) => {
-            const pos = worldToPct(t.x, t.z);
-            return (
-              <div
-                key={`t-${idx}`}
-                style={{ left: `${pos.left}%`, top: `${pos.top}%` }}
-                className={`pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full ${
-                  t.type === 'blood'
-                    ? 'h-2 w-2 bg-rose-400 shadow-[0_0_6px_#fb7185]'
-                    : t.focused
-                      ? 'h-2 w-2 bg-amber-300 shadow-[0_0_6px_#fcd34d]'
-                      : 'h-1.5 w-1.5 bg-cyan-300/80'
-                }`}
-              />
-            );
-          })}
+            {/* Deployed Tree Stands */}
+            {hud.minimapStands.map((s, i) => {
+              const p = layerPct(s.x, s.z);
+              return (
+                <div
+                  key={`st-${i}`}
+                  title="Hunting Stand"
+                  className="pointer-events-none absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-[2px] border border-cyan-100 bg-cyan-400 shadow-[0_0_6px_rgba(34,211,238,0.8)]"
+                  style={{ left: `${p.left}%`, top: `${p.top}%` }}
+                />
+              );
+            })}
 
-          {/* Deployed Hunting Tree Stands */}
-          {hud.minimapStands.map((s, idx) => {
-            const pos = worldToPct(s.x, s.z);
-            return (
-              <div
-                key={`s-${idx}`}
-                style={{ left: `${pos.left}%`, top: `${pos.top}%` }}
-                title="Deployed Hunting Stand"
-                className="pointer-events-none absolute h-3 w-3 -translate-x-1/2 -translate-y-1/2 rotate-45 border border-rose-200 bg-rose-500 shadow-[0_0_8px_#f43f5e]"
-              />
-            );
-          })}
+            {/* Inspected / Focused Tracks */}
+            {hud.minimapTracks.map((t, i) => {
+              const p = layerPct(t.x, t.z);
+              const color = t.focused
+                ? t.type === 'blood'
+                  ? 'bg-rose-400 ring-1 ring-amber-200'
+                  : 'bg-amber-300 ring-1 ring-yellow-100'
+                : t.type === 'blood'
+                  ? 'bg-rose-500/80'
+                  : 'bg-sky-300/75';
+              return (
+                <div
+                  key={`t-${i}`}
+                  className={`pointer-events-none absolute h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full ${color}`}
+                  style={{ left: `${p.left}%`, top: `${p.top}%` }}
+                />
+              );
+            })}
 
-          {/* Outpost Camp Marker */}
-          <div
-            style={{ left: `${outpostPct.left}%`, top: `${outpostPct.top}%` }}
-            title="Outpost Camp"
-            className="absolute flex h-5 w-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded border border-amber-200 bg-amber-500 text-[10px] font-black text-slate-950 shadow-[0_0_12px_#fbbf24]"
-          >
-            ⌂
-          </div>
+            {/* Pandora Floating Rock Islands & Waterfall Markers (exact 1:1 coordinates) */}
+            {FLOATING_ISLAND_WATERFALLS.map((fi, i) => {
+              const p = layerPct(fi.x, fi.z);
+              return (
+                <div
+                  key={`fi-${i}`}
+                  title={fi.label}
+                  className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2"
+                  style={{ left: `${p.left}%`, top: `${p.top}%` }}
+                >
+                  <div className="h-3 w-3 rounded-full border border-sky-200 bg-sky-400/35 shadow-[0_0_8px_rgba(125,211,252,0.75)]" />
+                  <div className="absolute inset-0 m-auto h-1.5 w-1.5 rounded-full bg-white" />
+                </div>
+              );
+            })}
 
-          {/* Live Player Position & Heading Arrow */}
-          <div
-            style={{
-              left: `${playerPct.left}%`,
-              top: `${playerPct.top}%`,
-              transform: `translate(-50%, -50%) rotate(${yawDeg}deg)`,
-            }}
-            title={`Player (${Math.round(hud.playerX)}, ${Math.round(hud.playerZ)})`}
-            className="pointer-events-none absolute"
-          >
-            <svg viewBox="0 0 24 24" className="h-5 w-5 drop-shadow-[0_0_8px_rgba(34,211,238,0.9)]">
-              <polygon points="12,2 20,20 12,15 4,20" fill="#22d3ee" stroke="#ffffff" strokeWidth="1.4" />
-            </svg>
-          </div>
-
-          {/* Compass Cardinal Labels */}
-          <span className="pointer-events-none absolute left-1/2 top-1.5 -translate-x-1/2 rounded bg-slate-950/70 px-1.5 py-0.5 font-mono text-[10px] font-bold text-cyan-200">
-            N
-          </span>
-          <span className="pointer-events-none absolute bottom-1.5 left-1/2 -translate-x-1/2 rounded bg-slate-950/70 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-300">
-            S
-          </span>
-          <span className="pointer-events-none absolute left-1.5 top-1/2 -translate-y-1/2 rounded bg-slate-950/70 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-300">
-            W
-          </span>
-          <span className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 rounded bg-slate-950/70 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-300">
-            E
-          </span>
-
-          {/* Cursor World Coordinate Readout */}
-          {cursorCoords && (
-            <div className="pointer-events-none absolute bottom-2 right-2 rounded border border-cyan-500/40 bg-slate-950/85 px-2 py-0.5 font-mono text-[10px] text-cyan-200">
-              X: {cursorCoords.x}m • Z: {cursorCoords.z}m
+            {/* Outpost Camp Marker */}
+            <div
+              title="Outpost Camp"
+              className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2"
+              style={{ left: `${outpostPct.left}%`, top: `${outpostPct.top}%` }}
+            >
+              <div className="h-3.5 w-3.5 rotate-45 border border-orange-100 bg-orange-400 shadow-[0_0_10px_rgba(251,146,60,0.85)]" />
             </div>
-          )}
+
+            {/* Live Pulsing Player Blip + Heading Chevron */}
+            <div
+              className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2"
+              style={{ left: `${playerPct.left}%`, top: `${playerPct.top}%` }}
+            >
+              <div className="absolute -inset-2.5 animate-ping rounded-full bg-cyan-400/35" />
+              <div
+                className="relative flex items-center justify-center"
+                style={{ transform: `rotate(${yawDeg}deg)` }}
+              >
+                <svg width="24" height="24" viewBox="0 0 24 24">
+                  <path
+                    d="M12 12 L5 1 A12 12 0 0 1 19 1 Z"
+                    fill="rgba(34,211,238,0.28)"
+                  />
+                  <polygon
+                    points="12,5 17,18 12,15 7,18"
+                    fill="#67e8f9"
+                    stroke="#040d18"
+                    strokeWidth="1.2"
+                  />
+                </svg>
+              </div>
+            </div>
+          </div>
+
+          {/* Zoom Controls Overlay (top-right inside map) */}
+          <div className="absolute top-2.5 right-2.5 flex items-center gap-1 rounded-lg border border-cyan-400/40 bg-[#040d18]/85 p-1 backdrop-blur-sm">
+            <button
+              type="button"
+              onClick={() => applyZoom(zoom / 1.5)}
+              className="h-6 w-6 rounded bg-slate-800 font-mono text-sm font-bold text-cyan-200 hover:bg-slate-700"
+              title="Zoom Out"
+            >
+              −
+            </button>
+            <span className="min-w-[38px] text-center font-mono text-[10px] font-bold text-white">
+              {zoom.toFixed(1)}×
+            </span>
+            <button
+              type="button"
+              onClick={() => applyZoom(zoom * 1.5)}
+              className="h-6 w-6 rounded bg-slate-800 font-mono text-sm font-bold text-cyan-200 hover:bg-slate-700"
+              title="Zoom In"
+            >
+              +
+            </button>
+            <button
+              type="button"
+              onClick={centerOnPlayer}
+              className="ml-0.5 rounded bg-cyan-900/70 px-1.5 py-1 font-mono text-[9px] font-bold uppercase text-cyan-200 hover:bg-cyan-700"
+              title="Center on Player"
+            >
+              Me
+            </button>
+            {zoom > 1 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setZoom(1);
+                  setCenter({ nx: 0, nz: 0 });
+                }}
+                className="rounded bg-slate-800 px-1.5 py-1 font-mono text-[9px] font-bold uppercase text-slate-300 hover:bg-slate-700"
+                title="Reset Full Map"
+              >
+                1×
+              </button>
+            )}
+          </div>
+
+          {/* Live Cursor & Scale Badge */}
+          <div className="pointer-events-none absolute bottom-2 left-2.5 rounded border border-cyan-400/30 bg-[#040d18]/85 px-2 py-0.5 font-mono text-[10px] text-cyan-200">
+            {cursorCoords
+              ? `X: ${cursorCoords.x}m  Z: ${cursorCoords.z}m`
+              : `1:1 Reserve • ${WORLD_SIZE}×${WORLD_SIZE}m`}
+          </div>
+          <div className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 font-mono text-[10px] font-bold tracking-[0.2em] text-cyan-200/80">
+            N
+          </div>
         </div>
       </div>
 
-      {/* Right Side Legend & Reserve Telemetry */}
-      <div className="flex flex-col gap-3 rounded-xl border border-slate-700/80 bg-slate-950/70 p-4 text-xs lg:col-span-3">
-        <div>
-          <div className="text-[10px] font-bold uppercase tracking-wider text-cyan-300">
-            Reserve Sector Map
+      {/* Side Telemetry & Map Legend */}
+      <div className="space-y-3 lg:col-span-3">
+        <div className="rounded-xl border border-cyan-500/30 bg-slate-950/70 p-3.5 text-xs">
+          <div className="mb-2 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-cyan-300">
+            Live Position
           </div>
-          <div className="mt-0.5 text-sm font-extrabold text-white">
-            Luminous Canopy Valley
+          <div className="space-y-1 font-mono text-[11px] text-slate-200">
+            <div>
+              X: <span className="text-white">{Math.round(hud.playerX)} m</span>
+            </div>
+            <div>
+              Z: <span className="text-white">{Math.round(hud.playerZ)} m</span>
+            </div>
+            <div>
+              Wind:{' '}
+              <span className="text-sky-200">
+                {hud.windSpeed.toFixed(1)} m/s ({windDeg}°)
+              </span>
+            </div>
           </div>
-          <div className="mt-1 font-mono text-[11px] text-slate-300">
-            You: ({Math.round(hud.playerX)}, {Math.round(hud.playerZ)})
-          </div>
-          <div className="text-[11px] text-sky-300">
-            Wind: {hud.windSpeed.toFixed(1)} m/s ({windDeg}°)
+          <div className="mt-2.5 text-[10px] text-slate-400">
+            Scroll to zoom (up to {MAX_ZOOM}×) • Drag to pan when zoomed
           </div>
         </div>
 
-        <div className="space-y-2 border-t border-slate-800 pt-3">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+        <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 text-xs">
+          <div className="mb-2 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-slate-300">
             Map Legend
           </div>
-          <div className="flex items-center gap-2 text-slate-200">
-            <span className="inline-block h-2.5 w-2.5 rounded-full bg-cyan-400" />
-            <span>Your Position &amp; Facing</span>
-          </div>
-          <div className="flex items-center gap-2 text-slate-200">
-            <span className="inline-flex h-4 w-4 items-center justify-center rounded bg-amber-500 text-[9px] font-bold text-slate-950">⌂</span>
-            <span>Outpost Camp</span>
-          </div>
-          <div className="flex items-center gap-2 text-slate-200">
-            <span className="inline-block h-3 w-3 rounded-full border border-emerald-300 bg-emerald-400/50" />
-            <span>Feed Zone (Highlighted)</span>
-          </div>
-          <div className="flex items-center gap-2 text-slate-200">
-            <span className="inline-block h-3 w-3 rounded-full border border-cyan-300 bg-cyan-400/50" />
-            <span>Water Zone (Highlighted)</span>
-          </div>
-          <div className="flex items-center gap-2 text-slate-200">
-            <span className="inline-block h-3 w-3 rounded-full border border-violet-300 bg-violet-400/50" />
-            <span>Rest / Sleep Zone</span>
-          </div>
-          <div className="flex items-center gap-2 text-slate-200">
-            <span className="inline-block h-2.5 w-2.5 rotate-45 bg-rose-500" />
-            <span>Tree Hunting Stand</span>
-          </div>
-          <div className="flex items-center gap-2 text-slate-200">
-            <span className="inline-block h-2 w-2 rounded-full bg-amber-300" />
-            <span>Pinned / Highlighted Tracks</span>
-          </div>
-        </div>
-
-        <div className="mt-auto rounded-lg border border-slate-800 bg-slate-900/60 p-2.5 text-[10px] leading-relaxed text-slate-400">
-          Need Zones remain hidden on the map until you walk up and highlight them with <span className="font-mono font-bold text-white">[E]</span> (or inspect a track inside them).
+          <ul className="space-y-1.5 text-[11px] text-slate-300">
+            <li className="flex items-center gap-2">
+              <span className="h-2.5 w-2.5 rounded-full bg-cyan-300 shadow-[0_0_6px_#67e8f9]" />
+              You (Live Blip)
+            </li>
+            <li className="flex items-center gap-2">
+              <span className="h-2.5 w-2.5 rotate-45 bg-orange-400" />
+              Outpost Camp
+            </li>
+            <li className="flex items-center gap-2">
+              <span className="h-2.5 w-2.5 rounded-[2px] bg-cyan-400" />
+              Tree Stand ({hud.minimapStands.length})
+            </li>
+            <li className="flex items-center gap-2">
+              <span className="h-2.5 w-2.5 rounded-full border border-emerald-300 bg-emerald-400/50" />
+              Feed Zone
+            </li>
+            <li className="flex items-center gap-2">
+              <span className="h-2.5 w-2.5 rounded-full border border-cyan-300 bg-cyan-400/50" />
+              Drink Zone
+            </li>
+            <li className="flex items-center gap-2">
+              <span className="h-2.5 w-2.5 rounded-full border border-purple-300 bg-purple-400/50" />
+              Sleep Zone
+            </li>
+            <li className="flex items-center gap-2">
+              <span className="relative flex h-2.5 w-2.5 items-center justify-center rounded-full border border-sky-200 bg-sky-400/40">
+                <span className="h-1 w-1 rounded-full bg-white" />
+              </span>
+              Floating Falls ({FLOATING_ISLAND_WATERFALLS.length})
+            </li>
+          </ul>
         </div>
       </div>
     </div>

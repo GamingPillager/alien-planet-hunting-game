@@ -21,15 +21,16 @@ interface HUDProps {
 }
 
 function formatClock(hours: number): { clock: string; phase: string } {
-  const h = Math.floor(hours) % 24;
-  const m = Math.floor((hours - Math.floor(hours)) * 60);
+  const norm = ((hours % 24) + 24) % 24;
+  const h = Math.floor(norm) % 24;
+  const m = Math.floor((norm - Math.floor(norm)) * 60);
   const clock = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
   const phase =
-    h >= 5 && h < 8
+    norm >= 4.5 && norm < 6.0
       ? 'DAWN'
-      : h >= 8 && h < 17
+      : norm >= 6.0 && norm < 20.4
         ? 'DAY'
-        : h >= 17 && h < 20
+        : norm >= 20.4 && norm < 22.0
           ? 'DUSK'
           : 'NIGHT';
   return { clock, phase };
@@ -334,6 +335,19 @@ export function HUD({
 
       {/* Lower-Center Fauna Spot Telemetry & Context Prompts (always below scope & crosshair) */}
       <div className="pointer-events-none fixed bottom-3 left-1/2 z-20 flex -translate-x-1/2 flex-col items-center gap-1.5">
+        {hud.isAiming && (
+          <div
+            className={`border px-2.5 py-0.5 font-mono text-[9.5px] font-bold uppercase tracking-[0.14em] backdrop-blur-sm ${
+              hud.isHoldingBreath
+                ? 'border-cyan-300/80 bg-cyan-950/80 text-cyan-200 shadow-[0_0_12px_rgba(34,211,238,0.28)]'
+                : 'border-cyan-400/25 bg-[#040d18]/70 text-cyan-200/70'
+            }`}
+          >
+            {hud.isHoldingBreath
+              ? '● BREATH HELD // -50% SWAY'
+              : '[SHIFT / LS] HOLD BREATH'}
+          </div>
+        )}
         {hud.spotTarget && (
           <div
             className="relative border border-emerald-400/50 bg-[#040f14]/88 px-4 py-1.5 text-center font-mono text-[11px] shadow-[0_0_20px_rgba(52,211,153,0.16)] backdrop-blur-sm"
@@ -495,8 +509,8 @@ export function HUD({
               fillClass="bg-rose-400"
             />
             <SegmentedBar
-              label="Stamina"
-              value={hud.stamina}
+              label={`Stamina (${Math.round(hud.stamina)}/${hud.maxStamina})`}
+              value={hud.maxStamina > 0 ? hud.stamina / hud.maxStamina : 0}
               fillClass="bg-cyan-400"
             />
           </div>

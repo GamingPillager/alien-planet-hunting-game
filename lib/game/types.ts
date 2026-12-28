@@ -409,7 +409,9 @@ export type PerkId =
   | 'soft_step'
   | 'vital_eye'
   | 'steady_breath'
-  | 'optic_telemetry';
+  | 'optic_telemetry'
+  | 'endurance_reserve'
+  | 'bow_mastery';
 
 export interface PerkDef {
   id: PerkId;
@@ -558,7 +560,8 @@ export interface HUDState {
   concealment: number; // 0..1
   visibilityLevel: number; // 0..1 (higher = easier to spot)
   noiseLevel: number; // 0..1
-  stamina: number; // 0..1
+  stamina: number; // 0..maxStamina
+  maxStamina: number;
   health: number; // 0..100
   timeOfDayHours: number; // 0..24
   dayCount: number;
@@ -581,6 +584,7 @@ export interface HUDState {
   equippedEquipment: Record<EquipmentId, boolean>;
   deployedStandCount: number;
   isAiming: boolean;
+  isHoldingBreath: boolean;
   isReloading: boolean;
   isDrawingBow: boolean;
   bowDrawProgress: number; // 0..1

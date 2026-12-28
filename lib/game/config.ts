@@ -17,11 +17,11 @@ import {
   WeaponId,
 } from './types';
 
-export const WORLD_SIZE = 920;
-export const PLAYABLE_LIMIT = 420;
-export const RENDER_FAR_DISTANCE = 1400; // 50%+ higher sight/render range
-export const ANIMAL_VISIBLE_DISTANCE = 420;
-export const FLORA_VISIBLE_DISTANCE = 360;
+export const WORLD_SIZE = 1840;
+export const PLAYABLE_LIMIT = 860;
+export const RENDER_FAR_DISTANCE = 1900;
+export const ANIMAL_VISIBLE_DISTANCE = 440;
+export const FLORA_VISIBLE_DISTANCE = 380;
 
 export const OUTPOST_POS = { x: -35, z: 45 };
 
@@ -429,6 +429,22 @@ export const PERK_DEFS: Record<PerkId, PerkDef> = {
     effectPerRank: 'Lv.1: Species, Distance & State • Lv.2: Target Health %',
     description:
       'Unlocks live animal stats when spotting fauna through Binoculars or a Scope.',
+  },
+  endurance_reserve: {
+    id: 'endurance_reserve',
+    name: 'Endurance Reserve',
+    maxRank: 5,
+    effectPerRank: '+10 Max Stamina per tier (up to 150)',
+    description:
+      'Expands lung capacity for longer sprints across mountain ridges and steadier bow holds.',
+  },
+  bow_mastery: {
+    id: 'bow_mastery',
+    name: 'Bow Mastery',
+    maxRank: 2,
+    effectPerRank: '+15% bow & arrow efficiency per tier',
+    description:
+      'Increases draw speed, arrow velocity, penetration power, and reduces full-draw stamina drain.',
   },
 };
 

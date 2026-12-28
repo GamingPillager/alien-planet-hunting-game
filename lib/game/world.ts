@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   OUTPOST_POS,
   RENDER_FAR_DISTANCE,
@@ -731,6 +732,269 @@ export function buildAlienWorld(
     skyCelestialGroup.add(mMesh);
   }
 
+  // 10 Additional Cosmic Skybox Props (locked to planetary rotation & 2-hour cycle)
+  const makeSpaceSprite = (inner: string, mid: string): THREE.CanvasTexture => {
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 128;
+    const gctx = c.getContext('2d')!;
+    const g = gctx.createRadialGradient(64, 64, 2, 64, 64, 62);
+    g.addColorStop(0, inner);
+    g.addColorStop(0.35, mid);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    gctx.fillStyle = g;
+    gctx.fillRect(0, 0, 128, 128);
+    return new THREE.CanvasTexture(c);
+  };
+
+  // 1. Distant Orbital Ring Station
+  const orbitalStation = new THREE.Group();
+  orbitalStation.position.set(340, 420, -680);
+  orbitalStation.rotation.set(0.45, 0.3, 0.15);
+  const stRing = new THREE.Mesh(
+    new THREE.TorusGeometry(22, 1.3, 8, 28),
+    new THREE.MeshBasicMaterial({ color: 0x94a3b8, fog: false })
+  );
+  orbitalStation.add(stRing);
+  const stHub = new THREE.Mesh(
+    new THREE.CylinderGeometry(3.2, 3.2, 18, 10),
+    new THREE.MeshBasicMaterial({ color: 0x64748b, fog: false })
+  );
+  orbitalStation.add(stHub);
+  for (let i = 0; i < 4; i++) {
+    const ang = (i * Math.PI) / 2;
+    const spoke = new THREE.Mesh(
+      new THREE.BoxGeometry(22, 0.8, 0.8),
+      new THREE.MeshBasicMaterial({ color: 0x64748b, fog: false })
+    );
+    spoke.position.set(Math.cos(ang) * 11, 0, Math.sin(ang) * 11);
+    spoke.rotation.y = -ang;
+    orbitalStation.add(spoke);
+    const beacon = new THREE.Mesh(
+      new THREE.SphereGeometry(1.1, 6, 6),
+      new THREE.MeshBasicMaterial({ color: i % 2 === 0 ? 0x38bdf8 : 0xfbbf24, fog: false })
+    );
+    beacon.position.set(Math.cos(ang) * 22, 0, Math.sin(ang) * 22);
+    orbitalStation.add(beacon);
+  }
+  skyCelestialGroup.add(orbitalStation);
+
+  // 2. Slow-Drifting Icy Comet with Glowing Tail
+  const cometGroup = new THREE.Group();
+  cometGroup.position.set(-480, 460, -520);
+  cometGroup.rotation.z = -0.32;
+  const cometCore = new THREE.Mesh(
+    new THREE.SphereGeometry(4.2, 10, 8),
+    new THREE.MeshBasicMaterial({ color: 0xe0f2fe, fog: false })
+  );
+  cometGroup.add(cometCore);
+  const cometHalo = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: makeSpaceSprite('rgba(224,242,254,0.95)', 'rgba(56,189,248,0.4)'),
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      fog: false,
+      depthWrite: false,
+    })
+  );
+  cometHalo.scale.set(28, 28, 1);
+  cometGroup.add(cometHalo);
+  const cometTail = new THREE.Mesh(
+    new THREE.ConeGeometry(8.5, 95, 10, 1, true),
+    new THREE.MeshBasicMaterial({
+      color: 0x7dd3fc,
+      transparent: true,
+      opacity: 0.28,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      fog: false,
+      depthWrite: false,
+    })
+  );
+  cometTail.rotation.z = Math.PI / 2;
+  cometTail.position.x = -48;
+  cometGroup.add(cometTail);
+  skyCelestialGroup.add(cometGroup);
+
+  // 3. Distant Binary Amber Dwarf Star Pair
+  const binaryGroup = new THREE.Group();
+  binaryGroup.position.set(-540, 310, 420);
+  const starA = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: makeSpaceSprite('rgba(255,245,214,1)', 'rgba(251,146,60,0.45)'),
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      fog: false,
+      depthWrite: false,
+    })
+  );
+  starA.scale.set(48, 48, 1);
+  binaryGroup.add(starA);
+  const starB = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: makeSpaceSprite('rgba(254,249,195,0.95)', 'rgba(125,211,252,0.4)'),
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      fog: false,
+      depthWrite: false,
+    })
+  );
+  starB.scale.set(24, 24, 1);
+  starB.position.set(26, 8, 0);
+  binaryGroup.add(starB);
+  skyCelestialGroup.add(binaryGroup);
+
+  // 4. Ringed Ice Exoplanet
+  const icePlanetGroup = new THREE.Group();
+  icePlanetGroup.position.set(520, 260, 460);
+  icePlanetGroup.rotation.set(0.28, 0, -0.4);
+  const icePlanet = new THREE.Mesh(
+    new THREE.SphereGeometry(42, 22, 16),
+    new THREE.MeshBasicMaterial({
+      map: moonTex,
+      color: 0xa5f3fc,
+      fog: false,
+    })
+  );
+  icePlanetGroup.add(icePlanet);
+  const iceRing = new THREE.Mesh(
+    new THREE.RingGeometry(56, 82, 42),
+    new THREE.MeshBasicMaterial({
+      color: 0xbae6fd,
+      transparent: true,
+      opacity: 0.34,
+      side: THREE.DoubleSide,
+      fog: false,
+      depthWrite: false,
+    })
+  );
+  iceRing.rotation.x = Math.PI / 2 - 0.15;
+  icePlanetGroup.add(iceRing);
+  skyCelestialGroup.add(icePlanetGroup);
+
+  // 5. Violet-Magenta Nebula Cloud
+  const nebulaViolet = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: makeSpaceSprite('rgba(192,132,252,0.34)', 'rgba(126,34,206,0.16)'),
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      fog: false,
+      depthWrite: false,
+    })
+  );
+  nebulaViolet.position.set(-220, 560, -760);
+  nebulaViolet.scale.set(480, 260, 1);
+  skyCelestialGroup.add(nebulaViolet);
+
+  // 6. Teal-Cyan Deep-Space Nebula Cloud
+  const nebulaCyan = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: makeSpaceSprite('rgba(45,212,191,0.28)', 'rgba(14,116,144,0.14)'),
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      fog: false,
+      depthWrite: false,
+    })
+  );
+  nebulaCyan.position.set(460, 490, 280);
+  nebulaCyan.scale.set(440, 220, 1);
+  skyCelestialGroup.add(nebulaCyan);
+
+  // 7. Tumbling Distant Asteroid Belt Arc (14 asteroids)
+  const asteroidBeltGroup = new THREE.Group();
+  const astGeo = new THREE.DodecahedronGeometry(1, 0);
+  const astMat = new THREE.MeshBasicMaterial({ color: 0x64748b, fog: false });
+  const beltAsteroids: { mesh: THREE.Mesh; spin: THREE.Vector3 }[] = [];
+  for (let i = 0; i < 14; i++) {
+    const ang = -0.7 + (i / 13) * 1.4;
+    const rad = 760 + (rand() - 0.5) * 90;
+    const am = new THREE.Mesh(astGeo, astMat);
+    const sc = 3.2 + rand() * 5.8;
+    am.scale.set(sc * (0.8 + rand() * 0.5), sc * (0.7 + rand() * 0.5), sc);
+    am.position.set(
+      Math.cos(ang) * rad,
+      360 + (rand() - 0.5) * 75,
+      Math.sin(ang) * rad
+    );
+    asteroidBeltGroup.add(am);
+    beltAsteroids.push({
+      mesh: am,
+      spin: new THREE.Vector3(rand() * 0.4, rand() * 0.5, rand() * 0.3),
+    });
+  }
+  skyCelestialGroup.add(asteroidBeltGroup);
+
+  // 8. Derelict Relay Satellite Probe with Pulsing Beacon
+  const relaySat = new THREE.Group();
+  relaySat.position.set(-180, 390, 620);
+  relaySat.add(
+    new THREE.Mesh(
+      new THREE.BoxGeometry(5, 5, 5),
+      new THREE.MeshBasicMaterial({ color: 0xcbd5e1, fog: false })
+    )
+  );
+  for (const s of [-1, 1]) {
+    const panel = new THREE.Mesh(
+      new THREE.BoxGeometry(16, 0.6, 5.5),
+      new THREE.MeshBasicMaterial({ color: 0x1e40af, fog: false })
+    );
+    panel.position.x = s * 11;
+    relaySat.add(panel);
+  }
+  const relayBeaconMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24, fog: false });
+  const relayBeacon = new THREE.Mesh(new THREE.SphereGeometry(1.4, 6, 6), relayBeaconMat);
+  relayBeacon.position.y = 4.5;
+  relaySat.add(relayBeacon);
+  skyCelestialGroup.add(relaySat);
+
+  // 9. Distant Pulsing Pulsar Star
+  const pulsarSprite = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: makeSpaceSprite('rgba(255,255,255,1)', 'rgba(34,211,238,0.6)'),
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      fog: false,
+      depthWrite: false,
+    })
+  );
+  pulsarSprite.position.set(140, 620, -480);
+  pulsarSprite.scale.set(22, 22, 1);
+  skyCelestialGroup.add(pulsarSprite);
+
+  // 10. Faint Shimmering Ice-Crystal Orbital Arc
+  const arcPts: THREE.Vector3[] = [];
+  for (let i = 0; i <= 40; i++) {
+    const t = i / 40;
+    const ang = -0.9 + t * 1.8;
+    arcPts.push(new THREE.Vector3(Math.sin(ang) * 780, 290 + Math.cos(ang) * 180, Math.cos(ang) * -760));
+  }
+  const iceArcLine = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints(arcPts),
+    new THREE.LineBasicMaterial({
+      color: 0x7dd3fc,
+      transparent: true,
+      opacity: 0.18,
+      blending: THREE.AdditiveBlending,
+      fog: false,
+      depthWrite: false,
+    })
+  );
+  skyCelestialGroup.add(iceArcLine);
+
+  // Guarantee EVERY skybox prop renders strictly in deep space BEHIND terrain, mountains & trees (never clips the map!)
+  skyCelestialGroup.traverse((obj) => {
+    const anyObj = obj as THREE.Mesh;
+    if (anyObj.isMesh || (obj as THREE.Sprite).isSprite || (obj as THREE.Line).isLine) {
+      obj.renderOrder = -15;
+      const mats = Array.isArray(anyObj.material) ? anyObj.material : [anyObj.material];
+      for (const m of mats) {
+        if (!m) continue;
+        m.depthWrite = false;
+        m.depthTest = true;
+      }
+    }
+  });
+
   // Live Orbiting Sun & Moon representing the 24h Day/Night Cycle
   const skyOrbitGroup = new THREE.Group();
   scene.add(skyOrbitGroup);
@@ -840,10 +1104,10 @@ export function buildAlienWorld(
 
   const sunLight = new THREE.DirectionalLight(0xfff0d6, 1.5);
   sunLight.castShadow = true;
-  sunLight.shadow.mapSize.set(2048, 2048);
+  sunLight.shadow.mapSize.set(1024, 1024);
   sunLight.shadow.camera.near = 10;
-  sunLight.shadow.camera.far = 480;
-  const shadowSpan = 160;
+  sunLight.shadow.camera.far = 360;
+  const shadowSpan = 95;
   sunLight.shadow.camera.left = -shadowSpan;
   sunLight.shadow.camera.right = shadowSpan;
   sunLight.shadow.camera.top = shadowSpan;
@@ -990,6 +1254,460 @@ export function buildAlienWorld(
   waterMesh.position.y = WATER_LEVEL;
   waterMesh.renderOrder = 1;
   scene.add(waterMesh);
+
+  // 4b. Animated Cascading Mountain Waterfalls pouring off steep cliffs into river/lagoon basins
+  const makeWaterfallTex = (): THREE.CanvasTexture => {
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 128;
+    const gctx = c.getContext('2d')!;
+    const grad = gctx.createLinearGradient(0, 0, 64, 0);
+    grad.addColorStop(0, 'rgba(125,211,252,0.0)');
+    grad.addColorStop(0.2, 'rgba(125,211,252,0.55)');
+    grad.addColorStop(0.5, 'rgba(224,242,254,0.92)');
+    grad.addColorStop(0.8, 'rgba(125,211,252,0.55)');
+    grad.addColorStop(1, 'rgba(125,211,252,0.0)');
+    gctx.fillStyle = grad;
+    gctx.fillRect(0, 0, 64, 128);
+    gctx.fillStyle = 'rgba(255,255,255,0.45)';
+    for (let i = 0; i < 18; i++) {
+      gctx.fillRect(
+        6 + Math.random() * 52,
+        Math.random() * 128,
+        1.5 + Math.random() * 2.5,
+        18 + Math.random() * 34
+      );
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    return tex;
+  };
+  const waterfallTex = makeWaterfallTex();
+  const waterfallMat = new THREE.MeshBasicMaterial({
+    map: waterfallTex,
+    transparent: true,
+    opacity: 0.78,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  // Soft feathered radial mist texture for lifelike waterfall spray & foam (zero hard polygon edges!)
+  const makeSoftMistTex = (): THREE.CanvasTexture => {
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 128;
+    const gctx = c.getContext('2d')!;
+    const g = gctx.createRadialGradient(64, 64, 4, 64, 64, 62);
+    g.addColorStop(0.0, 'rgba(224,242,254,0.68)');
+    g.addColorStop(0.32, 'rgba(186,230,253,0.42)');
+    g.addColorStop(0.62, 'rgba(125,211,252,0.16)');
+    g.addColorStop(1.0, 'rgba(125,211,252,0.0)');
+    gctx.fillStyle = g;
+    gctx.fillRect(0, 0, 128, 128);
+    return new THREE.CanvasTexture(c);
+  };
+  const softMistTex = makeSoftMistTex();
+  const softFoamMat = new THREE.MeshBasicMaterial({
+    map: softMistTex,
+    transparent: true,
+    opacity: 0.72,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const mistPuffs: { sprite: THREE.Sprite; baseX: number; baseY: number; baseZ: number; baseScale: number; phase: number }[] = [];
+  const floatingIslands: { group: THREE.Group; baseY: number; phase: number }[] = [];
+  const islandRockMat = new THREE.MeshStandardMaterial({
+    color: 0x3b3d4a,
+    roughness: 0.9,
+    metalness: 0.08,
+    flatShading: true,
+  });
+  const islandMossMat = new THREE.MeshStandardMaterial({
+    color: 0x1c4f59,
+    emissive: 0x0e333f,
+    emissiveIntensity: 0.28,
+    roughness: 0.8,
+    flatShading: true,
+  });
+  const islandCrystalMat = new THREE.MeshStandardMaterial({
+    color: 0x7dd3fc,
+    emissive: 0x38bdf8,
+    emissiveIntensity: 0.55,
+    roughness: 0.25,
+    flatShading: true,
+  });
+  const islandCapMat = new THREE.MeshStandardMaterial({
+    color: 0x5d4fa8,
+    emissive: 0x6366f1,
+    emissiveIntensity: 0.35,
+    roughness: 0.5,
+    side: THREE.DoubleSide,
+    flatShading: true,
+  });
+  const springPoolMat = new THREE.MeshBasicMaterial({
+    color: 0x67e8f9,
+    transparent: true,
+    opacity: 0.72,
+    side: THREE.DoubleSide,
+  });
+
+  // High Pandora-style floating rock islands feeding tall cascading waterfalls down to the world below
+  const waterfallSpots: { x: number; z: number; yaw: number; width: number; topHeight: number; islandR: number }[] = [
+    { x: -248, z: -158, yaw: 0.6, width: 11, topHeight: 42, islandR: 16 },
+    { x: -340, z: -265, yaw: 2.1, width: 13, topHeight: 50, islandR: 19 },
+    { x: 320, z: 185, yaw: -2.4, width: 12, topHeight: 46, islandR: 17 },
+    { x: 455, z: 295, yaw: -0.9, width: 15, topHeight: 54, islandR: 21 },
+    { x: 115, z: -310, yaw: -1.4, width: 13, topHeight: 48, islandR: 18 },
+    { x: -165, z: 360, yaw: 1.3, width: 14, topHeight: 44, islandR: 18 },
+  ];
+
+  for (let wi = 0; wi < waterfallSpots.length; wi++) {
+    const wf = waterfallSpots[wi];
+    const baseY = Math.max(WATER_LEVEL, getTerrainHeight(wf.x, wf.z));
+    const islandY = baseY + wf.topHeight;
+    const dropH = wf.topHeight;
+
+    // 1. Tall cascading waterfall pouring straight off the floating island's lip down to baseY
+    const sheet = new THREE.Mesh(
+      new THREE.PlaneGeometry(wf.width, dropH),
+      waterfallMat
+    );
+    sheet.position.set(wf.x, baseY + dropH * 0.5, wf.z);
+    sheet.rotation.y = wf.yaw;
+    scene.add(sheet);
+
+    // 2. Soft feathered foam apron conformed tightly to exact terrain slope (never floats off sloped banks!)
+    const apronSize = wf.width * 1.9;
+    const apronGeo = new THREE.PlaneGeometry(apronSize, apronSize, 8, 8);
+    apronGeo.rotateX(-Math.PI / 2);
+    const apronPos = apronGeo.attributes.position as THREE.BufferAttribute;
+    for (let vi = 0; vi < apronPos.count; vi++) {
+      const lx = apronPos.getX(vi);
+      const lz = apronPos.getZ(vi);
+      const wy = Math.max(WATER_LEVEL + 0.1, getTerrainHeight(wf.x + lx, wf.z + lz) + 0.16);
+      apronPos.setY(vi, wy - baseY);
+    }
+    apronGeo.computeVertexNormals();
+    const splashApron = new THREE.Mesh(apronGeo, softFoamMat);
+    splashApron.position.set(wf.x, baseY, wf.z);
+    scene.add(splashApron);
+
+    // 2b. Layered lifelike billowing mist sprites drifting softly outward & upward
+    for (let p = 0; p < 5; p++) {
+      const ang = (p / 5) * Math.PI * 2 + wi * 0.7;
+      const dist = p === 0 ? 0 : wf.width * (0.28 + (p % 2) * 0.18);
+      const spMat = new THREE.SpriteMaterial({
+        map: softMistTex,
+        transparent: true,
+        opacity: p === 0 ? 0.42 : 0.28,
+        depthWrite: false,
+      });
+      const sp = new THREE.Sprite(spMat);
+      const bx = wf.x + Math.cos(ang) * dist;
+      const bz = wf.z + Math.sin(ang) * dist;
+      const by = baseY + 1.4 + (p % 3) * 0.85;
+      const sc = wf.width * (p === 0 ? 1.25 : 0.95 + (p % 2) * 0.35);
+      sp.position.set(bx, by, bz);
+      sp.scale.set(sc, sc * 0.65, 1);
+      scene.add(sp);
+      mistPuffs.push({ sprite: sp, baseX: bx, baseY: by, baseZ: bz, baseScale: sc, phase: wi * 1.3 + p * 1.25 });
+    }
+
+    // 3. Pandora-style Floating Rock Island anchored behind the top edge of the waterfall
+    const islGroup = new THREE.Group();
+    const backDirX = -Math.sin(wf.yaw);
+    const backDirZ = -Math.cos(wf.yaw);
+    const r = wf.islandR;
+    islGroup.position.set(wf.x + backDirX * (r * 0.65), islandY, wf.z + backDirZ * (r * 0.65));
+    islGroup.rotation.y = wf.yaw;
+
+    // Main inverted-cone craggy underside tapering down
+    const coneUnder = new THREE.Mesh(
+      new THREE.ConeGeometry(r, r * 1.55, 9),
+      islandRockMat
+    );
+    coneUnder.rotation.x = Math.PI;
+    coneUnder.position.y = -r * 0.78;
+    coneUnder.castShadow = false;
+    islGroup.add(coneUnder);
+
+    // Irregular side crag chunks for silhouette breakup
+    for (let c = 0; c < 4; c++) {
+      const ca = (c / 4) * Math.PI * 2 + wi * 0.8;
+      const chunk = new THREE.Mesh(
+        new THREE.ConeGeometry(r * 0.42, r * 0.95, 6),
+        islandRockMat
+      );
+      chunk.rotation.x = Math.PI;
+      chunk.position.set(Math.cos(ca) * r * 0.56, -r * 0.42, Math.sin(ca) * r * 0.56);
+      islGroup.add(chunk);
+    }
+
+    // Lush mossy flat top cap
+    const topCap = new THREE.Mesh(
+      new THREE.CylinderGeometry(r * 0.96, r * 1.04, 2.4, 9),
+      islandMossMat
+    );
+    topCap.position.y = 0.2;
+    islGroup.add(topCap);
+
+    // Glowing spring lip feeding the waterfall edge
+    const lipPool = new THREE.Mesh(new THREE.CircleGeometry(wf.width * 0.58, 12), springPoolMat);
+    lipPool.rotation.x = -Math.PI / 2;
+    lipPool.position.set(0, 1.48, r * 0.55);
+    islGroup.add(lipPool);
+
+    // Floating island top details: miniature mushroom trees & glowing crystal spires
+    for (let m = 0; m < 4; m++) {
+      const ma = (m / 4) * Math.PI * 2 + wi * 0.5;
+      const md = r * (0.28 + (m % 2) * 0.24);
+      const mx = Math.cos(ma) * md;
+      const mz = Math.sin(ma) * md - r * 0.15;
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.48, 3.2, 6), islandRockMat);
+      stem.position.set(mx, 2.8, mz);
+      islGroup.add(stem);
+      const cap = new THREE.Mesh(
+        new THREE.SphereGeometry(2.1 + (m % 2) * 0.7, 9, 5, 0, Math.PI * 2, 0, Math.PI * 0.56),
+        islandCapMat
+      );
+      cap.position.set(mx, 4.3, mz);
+      cap.scale.set(1, 0.48, 1);
+      islGroup.add(cap);
+    }
+    for (let cr = 0; cr < 3; cr++) {
+      const ca = cr * 2.1 + wi;
+      const spire = new THREE.Mesh(new THREE.ConeGeometry(0.75, 4.2 + cr * 1.1, 5), islandCrystalMat);
+      spire.position.set(Math.cos(ca) * r * 0.42, 2.8, Math.sin(ca) * r * 0.35 - 2);
+      spire.rotation.z = (cr - 1) * 0.18;
+      islGroup.add(spire);
+    }
+
+    // Two tiny hovering satellite rock shards flanking the island
+    for (const sSide of [-1, 1]) {
+      const shard = new THREE.Mesh(new THREE.DodecahedronGeometry(2.2 + (sSide > 0 ? 0.6 : 0), 0), islandRockMat);
+      shard.scale.set(1.0, 1.45, 0.9);
+      shard.position.set(sSide * (r + 5.5), -3.5 + sSide * 2.5, -4);
+      islGroup.add(shard);
+    }
+
+    scene.add(islGroup);
+    floatingIslands.push({ group: islGroup, baseY: islandY, phase: wi * 1.1 });
+  }
+
+  // 4c. Living River System: Downstream Flow Ribbon + North Spring Source + South Underground Sinkhole
+  const riverCenterXAt = (z: number) =>
+    Math.sin(z * 0.0046) * 185 + Math.cos(z * 0.0022) * 85;
+
+  const makeRiverFlowTex = (): THREE.CanvasTexture => {
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 128;
+    const gctx = c.getContext('2d')!;
+    gctx.clearRect(0, 0, 64, 128);
+    for (let i = 0; i < 24; i++) {
+      const sx = 6 + Math.random() * 52;
+      const sy = Math.random() * 128;
+      const sw = 1.5 + Math.random() * 2.5;
+      const sh = 14 + Math.random() * 26;
+      const grad = gctx.createLinearGradient(0, sy, 0, sy + sh);
+      grad.addColorStop(0, 'rgba(125,211,252,0)');
+      grad.addColorStop(0.5, 'rgba(224,242,254,0.62)');
+      grad.addColorStop(1, 'rgba(125,211,252,0)');
+      gctx.fillStyle = grad;
+      gctx.fillRect(sx, sy, sw, sh);
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(1, 28);
+    return tex;
+  };
+  const riverFlowTex = makeRiverFlowTex();
+  const riverFlowMat = new THREE.MeshBasicMaterial({
+    map: riverFlowTex,
+    transparent: true,
+    opacity: 0.48,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+
+  // Build continuous curved ribbon following riverCenterXAt(z) from North (-830) to South (+830)
+  const flowSegs = 96;
+  const flowHalfW = 24;
+  const flowPositions = new Float32Array((flowSegs + 1) * 2 * 3);
+  const flowUvs = new Float32Array((flowSegs + 1) * 2 * 2);
+  const flowIndices: number[] = [];
+  for (let i = 0; i <= flowSegs; i++) {
+    const t = i / flowSegs;
+    const z = -830 + t * 1660;
+    const cx = riverCenterXAt(z);
+    const vIdx = i * 2;
+    flowPositions[vIdx * 3] = cx - flowHalfW;
+    flowPositions[vIdx * 3 + 1] = WATER_LEVEL + 0.08;
+    flowPositions[vIdx * 3 + 2] = z;
+    flowPositions[(vIdx + 1) * 3] = cx + flowHalfW;
+    flowPositions[(vIdx + 1) * 3 + 1] = WATER_LEVEL + 0.08;
+    flowPositions[(vIdx + 1) * 3 + 2] = z;
+
+    flowUvs[vIdx * 2] = 0;
+    flowUvs[vIdx * 2 + 1] = t;
+    flowUvs[(vIdx + 1) * 2] = 1;
+    flowUvs[(vIdx + 1) * 2 + 1] = t;
+
+    if (i < flowSegs) {
+      flowIndices.push(vIdx, vIdx + 1, vIdx + 2);
+      flowIndices.push(vIdx + 1, vIdx + 3, vIdx + 2);
+    }
+  }
+  const flowGeo = new THREE.BufferGeometry();
+  flowGeo.setAttribute('position', new THREE.BufferAttribute(flowPositions, 3));
+  flowGeo.setAttribute('uv', new THREE.BufferAttribute(flowUvs, 2));
+  flowGeo.setIndex(flowIndices);
+  const riverFlowMesh = new THREE.Mesh(flowGeo, riverFlowMat);
+  riverFlowMesh.renderOrder = 2;
+  scene.add(riverFlowMesh);
+
+  // North Highland River Source (z = -830): Cliff headwall + surging spring cascade feeding the river
+  const srcZ = -830;
+  const srcX = riverCenterXAt(srcZ);
+  const srcGroup = new THREE.Group();
+  srcGroup.position.set(srcX, WATER_LEVEL, srcZ);
+  const srcCliff = new THREE.Mesh(
+    new THREE.DodecahedronGeometry(30, 1),
+    islandRockMat
+  );
+  srcCliff.scale.set(1.5, 0.95, 0.8);
+  srcCliff.position.set(0, 14, -18);
+  srcGroup.add(srcCliff);
+  const srcCaveDark = new THREE.Mesh(
+    new THREE.CircleGeometry(10, 12, 0, Math.PI),
+    new THREE.MeshBasicMaterial({ color: 0x05131f })
+  );
+  srcCaveDark.position.set(0, 4, 2);
+  srcGroup.add(srcCaveDark);
+  const srcCascade = new THREE.Mesh(
+    new THREE.PlaneGeometry(18, 22),
+    waterfallMat
+  );
+  srcCascade.position.set(0, 10, 4);
+  srcGroup.add(srcCascade);
+  const srcMist = new THREE.Sprite(
+    new THREE.SpriteMaterial({ map: softMistTex, transparent: true, opacity: 0.45, depthWrite: false })
+  );
+  srcMist.position.set(0, 3.2, 8);
+  srcMist.scale.set(28, 14, 1);
+  srcGroup.add(srcMist);
+  scene.add(srcGroup);
+
+  // South Underground Spring Sinkhole (z = +830): Dark basalt cave arch & swirling vortex swallowing the river
+  const sinkZ = 830;
+  const sinkX = riverCenterXAt(sinkZ);
+  const sinkGroup = new THREE.Group();
+  sinkGroup.position.set(sinkX, WATER_LEVEL, sinkZ);
+  const sinkArch = new THREE.Mesh(
+    new THREE.TorusGeometry(22, 9, 8, 16, Math.PI),
+    islandRockMat
+  );
+  sinkArch.position.set(0, 2, 10);
+  sinkGroup.add(sinkArch);
+  const sinkCap = new THREE.Mesh(
+    new THREE.DodecahedronGeometry(28, 1),
+    islandRockMat
+  );
+  sinkCap.scale.set(1.6, 0.85, 0.85);
+  sinkCap.position.set(0, 16, 22);
+  sinkGroup.add(sinkCap);
+  const sinkAbyss = new THREE.Mesh(
+    new THREE.CircleGeometry(17, 14, 0, Math.PI),
+    new THREE.MeshBasicMaterial({ color: 0x020810, side: THREE.DoubleSide })
+  );
+  sinkAbyss.position.set(0, 0.5, 12);
+  sinkGroup.add(sinkAbyss);
+  const sinkVortex = new THREE.Mesh(
+    new THREE.RingGeometry(4, 18, 24),
+    new THREE.MeshBasicMaterial({
+      color: 0x7dd3fc,
+      transparent: true,
+      opacity: 0.42,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    })
+  );
+  sinkVortex.rotation.x = -Math.PI / 2;
+  sinkVortex.position.set(0, 0.14, 2);
+  sinkGroup.add(sinkVortex);
+  const sinkMist = new THREE.Sprite(
+    new THREE.SpriteMaterial({ map: softMistTex, transparent: true, opacity: 0.42, depthWrite: false })
+  );
+  sinkMist.position.set(0, 2.8, 6);
+  sinkMist.scale.set(26, 12, 1);
+  sinkGroup.add(sinkMist);
+  scene.add(sinkGroup);
+
+  // 4d. Waterfall Runoff Streams: each floating island waterfall contacts ground and flows straight into the nearest water body
+  for (let wi = 0; wi < waterfallSpots.length; wi++) {
+    const wf = waterfallSpots[wi];
+    // Find nearest point on main river, NW tributary, or either alpine lagoon
+    const riverX = riverCenterXAt(wf.z);
+    const targets: { x: number; z: number }[] = [
+      { x: riverX, z: wf.z },
+      { x: -310, z: -190 }, // West Lagoon
+      { x: 390, z: 240 }, // East Lagoon
+    ];
+    if (wf.x < riverX + 40) {
+      targets.push({ x: wf.x, z: -180 + Math.sin(wf.x * 0.0055) * 120 });
+    }
+    let best = targets[0];
+    let bestD = Infinity;
+    for (const t of targets) {
+      const d = Math.hypot(t.x - wf.x, t.z - wf.z);
+      if (d < bestD) {
+        bestD = d;
+        best = t;
+      }
+    }
+    if (bestD < 4) continue;
+
+    const runSegs = Math.max(10, Math.round(bestD / 9));
+    const halfW = wf.width * 0.42;
+    const dx = (best.x - wf.x) / bestD;
+    const dz = (best.z - wf.z) / bestD;
+    const perpX = -dz;
+    const perpZ = dx;
+
+    const rPos = new Float32Array((runSegs + 1) * 2 * 3);
+    const rUv = new Float32Array((runSegs + 1) * 2 * 2);
+    const rIdx: number[] = [];
+    for (let s = 0; s <= runSegs; s++) {
+      const u = s / runSegs;
+      const sx = wf.x + (best.x - wf.x) * u;
+      const sz = wf.z + (best.z - wf.z) * u;
+      const sy = Math.max(WATER_LEVEL + 0.09, getTerrainHeight(sx, sz) + 0.14);
+      const vi = s * 2;
+      rPos[vi * 3] = sx - perpX * halfW;
+      rPos[vi * 3 + 1] = sy;
+      rPos[vi * 3 + 2] = sz - perpZ * halfW;
+      rPos[(vi + 1) * 3] = sx + perpX * halfW;
+      rPos[(vi + 1) * 3 + 1] = sy;
+      rPos[(vi + 1) * 3 + 2] = sz + perpZ * halfW;
+
+      rUv[vi * 2] = 0;
+      rUv[vi * 2 + 1] = u * (bestD / 65);
+      rUv[(vi + 1) * 2] = 1;
+      rUv[(vi + 1) * 2 + 1] = u * (bestD / 65);
+
+      if (s < runSegs) {
+        rIdx.push(vi, vi + 1, vi + 2, vi + 1, vi + 3, vi + 2);
+      }
+    }
+    const rGeo = new THREE.BufferGeometry();
+    rGeo.setAttribute('position', new THREE.BufferAttribute(rPos, 3));
+    rGeo.setAttribute('uv', new THREE.BufferAttribute(rUv, 2));
+    rGeo.setIndex(rIdx);
+    const runMesh = new THREE.Mesh(rGeo, riverFlowMat);
+    runMesh.renderOrder = 2;
+    scene.add(runMesh);
+  }
 
   // 5. Need Zone Custom Ground Textures + Glowing Markers (hidden until highlighted via [E]!)
   const zoneTextures = {
@@ -2670,7 +3388,7 @@ export function buildAlienWorld(
   };
 
   // A) Tall Bioluminescent Mushroom Trees & Clustered Groves
-  const treeCount = 210;
+  const treeCount = 310;
   const trees: TallTree[] = [];
   const solidObstacles: { x: number; z: number; radius: number }[] = [];
 
@@ -2947,6 +3665,8 @@ export function buildAlienWorld(
     scene.add(trunkInsts[v]);
     scene.add(capInsts[v]);
 
+    compStalkInsts[v].castShadow = false;
+    compCapInsts[v].castShadow = false;
     compStalkInsts[v].count = cVariantCounts[v];
     compCapInsts[v].count = cVariantCounts[v];
     compStalkInsts[v].instanceMatrix.needsUpdate = true;
@@ -2966,8 +3686,532 @@ export function buildAlienWorld(
   if (compGillInst.instanceColor) compGillInst.instanceColor.needsUpdate = true;
   scene.add(compGillInst);
 
+  // A2) Myco-Canopy Gnarled Trees (4 color/form variations, strictly spaced away from Giant Mushrooms)
+  const canopyPalette: { bark: number; cap: number; leaf: number; vein: number }[] = [
+    { bark: 0x3b3338, cap: 0x5d4fa8, leaf: 0x1d4d6b, vein: 0x38bdf8 }, // Violet-Indigo & Cyan
+    { bark: 0x2f303b, cap: 0x3b6ea5, leaf: 0x2d245e, vein: 0xa855f7 }, // Cerulean-Violet
+    { bark: 0x383232, cap: 0x6b3fa0, leaf: 0x1a5c5c, vein: 0x5eead4 }, // Amethyst-Teal
+    { bark: 0x2c2934, cap: 0x28568f, leaf: 0x45225c, vein: 0x7dd3fc }, // Abyssal Blue-Plum
+  ];
+
+  const makeMycoTreeVariant = (variantIdx: number): THREE.Group => {
+    const pal = canopyPalette[variantIdx % canopyPalette.length];
+    const g = new THREE.Group();
+
+    const barkMat = new THREE.MeshStandardMaterial({
+      color: pal.bark,
+      emissive: pal.bark,
+      emissiveIntensity: 0.14,
+      roughness: 0.9,
+      metalness: 0.05,
+      flatShading: true,
+    });
+    // Use identical swayAmount across trunk, foliage & caps so every part moves together without separating!
+    applyFloraWindAndCameraFade(barkMat, floraUniforms, {
+      swayAmount: 0.12,
+      fadeNearCamera: false,
+    });
+    const veinMat = new THREE.MeshBasicMaterial({ color: pal.vein });
+    const leafMat = new THREE.MeshStandardMaterial({
+      color: pal.leaf,
+      emissive: pal.leaf,
+      emissiveIntensity: 0.38,
+      roughness: 0.72,
+      side: THREE.DoubleSide,
+      flatShading: true,
+    });
+    applyFloraWindAndCameraFade(leafMat, floraUniforms, {
+      swayAmount: 0.12,
+      fadeNearCamera: false,
+    });
+    const capMat = new THREE.MeshStandardMaterial({
+      color: pal.cap,
+      emissive: pal.vein,
+      emissiveIntensity: 0.42,
+      roughness: 0.48,
+      side: THREE.DoubleSide,
+      flatShading: true,
+    });
+    applyFloraWindAndCameraFade(capMat, floraUniforms, {
+      swayAmount: 0.12,
+      fadeNearCamera: false,
+    });
+    const gillMat = new THREE.MeshStandardMaterial({
+      color: pal.vein,
+      emissive: pal.vein,
+      emissiveIntensity: 0.72,
+      roughness: 0.6,
+      transparent: true,
+      opacity: 0.62,
+      side: THREE.DoubleSide,
+    });
+    applyFloraWindAndCameraFade(gillMat, floraUniforms, {
+      swayAmount: 0.12,
+      fadeNearCamera: false,
+    });
+    const tendrilMat = new THREE.MeshStandardMaterial({
+      color: pal.vein,
+      emissive: pal.vein,
+      emissiveIntensity: 0.75,
+      transparent: true,
+      opacity: 0.72,
+    });
+    applyFloraWindAndCameraFade(tendrilMat, floraUniforms, {
+      swayAmount: 0.12,
+      fadeNearCamera: false,
+    });
+
+    // Flared buttress roots (5 gnarled sweeping roots)
+    const rootCount = 5 + (variantIdx % 2);
+    for (let r = 0; r < rootCount; r++) {
+      const ang = (r / rootCount) * Math.PI * 2 + variantIdx * 0.4;
+      const rootCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(Math.cos(ang) * 0.5, 2.2, Math.sin(ang) * 0.5),
+        new THREE.Vector3(Math.cos(ang) * 1.65, 0.85, Math.sin(ang) * 1.65),
+        new THREE.Vector3(Math.cos(ang) * 2.9, 0.05, Math.sin(ang) * 2.9),
+      ]);
+      const rMesh = new THREE.Mesh(
+        new THREE.TubeGeometry(rootCurve, 7, 0.34, 6, false),
+        barkMat
+      );
+      rMesh.castShadow = true;
+      rMesh.receiveShadow = true;
+      g.add(rMesh);
+    }
+
+    // Gnarled slightly twisted trunk
+    const twistX = (variantIdx % 2 === 0 ? 1 : -1) * 0.48;
+    const twistZ = (variantIdx < 2 ? -1 : 1) * 0.32;
+    const trunkCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(twistX * 0.45, 2.6, twistZ * 0.3),
+      new THREE.Vector3(-twistX * 0.25, 5.4, twistZ * 0.6),
+      new THREE.Vector3(twistX * 0.2, 8.2, -twistZ * 0.25),
+    ]);
+    const trunkMesh = new THREE.Mesh(
+      new THREE.TubeGeometry(trunkCurve, 10, 0.82, 8, false),
+      barkMat
+    );
+    trunkMesh.castShadow = true;
+    trunkMesh.receiveShadow = true;
+    g.add(trunkMesh);
+
+    // Spiral glowing cyan/violet bark vein fissures along trunk (using swaying tendrilMat so veins stay glued!)
+    for (let v = 0; v < 2; v++) {
+      const vPts: THREE.Vector3[] = [];
+      for (let s = 0; s <= 10; s++) {
+        const u = s / 10;
+        const p = trunkCurve.getPoint(u);
+        const a = u * 4.2 + v * Math.PI + variantIdx;
+        vPts.push(new THREE.Vector3(p.x + Math.cos(a) * 0.86, p.y, p.z + Math.sin(a) * 0.86));
+      }
+      const veinCurve = new THREE.CatmullRomCurve3(vPts);
+      g.add(new THREE.Mesh(new THREE.TubeGeometry(veinCurve, 10, 0.045, 4, false), tendrilMat));
+    }
+
+    // Small sprouting fungal shelf clusters on lower/mid trunk
+    for (let m = 0; m < 4; m++) {
+      const ma = m * 1.7 + variantIdx;
+      const my = 1.6 + m * 1.15;
+      const mp = trunkCurve.getPoint(my / 8.2);
+      const smCap = new THREE.Mesh(
+        new THREE.SphereGeometry(0.32 + (m % 2) * 0.12, 8, 5, 0, Math.PI * 2, 0, Math.PI * 0.55),
+        capMat
+      );
+      smCap.position.set(mp.x + Math.cos(ma) * 0.92, my, mp.z + Math.sin(ma) * 0.92);
+      smCap.scale.set(1.0, 0.55, 1.0);
+      g.add(smCap);
+    }
+
+    // Spreading forked primary branches + lush canopy of mushroom caps, fronds & hanging tendrils
+    const branchCount = 5 + (variantIdx % 2);
+    const crownBase = trunkCurve.getPoint(1);
+    for (let b = 0; b < branchCount; b++) {
+      const ba = (b / branchCount) * Math.PI * 2 + variantIdx * 0.55;
+      const reach = 4.2 + (b % 2) * 1.3;
+      const tipY = 10.6 + (b % 3) * 1.15;
+      const tip = new THREE.Vector3(
+        crownBase.x + Math.cos(ba) * reach,
+        tipY,
+        crownBase.z + Math.sin(ba) * reach
+      );
+      const mid = new THREE.Vector3(
+        crownBase.x + Math.cos(ba) * (reach * 0.52),
+        9.1 + (b % 2) * 0.7,
+        crownBase.z + Math.sin(ba) * (reach * 0.52)
+      );
+      const brCurve = new THREE.CatmullRomCurve3([crownBase, mid, tip]);
+      const brMesh = new THREE.Mesh(
+        new THREE.TubeGeometry(brCurve, 7, 0.28, 6, false),
+        barkMat
+      );
+      brMesh.castShadow = true;
+      g.add(brMesh);
+
+      // Large glowing mushroom cap perched at branch tip
+      const capR = 1.35 + (b % 2) * 0.45;
+      const topCap = new THREE.Mesh(
+        new THREE.SphereGeometry(capR, 12, 7, 0, Math.PI * 2, 0, Math.PI * 0.56),
+        capMat
+      );
+      topCap.position.set(tip.x, tip.y + 0.12, tip.z);
+      topCap.scale.set(1.0, 0.48, 1.0);
+      topCap.castShadow = true;
+      g.add(topCap);
+
+      // Underside glow rim (uses swaying gillMat so it stays locked to the cap!)
+      const gillDisc = new THREE.Mesh(
+        new THREE.CircleGeometry(capR * 0.9, 10),
+        gillMat
+      );
+      gillDisc.rotation.x = Math.PI / 2;
+      gillDisc.position.set(tip.x, tip.y + 0.1, tip.z);
+      g.add(gillDisc);
+
+      // Burst of fern/frond foliage blades surrounding the branch tip
+      for (let f = 0; f < 5; f++) {
+        const fa = (f / 5) * Math.PI * 2 + b * 0.7;
+        const frond = new THREE.Mesh(
+          new THREE.ConeGeometry(0.65, 2.55, 4),
+          leafMat
+        );
+        frond.scale.set(0.32, 1.0, 1.0);
+        frond.position.set(
+          tip.x + Math.cos(fa) * 1.15,
+          tip.y - 0.15,
+          tip.z + Math.sin(fa) * 1.15
+        );
+        frond.rotation.z = Math.cos(fa) * -1.05;
+        frond.rotation.x = Math.sin(fa) * 1.05;
+        g.add(frond);
+      }
+
+      // Hanging glowing tendrils dangling below branch tips (mesh tubes sway identically with the branch!)
+      for (let td = 0; td < 2; td++) {
+        const ta = ba + (td === 0 ? -0.45 : 0.45);
+        const len = 2.0 + (b % 2) * 0.9;
+        const tx = tip.x + Math.cos(ta) * 0.8;
+        const tz = tip.z + Math.sin(ta) * 0.8;
+        const tdCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(tx, tip.y - 0.05, tz),
+          new THREE.Vector3(tx + Math.sin(ta) * 0.25, tip.y - len * 0.55, tz),
+          new THREE.Vector3(tx, tip.y - len, tz),
+        ]);
+        g.add(new THREE.Mesh(new THREE.TubeGeometry(tdCurve, 5, 0.032, 4, false), tendrilMat));
+      }
+    }
+
+    // Central apex leader trunk connecting crownBase directly up into the center canopy cap
+    const apexCurve = new THREE.CatmullRomCurve3([
+      crownBase.clone(),
+      new THREE.Vector3(crownBase.x + twistX * 0.2, 10.4, crownBase.z - twistZ * 0.15),
+      new THREE.Vector3(crownBase.x, 12.62, crownBase.z),
+    ]);
+    const apexTrunk = new THREE.Mesh(
+      new THREE.TubeGeometry(apexCurve, 7, 0.36, 7, false),
+      barkMat
+    );
+    apexTrunk.castShadow = true;
+    g.add(apexTrunk);
+
+    // Center high crown mushroom cap + matching glowing underside gill disc
+    const apexCap = new THREE.Mesh(
+      new THREE.SphereGeometry(1.75, 12, 7, 0, Math.PI * 2, 0, Math.PI * 0.56),
+      capMat
+    );
+    apexCap.position.set(crownBase.x, 12.6, crownBase.z);
+    apexCap.scale.set(1.0, 0.5, 1.0);
+    apexCap.castShadow = true;
+    g.add(apexCap);
+
+    const apexGill = new THREE.Mesh(
+      new THREE.CircleGeometry(1.56, 12),
+      gillMat
+    );
+    apexGill.rotation.x = Math.PI / 2;
+    apexGill.position.set(crownBase.x, 12.56, crownBase.z);
+    g.add(apexGill);
+
+    return g;
+  };
+
+  // Shared helper: collapse a template THREE.Group into InstancedMesh (by material) + baked LineSegments
+  const batchGroupInstances = (
+    template: THREE.Group,
+    matrices: THREE.Matrix4[],
+    shadowCastMaterials?: Set<THREE.Material>
+  ): void => {
+    if (matrices.length === 0) return;
+    template.updateMatrixWorld(true);
+
+    const meshBuckets = new Map<THREE.Material, THREE.BufferGeometry[]>();
+    const lineBuckets = new Map<THREE.Material, number[]>();
+    const vTmp = new THREE.Vector3();
+    const vTmp2 = new THREE.Vector3();
+
+    template.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh) {
+        const mesh = child as THREE.Mesh;
+        let g = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
+        // Keep only position + normal so mergeGeometries succeeds cleanly across mixed primitives
+        for (const attrName of Object.keys(g.attributes)) {
+          if (attrName !== 'position' && attrName !== 'normal') {
+            g.deleteAttribute(attrName);
+          }
+        }
+        if (!g.attributes.normal) {
+          g.computeVertexNormals();
+        }
+        g.applyMatrix4(mesh.matrixWorld);
+        const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+        const arr = meshBuckets.get(mat) ?? [];
+        arr.push(g);
+        meshBuckets.set(mat, arr);
+      } else if ((child as THREE.Line).isLine) {
+        const line = child as THREE.Line;
+        const pos = line.geometry.attributes.position;
+        if (!pos || pos.count < 2) return;
+        const mat = Array.isArray(line.material) ? line.material[0] : line.material;
+        const verts = lineBuckets.get(mat) ?? [];
+        for (let i = 0; i < pos.count - 1; i++) {
+          vTmp.fromBufferAttribute(pos, i).applyMatrix4(line.matrixWorld);
+          vTmp2.fromBufferAttribute(pos, i + 1).applyMatrix4(line.matrixWorld);
+          verts.push(vTmp.x, vTmp.y, vTmp.z, vTmp2.x, vTmp2.y, vTmp2.z);
+        }
+        lineBuckets.set(mat, verts);
+      }
+    });
+
+    for (const [mat, geos] of meshBuckets.entries()) {
+      const merged = mergeGeometries(geos, false);
+      geos.forEach((g) => g.dispose());
+      if (!merged) continue;
+      const inst = new THREE.InstancedMesh(merged, mat, matrices.length);
+      for (let i = 0; i < matrices.length; i++) {
+        inst.setMatrixAt(i, matrices[i]);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      inst.castShadow = shadowCastMaterials ? shadowCastMaterials.has(mat) : false;
+      inst.receiveShadow = true;
+      inst.frustumCulled = false;
+      scene.add(inst);
+    }
+
+    for (const [mat, segs] of lineBuckets.entries()) {
+      if (segs.length === 0) continue;
+      const out = new Float32Array(segs.length * matrices.length);
+      let cursor = 0;
+      for (const m of matrices) {
+        for (let i = 0; i < segs.length; i += 3) {
+          vTmp.set(segs[i], segs[i + 1], segs[i + 2]).applyMatrix4(m);
+          out[cursor++] = vTmp.x;
+          out[cursor++] = vTmp.y;
+          out[cursor++] = vTmp.z;
+        }
+      }
+      const lineGeo = new THREE.BufferGeometry();
+      lineGeo.setAttribute('position', new THREE.BufferAttribute(out, 3));
+      const ls = new THREE.LineSegments(lineGeo, mat);
+      ls.frustumCulled = false;
+      scene.add(ls);
+    }
+  };
+
+  const mycoTemplates = [0, 1, 2, 3].map((v) => makeMycoTreeVariant(v));
+  const mycoMatricesByVariant: THREE.Matrix4[][] = [[], [], [], []];
+  const mycoShadowMats: Set<THREE.Material>[] = mycoTemplates.map((tpl) => {
+    const s = new Set<THREE.Material>();
+    tpl.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh && (child as THREE.Mesh).castShadow) {
+        const m = (child as THREE.Mesh).material;
+        s.add(Array.isArray(m) ? m[0] : m);
+      }
+    });
+    return s;
+  });
+  const mycoTreePositions: { x: number; z: number }[] = [];
+  const canopyTreeCount = 220;
+  const maxMushroomClearance = 14;
+  let mycoPlaced = 0;
+  const _mTmp = new THREE.Matrix4();
+  const _pTmp = new THREE.Vector3();
+  const _qTmp = new THREE.Quaternion();
+  const _eTmp = new THREE.Euler();
+  const _sTmp = new THREE.Vector3();
+
+  for (let attempt = 0; attempt < 6000 && mycoPlaced < canopyTreeCount; attempt++) {
+    const x = (rand() - 0.5) * (WORLD_SIZE - 140);
+    const z = (rand() - 0.5) * (WORLD_SIZE - 140);
+    if (Math.hypot(x - OUTPOST_POS.x, z - OUTPOST_POS.z) < 34) continue;
+    const y = getTerrainHeight(x, z);
+    if (y < WATER_LEVEL + 0.65) continue;
+
+    // Strictly do NOT place over or too close to any Giant Mushroom
+    let tooClose = false;
+    for (const m of trees) {
+      if (Math.hypot(x - m.x, z - m.z) < maxMushroomClearance) {
+        tooClose = true;
+        break;
+      }
+    }
+    if (tooClose) continue;
+    for (const o of mycoTreePositions) {
+      if (Math.hypot(x - o.x, z - o.z) < 15) {
+        tooClose = true;
+        break;
+      }
+    }
+    if (tooClose) continue;
+
+    const sc = 0.85 + rand() * 0.48;
+    const ry = rand() * Math.PI * 2;
+    const vIdx = mycoPlaced % mycoTemplates.length;
+    _pTmp.set(x, y - 0.25, z);
+    _eTmp.set(0, ry, 0);
+    _qTmp.setFromEuler(_eTmp);
+    _sTmp.setScalar(sc);
+    _mTmp.compose(_pTmp, _qTmp, _sTmp);
+    mycoMatricesByVariant[vIdx].push(_mTmp.clone());
+
+    mycoTreePositions.push({ x, z });
+    const trunkR = 0.85 * sc;
+    solidObstacles.push({ x, z, radius: trunkR });
+    trees.push({
+      id: `myco-tree-${mycoPlaced}`,
+      x,
+      y,
+      z,
+      rotX: 0,
+      rotY: ry,
+      rotZ: 0,
+      scale: sc,
+      heightScale: sc,
+      trunkRadius: trunkR,
+      standHeight: THREE.MathUtils.clamp(5.2 * sc, 4.0, 7.2),
+      maxStalkHeight: 7.8 * sc, // stop strictly below branches/canopy
+      totalHeight: 13.0 * sc,
+    });
+    mycoPlaced++;
+  }
+
+  for (let v = 0; v < mycoTemplates.length; v++) {
+    batchGroupInstances(mycoTemplates[v], mycoMatricesByVariant[v], mycoShadowMats[v]);
+  }
+
+  // A3) Scattered Ancient Buttress Root Formations amongst the Giant Mushroom Groves
+  const rootBarkMat = new THREE.MeshStandardMaterial({
+    color: 0x332c33,
+    roughness: 0.92,
+    metalness: 0.04,
+    flatShading: true,
+  });
+  const rootMossMat = new THREE.MeshStandardMaterial({
+    color: 0x1d4d5a,
+    emissive: 0x123a4a,
+    emissiveIntensity: 0.18,
+    roughness: 0.85,
+    flatShading: true,
+  });
+  const rootVeinMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+
+  const makeButtressCluster = (variant: number): THREE.Group => {
+    const g = new THREE.Group();
+    const arms = 3 + (variant % 3); // 3 to 5 sweeping root arches
+    for (let r = 0; r < arms; r++) {
+      const ang = (r / arms) * Math.PI * 2 + variant * 0.7;
+      const archH = 1.6 + (r % 2) * 0.95;
+      const reach = 2.6 + (r % 3) * 0.9;
+      const curve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(Math.cos(ang) * 0.25, archH, Math.sin(ang) * 0.25),
+        new THREE.Vector3(Math.cos(ang) * (reach * 0.55), archH * 0.52, Math.sin(ang) * (reach * 0.55)),
+        new THREE.Vector3(Math.cos(ang) * reach, -0.15, Math.sin(ang) * reach),
+      ]);
+      const rm = new THREE.Mesh(
+        new THREE.TubeGeometry(curve, 7, 0.28 + (r % 2) * 0.08, 6, false),
+        rootBarkMat
+      );
+      rm.castShadow = true;
+      rm.receiveShadow = true;
+      g.add(rm);
+
+      // Subtle glowing cyan vein trace along root ridge
+      const vPts = [
+        new THREE.Vector3(Math.cos(ang) * 0.3, archH + 0.18, Math.sin(ang) * 0.3),
+        new THREE.Vector3(Math.cos(ang) * (reach * 0.55), archH * 0.52 + 0.24, Math.sin(ang) * (reach * 0.55)),
+        new THREE.Vector3(Math.cos(ang) * (reach * 0.9), 0.18, Math.sin(ang) * (reach * 0.9)),
+      ];
+      g.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(vPts), rootVeinMat));
+    }
+    // Weathered mossy stump core tying the roots together
+    const core = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.42, 0.92, 1.85 + (variant % 2) * 0.55, 7),
+      variant % 2 === 0 ? rootBarkMat : rootMossMat
+    );
+    core.position.y = 0.78;
+    core.castShadow = true;
+    core.receiveShadow = true;
+    g.add(core);
+    return g;
+  };
+
+  const buttressTemplates = [0, 1, 2].map((v) => makeButtressCluster(v));
+  const buttressMatricesByVariant: THREE.Matrix4[][] = [[], [], []];
+  const buttressShadowMats = new Set<THREE.Material>([rootBarkMat]);
+  const buttressPositions: { x: number; z: number }[] = [];
+  const giantMushroomsOnly = trees.filter((t) => !t.id.startsWith('myco-tree-'));
+  const buttressTarget = 95;
+  let buttressPlaced = 0;
+
+  for (let attempt = 0; attempt < 2200 && buttressPlaced < buttressTarget; attempt++) {
+    // Pick near a random Giant Mushroom (between 9.5m and 18m away — nestled in groves, never colliding!)
+    if (giantMushroomsOnly.length === 0) break;
+    const anchor = giantMushroomsOnly[Math.floor(rand() * giantMushroomsOnly.length)];
+    const ang = rand() * Math.PI * 2;
+    const dist = 9.5 + rand() * 8.5;
+    const x = anchor.x + Math.cos(ang) * dist;
+    const z = anchor.z + Math.sin(ang) * dist;
+    if (Math.abs(x) > WORLD_SIZE * 0.46 || Math.abs(z) > WORLD_SIZE * 0.46) continue;
+    if (Math.hypot(x - OUTPOST_POS.x, z - OUTPOST_POS.z) < 32) continue;
+    const y = getTerrainHeight(x, z);
+    if (y < WATER_LEVEL + 0.45) continue;
+
+    // Avoid colliding too close to any mushroom/tree or other buttress cluster
+    let blocked = false;
+    for (const t of trees) {
+      if (Math.hypot(x - t.x, z - t.z) < 8.5) {
+        blocked = true;
+        break;
+      }
+    }
+    if (blocked) continue;
+    for (const bp of buttressPositions) {
+      if (Math.hypot(x - bp.x, z - bp.z) < 12) {
+        blocked = true;
+        break;
+      }
+    }
+    if (blocked) continue;
+
+    const sc = 0.72 + rand() * 0.58;
+    const vIdx = buttressPlaced % buttressTemplates.length;
+    _pTmp.set(x, y - 0.15, z);
+    _eTmp.set(0, rand() * Math.PI * 2, 0);
+    _qTmp.setFromEuler(_eTmp);
+    _sTmp.setScalar(sc);
+    _mTmp.compose(_pTmp, _qTmp, _sTmp);
+    buttressMatricesByVariant[vIdx].push(_mTmp.clone());
+
+    buttressPositions.push({ x, z });
+    solidObstacles.push({ x, z, radius: 1.15 * sc });
+    buttressPlaced++;
+  }
+
+  for (let v = 0; v < buttressTemplates.length; v++) {
+    batchGroupInstances(buttressTemplates[v], buttressMatricesByVariant[v], buttressShadowMats);
+  }
+
   // B) Solid Leafy Alien Hedge Bushes / Shrubs (impassable + fully block animal sightlines!)
-  const bushCount = 460;
+  const bushCount = 960;
   const bushes: BushCluster[] = [];
 
   const hedgeFoliageGeos: THREE.BufferGeometry[] = [];
@@ -3118,7 +4362,7 @@ export function buildAlienWorld(
   scene.add(bushWoodInst);
 
   // C) Bulbous Lavender-Violet Tendril Bushes (walk-through concealment flora)
-  const sporePodCount = 280;
+  const sporePodCount = 560;
   const tendrilStalkGeos: THREE.BufferGeometry[] = [];
   const tendrilBulbGeos: THREE.BufferGeometry[] = [];
 
@@ -3247,7 +4491,7 @@ export function buildAlienWorld(
   scene.add(podBulbInst);
 
   // D) DRG-style Jagged Basalt, Aquamarine/Amethyst Crystal & Stepped Bismuth Outcrops
-  const rockCount = 135;
+  const rockCount = 280;
 
   // Craggy, fractured dark basalt core sculpted with ridge/pit displacement + stone slabs
   const basaltGeos: THREE.BufferGeometry[] = [];
@@ -3490,7 +4734,7 @@ export function buildAlienWorld(
   scene.add(rockBismuthInst);
 
   // E) Low Spiky Cyan/Violet Alien Grass Tufts & Loose Ground Gravel
-  const tuftCount = 950;
+  const tuftCount = 1900;
   const tuftBladeGeos: THREE.BufferGeometry[] = [];
   for (let b = 0; b < 9; b++) {
     const ang = (b / 9) * Math.PI * 2 + (b % 3) * 0.25;
@@ -3542,7 +4786,7 @@ export function buildAlienWorld(
   scene.add(tuftInst);
 
   // 8. Drifting Bioluminescent Mushroom / Dandelion Seed Spores (Pandora atmosphere)
-  const sporeCount = 340;
+  const sporeCount = 620;
   const sporePositions = new Float32Array(sporeCount * 3);
   const sporeColors = new Float32Array(sporeCount * 3);
   const sporePalette = [
@@ -3676,8 +4920,15 @@ export function buildAlienWorld(
       floraUniforms.uWindStrength.value = (0.75 + windSpeed * 0.14) * weatherWindBoost;
       floraUniforms.uCameraPos.value.copy(cameraPos);
 
-      // Day-Night Cycle (0..24h): Sun rises at 06:00 East, peaks 12:00, sets 18:00 West; Moon runs opposite
-      const sunAngle = ((timeOfDayHours - 6) / 24) * Math.PI * 2;
+      // Day-Night Cycle (2 real hours = 24h): Day spans 60% (06:00 -> 20:24, 14.4h); Night spans 40% (20:24 -> 06:00, 9.6h)
+      const hNorm = ((timeOfDayHours % 24) + 24) % 24;
+      let sunAngle: number;
+      if (hNorm >= 6.0 && hNorm <= 20.4) {
+        sunAngle = ((hNorm - 6.0) / 14.4) * Math.PI;
+      } else {
+        const nightElapsed = hNorm > 20.4 ? hNorm - 20.4 : hNorm + (24 - 20.4);
+        sunAngle = Math.PI + (nightElapsed / 9.6) * Math.PI;
+      }
       const sunY = Math.sin(sunAngle);
       const sunX = Math.cos(sunAngle);
       const daylight = THREE.MathUtils.clamp((sunY + 0.22) / 0.9, 0, 1);
@@ -3692,6 +4943,27 @@ export function buildAlienWorld(
       skyAuroraGroup.rotation.y = Math.sin(elapsed * 0.04) * 0.05;
       skyOrbitGroup.position.copy(playerPos);
       planetMesh.rotation.y = elapsed * 0.004;
+
+      // Subtle living motion for the 10 cosmic skybox props (all riding the 2h planetary rotation)
+      orbitalStation.rotation.y = elapsed * 0.035;
+      orbitalStation.rotation.z = 0.15 + Math.sin(elapsed * 0.05) * 0.03;
+      cometGroup.position.set(
+        -560 + ((elapsed * 1.6) % 1120),
+        520 - ((elapsed * 0.25) % 90),
+        -880
+      );
+      binaryGroup.rotation.z = elapsed * 0.12;
+      icePlanet.rotation.y = elapsed * 0.012;
+      asteroidBeltGroup.rotation.y = elapsed * 0.004;
+      for (const ast of beltAsteroids) {
+        ast.mesh.rotation.x += ast.spin.x * dt;
+        ast.mesh.rotation.y += ast.spin.y * dt;
+        ast.mesh.rotation.z += ast.spin.z * dt;
+      }
+      relaySat.rotation.y = elapsed * 0.09;
+      relayBeaconMat.color.setHex(Math.sin(elapsed * 3.5) > 0.35 ? 0x38bdf8 : 0x7c2d12);
+      const pulsarPulse = 18 + Math.pow(0.5 + 0.5 * Math.sin(elapsed * 2.2), 3) * 20;
+      pulsarSprite.scale.set(pulsarPulse, pulsarPulse, 1);
 
       // Position live 3D Sun & Moon along the exact same planetary rotation plane
       skySunGroup.position.set(sunX * 820, sunY * 820, -240);
@@ -3786,6 +5058,24 @@ export function buildAlienWorld(
 
       // Animated liquid water surface uniforms (waves, sky Fresnel, sun/moon glints, fog)
       waterUniforms.uTime.value = elapsed;
+      waterfallTex.offset.y = (elapsed * 0.85) % 1;
+      riverFlowTex.offset.y = -((elapsed * 0.42) % 1);
+      sinkVortex.rotation.z = elapsed * 0.9;
+      // Softly drift waterfall mist sprites gently upward & outward
+      for (const mp of mistPuffs) {
+        const t = ((elapsed * 0.18 + mp.phase) % 1);
+        mp.sprite.position.set(
+          mp.baseX + Math.sin(elapsed * 0.4 + mp.phase) * 0.85,
+          mp.baseY + t * 2.2,
+          mp.baseZ + Math.cos(elapsed * 0.35 + mp.phase) * 0.85
+        );
+        const s = mp.baseScale * (0.92 + t * 0.28);
+        mp.sprite.scale.set(s, s * 0.65, 1);
+        (mp.sprite.material as THREE.SpriteMaterial).opacity = 0.34 * Math.sin(t * Math.PI);
+      }
+      for (const fi of floatingIslands) {
+        fi.group.position.y = fi.baseY + Math.sin(elapsed * 0.45 + fi.phase) * 0.55;
+      }
       waterUniforms.uWindDir.value.copy(floraUniforms.uWindDir.value);
       waterUniforms.uWindStrength.value = floraUniforms.uWindStrength.value;
       waterUniforms.uCameraPos.value.copy(cameraPos);
@@ -3931,12 +5221,14 @@ export function buildAlienWorld(
         const idle = shootingStars.find((s) => !s.line.visible);
         if (idle) {
           const ang = Math.random() * Math.PI * 2;
-          const dist = 420;
+          const dist = 580;
           idle.line.position.set(
             playerPos.x + Math.cos(ang) * dist,
-            190 + Math.random() * 140,
+            240 + Math.random() * 140,
             playerPos.z + Math.sin(ang) * dist
           );
+          idle.line.renderOrder = -12;
+          (idle.line.material as THREE.LineBasicMaterial).depthWrite = false;
           idle.vel.set(
             (Math.random() - 0.5) * 140,
             -35 - Math.random() * 25,
@@ -3953,7 +5245,7 @@ export function buildAlienWorld(
         s.line.position.addScaledVector(s.vel, dt);
         const alpha = Math.sin((s.life / s.maxLife) * Math.PI) * (0.45 + (1 - daylight) * 0.55);
         (s.line.material as THREE.LineBasicMaterial).opacity = Math.max(0, alpha);
-        if (s.life >= s.maxLife) {
+        if (s.life >= s.maxLife || s.line.position.y < 140) {
           s.line.visible = false;
         }
       }

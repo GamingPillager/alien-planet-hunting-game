@@ -1788,14 +1788,101 @@ export class FaunaManager {
   private scene: THREE.Scene;
   private needZones: NeedZone[];
   private idCounter = 1;
+  private animalSpawners: { x: number; z: number; species: SpeciesId }[] = [];
+  private maxActiveAnimals = 38;
+  private minSpawnDistFromPlayer = 155;
+  private spawnerCheckTimer = 7.5;
 
   constructor(scene: THREE.Scene, needZones: NeedZone[]) {
     this.scene = scene;
     this.needZones = needZones;
+    this.initSpawnerNetwork();
     this.spawnInitialPopulations();
   }
 
+  /**
+   * Generates a vast network of 40 distributed spawner nodes across the full doubled map.
+   * Not every spawner activates immediately — spawns are capped by maxActiveAnimals and
+   * never trigger inside player proximity.
+   */
+  private initSpawnerNetwork(): void {
+    const speciesOrder: SpeciesId[] = [
+      'voidhare',
+      'gloomboar',
+      'sporewalker',
+      'rimeprowler',
+      'miredrake',
+    ];
+    const margin = 55;
+    const span = (PLAYABLE_LIMIT - margin) * 2;
+    this.animalSpawners = [];
+
+    for (let i = 0; i < 40; i++) {
+      // Stratified jittered scatter so spawners cover every quadrant evenly
+      const row = Math.floor(i / 8);
+      const col = i % 8;
+      const cellW = span / 8;
+      const cellH = span / 5;
+      const rawX = -PLAYABLE_LIMIT + margin + (col + 0.15 + Math.random() * 0.7) * cellW;
+      const rawZ = -PLAYABLE_LIMIT + margin + (row + 0.15 + Math.random() * 0.7) * cellH;
+      const dry = findNearestDryLand(rawX, rawZ, 0.5);
+      const species = speciesOrder[Math.floor(Math.random() * speciesOrder.length)];
+      this.animalSpawners.push({ x: dry.x, z: dry.z, species });
+    }
+  }
+
+  private getLivingCount(): number {
+    let n = 0;
+    for (const a of this.animals) {
+      if (a.activity !== 'dead' && !a.harvested) n++;
+    }
+    return n;
+  }
+
+  private tryDynamicSpawnerTick(dt: number, playerPos: THREE.Vector3): void {
+    this.spawnerCheckTimer -= dt;
+    if (this.spawnerCheckTimer > 0) return;
+
+    const living = this.getLivingCount();
+    const fullness = Math.min(1, living / this.maxActiveAnimals);
+    // Check faster when map is emptier, slower when near maxActiveAnimals cap
+    this.spawnerCheckTimer = 5.5 + fullness * 14;
+    if (living >= this.maxActiveAnimals || this.animalSpawners.length === 0) return;
+
+    // Probability scales down as map approaches max cap
+    const spawnChance = 1 - fullness * 0.65;
+    if (Math.random() > spawnChance) return;
+
+    // Only consider spawners strictly OUTSIDE player proximity
+    const eligible = this.animalSpawners.filter(
+      (s) => Math.hypot(s.x - playerPos.x, s.z - playerPos.z) >= this.minSpawnDistFromPlayer
+    );
+    if (eligible.length === 0) return;
+
+    const chosen = eligible[Math.floor(Math.random() * eligible.length)];
+    const spawned = this.spawnAnimal(chosen.species, Math.floor(Math.random() * 100), {
+      avoidPos: { x: playerPos.x, z: playerPos.z },
+      minDistance: this.minSpawnDistFromPlayer,
+      randomizeAnywhere: true,
+    });
+    // Place near the chosen far spawner (with light jitter) if still safely away from player
+    const jx = chosen.x + (Math.random() - 0.5) * 32;
+    const jz = chosen.z + (Math.random() - 0.5) * 32;
+    const dry = findNearestDryLand(
+      THREE.MathUtils.clamp(jx, -PLAYABLE_LIMIT + 35, PLAYABLE_LIMIT - 35),
+      THREE.MathUtils.clamp(jz, -PLAYABLE_LIMIT + 35, PLAYABLE_LIMIT - 35),
+      0.55
+    );
+    if (Math.hypot(dry.x - playerPos.x, dry.z - playerPos.z) >= this.minSpawnDistFromPlayer) {
+      spawned.x = dry.x;
+      spawned.z = dry.z;
+      spawned.y = getTerrainHeight(dry.x, dry.z);
+      spawned.root.position.set(dry.x, spawned.y, dry.z);
+    }
+  }
+
   private spawnInitialPopulations(): void {
+    // Seed only a fraction of the 40 spawners immediately (well under maxActiveAnimals = 38)
     const plan: { species: SpeciesId; count: number }[] = [
       { species: 'voidhare', count: 8 },
       { species: 'gloomboar', count: 6 },
@@ -1808,7 +1895,8 @@ export class FaunaManager {
       for (let i = 0; i < item.count; i++) {
         this.spawnAnimal(item.species, i, {
           avoidPos: OUTPOST_POS,
-          minDistance: 65,
+          minDistance: 110,
+          randomizeAnywhere: true,
         });
       }
     }
@@ -2196,6 +2284,9 @@ export class FaunaManager {
   ): void {
     const windDirX = Math.cos(windAngle);
     const windDirZ = Math.sin(windAngle);
+
+    // Dynamically replenish reserve from far-away spawners based on current population cap
+    this.tryDynamicSpawnerTick(dt, playerPos);
 
     const rainSightMod =
       weather === 'heavy_rain' ? 0.58 : weather === 'rain' ? 0.72 : weather === 'mist' ? 0.82 : 1.0;
@@ -2719,7 +2810,49 @@ export class FaunaManager {
       }
 
       if (moveSpeed > 0.05 && distToTarget > 0.6) {
-        const desiredYaw = Math.atan2(dx, dz);
+        // Proactive animal-to-animal steering avoidance so herds path smoothly around each other
+        const myRad =
+          a.speciesId === 'voidhare'
+            ? 0.6
+            : a.speciesId === 'gloomboar'
+              ? 1.15
+              : a.speciesId === 'rimeprowler'
+                ? 1.2
+                : a.speciesId === 'miredrake'
+                  ? 1.45
+                  : 1.65;
+        let steerX = dx / distToTarget;
+        let steerZ = dz / distToTarget;
+        for (const other of this.animals) {
+          if (other.id === a.id || other.activity === 'dead' || other.harvested) continue;
+          const oRad =
+            other.speciesId === 'voidhare'
+              ? 0.6
+              : other.speciesId === 'gloomboar'
+                ? 1.15
+                : other.speciesId === 'rimeprowler'
+                  ? 1.2
+                  : other.speciesId === 'miredrake'
+                    ? 1.45
+                    : 1.65;
+          const avoidDist = myRad + oRad + 2.6;
+          const ox = a.x - other.x;
+          const oz = a.z - other.z;
+          const od = Math.hypot(ox, oz);
+          if (od > 0.01 && od < avoidDist) {
+            const push = (1 - od / avoidDist) * 1.45;
+            // Blend gentle lateral sidestep + radial separation so they detour rather than stall
+            const nx = ox / od;
+            const nz = oz / od;
+            steerX += (nx - nz * 0.35) * push;
+            steerZ += (nz + nx * 0.35) * push;
+          }
+        }
+        const sLen = Math.hypot(steerX, steerZ) || 1;
+        const dirX = steerX / sLen;
+        const dirZ = steerZ / sLen;
+
+        const desiredYaw = Math.atan2(dirX, dirZ);
         let diff = desiredYaw - a.yaw;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
@@ -2727,12 +2860,12 @@ export class FaunaManager {
 
         const stepDist = moveSpeed * dt;
         const nextX = THREE.MathUtils.clamp(
-          a.x + (dx / distToTarget) * stepDist,
+          a.x + dirX * stepDist,
           -PLAYABLE_LIMIT,
           PLAYABLE_LIMIT
         );
         const nextZ = THREE.MathUtils.clamp(
-          a.z + (dz / distToTarget) * stepDist,
+          a.z + dirZ * stepDist,
           -PLAYABLE_LIMIT,
           PLAYABLE_LIMIT
         );
@@ -2825,6 +2958,51 @@ export class FaunaManager {
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
         a.yaw += diff * Math.min(1, dt * 6);
+      }
+
+      // Hard separation pass so animals never overlap or clip through each other
+      const sepMyRad =
+        a.speciesId === 'voidhare'
+          ? 0.58
+          : a.speciesId === 'gloomboar'
+            ? 1.1
+            : a.speciesId === 'rimeprowler'
+              ? 1.15
+              : a.speciesId === 'miredrake'
+                ? 1.4
+                : 1.6;
+      for (const other of this.animals) {
+        if (other.id === a.id || other.activity === 'dead' || other.harvested) continue;
+        const sepOtherRad =
+          other.speciesId === 'voidhare'
+            ? 0.58
+            : other.speciesId === 'gloomboar'
+              ? 1.1
+              : other.speciesId === 'rimeprowler'
+                ? 1.15
+                : other.speciesId === 'miredrake'
+                  ? 1.4
+                  : 1.6;
+        const minSep = sepMyRad + sepOtherRad;
+        const sx = a.x - other.x;
+        const sz = a.z - other.z;
+        const sd = Math.hypot(sx, sz);
+        if (sd < minSep) {
+          const pushAngle = sd > 0.001 ? Math.atan2(sz, sx) : Math.random() * Math.PI * 2;
+          const overlap = minSep - sd;
+          // If this animal is stationary (eating/sleeping/drinking), push only gently
+          const share = moveSpeed > 0.1 ? 0.68 : 0.32;
+          a.x = THREE.MathUtils.clamp(
+            a.x + Math.cos(pushAngle) * overlap * share,
+            -PLAYABLE_LIMIT,
+            PLAYABLE_LIMIT
+          );
+          a.z = THREE.MathUtils.clamp(
+            a.z + Math.sin(pushAngle) * overlap * share,
+            -PLAYABLE_LIMIT,
+            PLAYABLE_LIMIT
+          );
+        }
       }
 
       // Ground height or buoyant surface swimming height

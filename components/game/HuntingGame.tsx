@@ -192,7 +192,7 @@ export function HuntingGame() {
   const [inReserve, setInReserve] = useState(false);
   const [menuOpen, setMenuOpen] = useState(true);
   const [escPaused, setEscPaused] = useState(false);
-  const [fieldTab, setFieldTab] = useState<'inventory' | 'map' | null>(null);
+  const [fieldTab, setFieldTab] = useState<'inventory' | 'map' | 'perks' | null>(null);
   const [windowFocused, setWindowFocused] = useState(true);
   const [exitedGame, setExitedGame] = useState(false);
   const [restOpen, setRestOpen] = useState(false);
@@ -568,6 +568,22 @@ export function HuntingGame() {
                   <MenuTabIcon id="maps" />
                   <span>Map</span>
                 </button>
+                <button
+                  onClick={() => setFieldTab('perks')}
+                  className={`flex items-center gap-2 rounded-lg px-4 py-1.5 text-xs font-bold transition ${
+                    fieldTab === 'perks'
+                      ? 'border border-cyan-300/90 bg-gradient-to-b from-cyan-400/30 to-cyan-800/40 text-white shadow-[0_0_16px_rgba(34,211,238,0.3)]'
+                      : 'border border-transparent text-slate-300 hover:bg-slate-800/50 hover:text-white'
+                  }`}
+                >
+                  <MenuTabIcon id="perks" />
+                  <span>Perks</span>
+                  {hud.perkPoints > 0 && (
+                    <span className="rounded-full bg-purple-500/80 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                      {hud.perkPoints}
+                    </span>
+                  )}
+                </button>
               </div>
               <button
                 onClick={enterOrResumeMap}
@@ -608,6 +624,15 @@ export function HuntingGame() {
                   }
                   onRemoveAttachment={(wid: WeaponId, slot: AttachmentSlot) =>
                     engineRef.current?.removeAttachment(wid, slot)
+                  }
+                />
+              ) : fieldTab === 'perks' ? (
+                <PerksModal
+                  hud={hud}
+                  embedded
+                  onClose={enterOrResumeMap}
+                  onUpgradePerk={(id: PerkId) =>
+                    engineRef.current?.upgradePerk(id)
                   }
                 />
               ) : (

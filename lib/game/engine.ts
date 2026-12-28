@@ -141,7 +141,7 @@ export class HuntingGameEngine {
   private pitch = 0;
   private stance: Stance = 'standing';
   private eyeHeight = 1.72;
-  private stamina = 1.0;
+  private stamina = 100;
   private health = 100;
   private footstepTimer = 0;
   private isSwimming = false;
@@ -153,6 +153,7 @@ export class HuntingGameEngine {
   private keys = new Set<string>();
   private isLocked = false;
   private isAiming = false;
+  private isHoldingBreath = false;
   private fireCooldown = 0;
   private isReloading = false;
   private reloadTimer = 0;
@@ -232,6 +233,8 @@ export class HuntingGameEngine {
     vital_eye: 0,
     steady_breath: 0,
     optic_telemetry: 0,
+    endurance_reserve: 0,
+    bow_mastery: 0,
   };
 
   private bannerText: string | null = null;
@@ -280,7 +283,7 @@ export class HuntingGameEngine {
     this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
     this.renderer.setSize(w, h);
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
     container.appendChild(this.renderer.domElement);
@@ -564,7 +567,11 @@ export class HuntingGameEngine {
         this.stance = d.stance;
       }
       if (typeof d.health === 'number') this.health = THREE.MathUtils.clamp(d.health, 1, 100);
-      if (typeof d.stamina === 'number') this.stamina = THREE.MathUtils.clamp(d.stamina, 0, 1);
+      if (typeof d.stamina === 'number') {
+        // Auto-migrate legacy 0..1 saves to 0..100+ scale
+        const rawStamina = d.stamina <= 1.0 ? d.stamina * 100 : d.stamina;
+        this.stamina = THREE.MathUtils.clamp(rawStamina, 0, this.getMaxStamina());
+      }
       this.isSeatedInChair = Boolean(d.isSeatedInChair);
       this.world.setTentFlapsOpen(Boolean(d.tentFlapsOpen));
 
@@ -735,7 +742,7 @@ export class HuntingGameEngine {
     this.pitch = 0;
     this.stance = 'standing';
     this.eyeHeight = 1.72;
-    this.stamina = 1.0;
+    this.stamina = 100;
     this.health = 100;
     this.isSeatedInChair = false;
     this.activeTreeStandId = null;
@@ -794,6 +801,8 @@ export class HuntingGameEngine {
       vital_eye: 0,
       steady_breath: 0,
       optic_telemetry: 0,
+      endurance_reserve: 0,
+      bow_mastery: 0,
     };
     for (const z of this.needZones) {
       z.discovered = false;
@@ -1610,6 +1619,10 @@ export class HuntingGameEngine {
       this.activeWeaponId === 'solstice_bow'
         ? THREE.MathUtils.clamp(bowDrawRatio, 0.5, 1.0)
         : 1.0;
+    const bowEffMul =
+      this.activeWeaponId === 'solstice_bow'
+        ? 1 + (this.perks.bow_mastery || 0) * 0.15
+        : 1.0;
 
     this.magAmmo[this.activeWeaponId]--;
     this.fireCooldown = def.fireRate;
@@ -1620,11 +1633,11 @@ export class HuntingGameEngine {
     const origin = this.camera.position.clone().addScaledVector(dir, 0.55);
 
     this.ballistics.spawnProjectile(this.activeWeaponId, ammoId, origin, dir, {
-      muzzleVelocity: eff.muzzleVelocity * drawFactor,
+      muzzleVelocity: eff.muzzleVelocity * drawFactor * bowEffMul,
       windDriftScale: eff.windDriftScale,
       baseDamage: eff.baseDamage * (0.65 + 0.35 * drawFactor),
       baseBleed: eff.baseBleed,
-      penetration: eff.penetration * drawFactor,
+      penetration: eff.penetration * drawFactor * bowEffMul,
     });
     this.audio.playWeaponFire(this.activeWeaponId);
     this.fauna.notifyGunshot(this.playerX, this.playerZ, eff.soundRadius);
@@ -2145,6 +2158,10 @@ export class HuntingGameEngine {
     this.emitHud();
   }
 
+  private getMaxStamina(): number {
+    return 100 + (this.perks.endurance_reserve || 0) * 10;
+  }
+
   private checkPerkLevelUp(): void {
     let leveledUp = false;
     let required = Math.max(350, (this.harvestCount + 1) * 280);
@@ -2357,7 +2374,7 @@ export class HuntingGameEngine {
     }
     this.timeOfDayHours = targetHour;
     this.health = 100;
-    this.stamina = 1.0;
+    this.stamina = this.getMaxStamina();
     // Shift weather slightly on rest
     const roll = Math.random();
     this.weather =
@@ -2411,7 +2428,8 @@ export class HuntingGameEngine {
     if (simulationActive) {
       this.simTime += dt;
       // 24h cycle every ~14 minutes (1 hour = 35s)
-      this.timeOfDayHours += dt / 35;
+      // 2 real hours = 1 full 24h planetary cycle (300 real seconds per in-game hour)
+      this.timeOfDayHours += dt / 300;
       if (this.timeOfDayHours >= 24) {
         this.timeOfDayHours -= 24;
         this.dayCount++;
@@ -2420,7 +2438,8 @@ export class HuntingGameEngine {
       // Weather transitions
       this.weatherTimer -= dt;
       if (this.weatherTimer <= 0) {
-        this.weatherTimer = 75 + Math.random() * 65;
+        // Paced naturally for the 2-hour day/night cycle (~3 to 5.5 minutes per shift)
+        this.weatherTimer = 180 + Math.random() * 160;
         const r = Math.random();
         this.weather =
           r < 0.16
@@ -2490,7 +2509,7 @@ export class HuntingGameEngine {
       isMoving &&
       (this.keys.has(kb.sprint) || this.gamepadSprintHeld) &&
       this.stance !== 'prone' &&
-      this.stamina > 0.05;
+      this.stamina > 5;
 
     const stanceVis = this.isSwimming
       ? 0.56
@@ -2742,12 +2761,12 @@ export class HuntingGameEngine {
       (this.keys.has(kb.sprint) || this.gamepadSprintHeld) &&
       this.stance !== 'prone' &&
       moving;
-    if (wantSprint && this.stamina > 0.02) {
-      this.stamina = Math.max(0, this.stamina - dt * 0.22);
-    } else if (!holdingFullBowDraw) {
-      this.stamina = Math.min(1, this.stamina + dt * 0.16);
+    if (wantSprint && this.stamina > 2) {
+      this.stamina = Math.max(0, this.stamina - dt * (22 / 3));
+    } else if (!holdingFullBowDraw && !this.isHoldingBreath) {
+      this.stamina = Math.min(this.getMaxStamina(), this.stamina + dt * 16);
     }
-    const sprinting = wantSprint && this.stamina > 0.04;
+    const sprinting = wantSprint && this.stamina > 4;
 
     const currentGround = getTerrainHeight(this.playerX, this.playerZ);
     this.waterDepth = Math.max(0, WATER_LEVEL - currentGround);
@@ -2992,7 +3011,22 @@ export class HuntingGameEngine {
       }
     }
 
-    // Subtle optic sway reduced by Steady Breath perk and weapon attachments
+    // Hold Breath mechanic while aiming or drawing bow (Shift / LS Click): -50% sway at stamina cost
+    const wantHoldBreath =
+      (this.isAiming || this.isDrawingBow) &&
+      (this.keys.has(this.settings.keybindings.sprint) || this.gamepadSprintHeld);
+    if (wantHoldBreath && this.stamina > 1) {
+      this.isHoldingBreath = true;
+      this.stamina = Math.max(0, this.stamina - dt * 12);
+      if (this.stamina <= 0.5) {
+        this.isHoldingBreath = false;
+        this.showBanner('Out of breath — Stamina depleted');
+      }
+    } else {
+      this.isHoldingBreath = false;
+    }
+
+    // Optic sway (doubled base 0.0144) reduced by stance, Hold Breath (-50%), Steady Breath perk & attachments
     const activeEffSway = this.activeWeaponId
       ? getEffectiveWeaponStats(
           this.activeWeaponId,
@@ -3001,9 +3035,12 @@ export class HuntingGameEngine {
       : 1.0;
     const stanceSwayMul =
       this.stance === 'prone' ? 0.125 : this.stance === 'crouching' ? 0.25 : 1.0;
+    const breathMod = this.isHoldingBreath ? 0.5 : 1.0;
     const swayMod = Math.max(0.1, (1 - this.perks.steady_breath * 0.45) * activeEffSway);
     const swayAmt =
-      this.isAiming || this.isDrawingBow ? 0.0072 * stanceSwayMul * swayMod : 0;
+      this.isAiming || this.isDrawingBow
+        ? 0.0144 * stanceSwayMul * swayMod * breathMod
+        : 0;
     const swayX = Math.sin(this.simTime * 1.4) * swayAmt;
     const swayY = Math.cos(this.simTime * 2.1) * swayAmt;
 
@@ -3033,7 +3070,7 @@ export class HuntingGameEngine {
       }
     }
 
-    // Slow compound bow draw pullback & full-draw stamina drain (0.5x sprint drain = 0.11/s)
+    // Slow compound bow draw pullback & full-draw stamina drain (0.5x sprint drain = 3.67/s out of 100)
     if (
       this.activeWeaponId !== 'solstice_bow' ||
       this.isSwimming ||
@@ -3043,10 +3080,13 @@ export class HuntingGameEngine {
       this.isDrawingBow = false;
       this.bowDrawProgress = Math.max(0, this.bowDrawProgress - dt * 3.5);
     } else if (this.isDrawingBow) {
-      this.bowDrawProgress = Math.min(1, this.bowDrawProgress + dt / 1.15);
+      const bowRank = this.perks.bow_mastery || 0;
+      const drawSpeedMul = 1 + bowRank * 0.15;
+      const staminaDrainMul = Math.max(0.4, 1 - bowRank * 0.15);
+      this.bowDrawProgress = Math.min(1, this.bowDrawProgress + (dt / 1.15) * drawSpeedMul);
       if (this.bowDrawProgress >= 1.0) {
-        this.stamina = Math.max(0, this.stamina - dt * (0.22 * 0.5));
-        if (this.stamina <= 0.005) {
+        this.stamina = Math.max(0, this.stamina - dt * ((22 / 3) * 0.5) * staminaDrainMul);
+        if (this.stamina <= 0.5) {
           this.isDrawingBow = false;
           this.showBanner('Stamina depleted — Bow draw released');
         }
@@ -3191,6 +3231,7 @@ export class HuntingGameEngine {
       visibilityLevel,
       noiseLevel,
       stamina: this.stamina,
+      maxStamina: this.getMaxStamina(),
       health: this.health,
       timeOfDayHours: this.timeOfDayHours,
       dayCount: this.dayCount,
@@ -3226,6 +3267,7 @@ export class HuntingGameEngine {
       equippedEquipment: { ...this.equippedEquipment },
       deployedStandCount: this.deployedStands.size,
       isAiming: this.isAiming,
+      isHoldingBreath: this.isHoldingBreath,
       isReloading: this.isReloading,
       isDrawingBow: this.isDrawingBow,
       bowDrawProgress: this.bowDrawProgress,
