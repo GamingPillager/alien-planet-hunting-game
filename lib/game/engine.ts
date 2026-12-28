@@ -251,6 +251,7 @@ export class HuntingGameEngine {
   private pendingHarvestAnimal: AnimalEntity | null = null;
   private settings: GameSettings = {
     resolutionPreset: 'native',
+    renderScale: 1.0,
     cameraSensitivity: 1.0,
     gamepadSensitivity: 1.0,
     crosshairStyle: 'retro_cross',
@@ -931,6 +932,12 @@ export class HuntingGameEngine {
         this.settings.resolutionPreset = parsed.resolutionPreset;
       }
       if (
+        typeof parsed.renderScale === 'number' &&
+        Number.isFinite(parsed.renderScale)
+      ) {
+        this.settings.renderScale = THREE.MathUtils.clamp(parsed.renderScale, 0.4, 1.0);
+      }
+      if (
         typeof parsed.cameraSensitivity === 'number' &&
         Number.isFinite(parsed.cameraSensitivity)
       ) {
@@ -1011,6 +1018,9 @@ export class HuntingGameEngine {
     if (next.resolutionPreset && next.resolutionPreset in RESOLUTION_SCALES) {
       this.settings.resolutionPreset = next.resolutionPreset;
     }
+    if (typeof next.renderScale === 'number' && Number.isFinite(next.renderScale)) {
+      this.settings.renderScale = THREE.MathUtils.clamp(next.renderScale, 0.4, 1.0);
+    }
     if (
       typeof next.cameraSensitivity === 'number' &&
       Number.isFinite(next.cameraSensitivity)
@@ -1089,9 +1099,20 @@ export class HuntingGameEngine {
   private applyResolution(): void {
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-    const scale = RESOLUTION_SCALES[this.settings.resolutionPreset];
-    const effectiveRatio = dpr * scale;
+    const deviceDpr = window.devicePixelRatio || 1;
+    const isMobile = w < 900 || h <= 540;
+    const maxW = Math.max(w, h);
+    const minH = Math.min(w, h);
+    const cap1080Ratio = Math.min(1920 / maxW, 1080 / minH);
+
+    // Mobile caps cleanly at crisp 1080p (lifting the old 1.5x limit); PC keeps full native resolution
+    const baseRatio = isMobile
+      ? Math.min(Math.max(deviceDpr, 1.0), cap1080Ratio)
+      : this.settings.resolutionPreset === 'high'
+        ? Math.min(deviceDpr * 1.15, 2.0)
+        : Math.min(deviceDpr, 2.0);
+    const scale = THREE.MathUtils.clamp(this.settings.renderScale ?? 1.0, 0.4, 1.0);
+    const effectiveRatio = Math.max(0.4, baseRatio * scale);
 
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();

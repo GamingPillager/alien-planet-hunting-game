@@ -200,6 +200,7 @@ export function HuntingGame() {
   const [harvestReport, setHarvestReport] = useState<HarvestReport | null>(null);
   const [settings, setSettings] = useState<GameSettings>({
     resolutionPreset: 'native',
+    renderScale: 1.0,
     cameraSensitivity: 1.0,
     gamepadSensitivity: 1.0,
     crosshairStyle: 'retro_cross',

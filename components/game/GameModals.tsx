@@ -1951,43 +1951,98 @@ export function SettingsModal({
             </div>
           </div>
 
-          {/* Resolution Scale */}
+          {/* Resolution Scale (1080p target cap + fine-grained slider for mobile tuning) */}
           <div className="mb-5 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
-            <div className="mb-2.5 flex items-center justify-between">
-              <span className="text-sm font-bold text-white">Render Resolution</span>
-              <span className="font-mono text-xs text-cyan-300">
-                {Math.round(
-                  viewportW *
-                    (RESOLUTION_OPTIONS.find((r) => r.id === settings.resolutionPreset)
-                      ?.scale ?? 1)
-                )}{' '}
-                ×{' '}
-                {Math.round(
-                  viewportH *
-                    (RESOLUTION_OPTIONS.find((r) => r.id === settings.resolutionPreset)
-                      ?.scale ?? 1)
-                )}
-              </span>
-            </div>
-            <div className="grid grid-cols-2 gap-2.5">
-              {RESOLUTION_OPTIONS.map((opt) => {
-                const active = settings.resolutionPreset === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    onClick={() => onUpdateSettings({ resolutionPreset: opt.id })}
-                    className={`rounded-xl border p-3 text-left transition ${
-                      active
-                        ? 'border-cyan-400 bg-cyan-950/60 text-cyan-100'
-                        : 'border-slate-700 bg-slate-900/70 text-slate-300 hover:border-slate-500'
-                    }`}
-                  >
-                    <div className="text-xs font-bold">{opt.label}</div>
-                    <div className="mt-0.5 text-[11px] text-slate-400">{opt.desc}</div>
-                  </button>
-                );
-              })}
-            </div>
+            {(() => {
+              const deviceDpr =
+                typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+              const isMobile = viewportW < 900 || viewportH <= 540;
+              const maxDim = Math.max(viewportW, viewportH, 1);
+              const minDim = Math.min(viewportW, viewportH, 1);
+              const cap1080Ratio = Math.min(1920 / maxDim, 1080 / minDim);
+              const baseRatio = isMobile
+                ? Math.min(Math.max(deviceDpr, 1.0), cap1080Ratio)
+                : settings.resolutionPreset === 'high'
+                  ? Math.min(deviceDpr * 1.15, 2.0)
+                  : Math.min(deviceDpr, 2.0);
+              const curScale = Math.max(0.4, Math.min(1.0, settings.renderScale ?? 1.0));
+              const effRatio = Math.max(0.4, baseRatio * curScale);
+              const outW = Math.round(viewportW * effRatio);
+              const outH = Math.round(viewportH * effRatio);
+              return (
+                <>
+                  <div className="mb-2.5 flex items-center justify-between">
+                    <span className="text-sm font-bold text-white">
+                      Render Resolution{isMobile ? ' (1080p Mobile Cap)' : ''}
+                    </span>
+                    <span className="font-mono text-xs text-cyan-300">
+                      {outW} × {outH} ({Math.round(curScale * 100)}%)
+                    </span>
+                  </div>
+
+                  {/* Fine-grained Render Resolution Slider */}
+                  <div className="mb-3 rounded-lg border border-cyan-500/25 bg-slate-900/60 px-3 py-2.5">
+                    <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                      <span className="font-semibold text-slate-200">
+                        Render Scale Slider
+                      </span>
+                      <span className="font-mono font-bold text-cyan-300">
+                        {Math.round(curScale * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.4}
+                      max={1.0}
+                      step={0.05}
+                      value={curScale}
+                      onChange={(e) =>
+                        onUpdateSettings({ renderScale: Number(e.target.value) })
+                      }
+                      className="h-2 w-full cursor-pointer appearance-none rounded-lg bg-slate-700 accent-cyan-400"
+                    />
+                    <div className="mt-1 flex justify-between font-mono text-[9.5px] text-slate-400">
+                      <span>40% Fast</span>
+                      <span>70% Mobile Balanced</span>
+                      <span>100% 1080p</span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    {RESOLUTION_OPTIONS.map((opt) => {
+                      const active = settings.resolutionPreset === opt.id;
+                      const presetScale =
+                        opt.id === 'retro'
+                          ? 0.55
+                          : opt.id === 'balanced'
+                            ? 0.75
+                            : 1.0;
+                      return (
+                        <button
+                          key={opt.id}
+                          onClick={() =>
+                            onUpdateSettings({
+                              resolutionPreset: opt.id,
+                              renderScale: presetScale,
+                            })
+                          }
+                          className={`rounded-xl border p-3 text-left transition ${
+                            active
+                              ? 'border-cyan-400 bg-cyan-950/60 text-cyan-100'
+                              : 'border-slate-700 bg-slate-900/70 text-slate-300 hover:border-slate-500'
+                          }`}
+                        >
+                          <div className="text-xs font-bold">{opt.label}</div>
+                          <div className="mt-0.5 text-[11px] text-slate-400">
+                            {opt.desc}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              );
+            })()}
           </div>
 
           {/* Camera Sensitivity */}

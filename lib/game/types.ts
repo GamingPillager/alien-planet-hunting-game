@@ -228,6 +228,8 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
 
 export interface GameSettings {
   resolutionPreset: ResolutionPreset;
+  /** Fine-grained render resolution scale (0.4..1.0 relative to 1080p target cap) */
+  renderScale: number;
   cameraSensitivity: number;
   gamepadSensitivity: number;
   crosshairStyle: CrosshairStyle;
