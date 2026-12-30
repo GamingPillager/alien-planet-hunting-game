@@ -141,6 +141,7 @@ export interface AlienWorld {
   moonLight: THREE.DirectionalLight;
   hemiLight: THREE.HemisphereLight;
   ambientLight: THREE.AmbientLight;
+  terrainMesh: THREE.Mesh;
   waterMesh: THREE.Mesh;
   floraUniforms: FloraShaderUniforms;
   bushes: BushCluster[];
@@ -7207,6 +7208,7 @@ export function buildAlienWorld(
     moonLight,
     hemiLight,
     ambientLight,
+    terrainMesh,
     waterMesh,
     floraUniforms,
     bushes,

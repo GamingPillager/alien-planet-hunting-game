@@ -26,6 +26,8 @@ export interface ActiveProjectile {
   remainingPen: number; // remaining penetration budget after passing through targets
   caliberClass: number;
   isArrow: boolean;
+  ammoId: AmmoTypeId;
+  retrievable?: boolean;
   weaponName: string;
   ammoName: string;
   origin: THREE.Vector3;
@@ -3068,11 +3070,16 @@ function createBulletGeometry(): THREE.LatheGeometry {
 export class BallisticsSystem {
   private scene: THREE.Scene;
   private projectiles: ActiveProjectile[] = [];
+  private arrowIdCounter = 1;
   private impacts: {
     group: THREE.Group;
     age: number;
     maxAge: number;
     kind: 'puff' | 'stuck_arrow';
+    arrowId?: number;
+    ammoId?: AmmoTypeId;
+    ammoLabel?: string;
+    retrievable?: boolean;
     surface?: ImpactSurface;
     baseRot?: THREE.Euler;
     scaleMul?: number;
@@ -3116,6 +3123,7 @@ export class BallisticsSystem {
       penetration?: number;
       dragRate?: number;
       isTracker?: boolean;
+      retrieveChance?: number;
     }
   ): void {
     const w = WEAPON_DEFS[weaponId];
@@ -3157,6 +3165,8 @@ export class BallisticsSystem {
 
     const speed = (statOverride?.muzzleVelocity ?? w.muzzleVelocity) * a.velocityMul;
     const basePen = (statOverride?.penetration ?? w.penetration) * a.penetration;
+    const retrieveChance = statOverride?.retrieveChance ?? 0;
+    const retrievable = isArrow && retrieveChance > 0 && Math.random() < retrieveChance;
     this.projectiles.push({
       mesh,
       pos: origin.clone(),
@@ -3173,6 +3183,8 @@ export class BallisticsSystem {
       remainingPen: basePen,
       caliberClass: w.caliberClass,
       isArrow,
+      ammoId,
+      retrievable,
       weaponName: w.name,
       ammoName: a.name,
       origin: origin.clone(),
@@ -3535,7 +3547,9 @@ export class BallisticsSystem {
             obstacleHitSurface,
             p.isArrow,
             p.origin.distanceTo(obstacleHitPoint),
-            false
+            false,
+            p.ammoId,
+            p.retrievable
           );
         } else {
           const tHit = segLen > 0.0001 ? Math.min(1, terrainHitDist / segLen) : 0;
@@ -3556,7 +3570,9 @@ export class BallisticsSystem {
             'ground',
             p.isArrow,
             p.origin.distanceTo(hitPt),
-            false
+            false,
+            p.ammoId,
+            p.retrievable
           );
         }
       }
@@ -3581,11 +3597,15 @@ export class BallisticsSystem {
     surface: ImpactSurface,
     isArrow: boolean,
     distFromOrigin: number,
-    isPassThrough: boolean
+    isPassThrough: boolean,
+    ammoId?: AmmoTypeId,
+    retrievable = false
   ): void {
-    // Cap active impacts so long sessions stay lightweight
-    while (this.impacts.length > 44) {
-      this.disposeImpact(0);
+    // Cap non-retrievable impacts only; retrievable arrows/bolts stay put until picked up!
+    const tempCount = this.impacts.filter((im) => !im.retrievable).length;
+    if (tempCount > 44) {
+      const evictIdx = this.impacts.findIndex((im) => !im.retrievable);
+      if (evictIdx !== -1) this.disposeImpact(evictIdx);
     }
 
     // Scale gently upward with distance so players can clearly see where long shots land
@@ -3833,26 +3853,91 @@ export class BallisticsSystem {
       ring,
     });
 
-    // 5. For arrows & bolts hitting solid surfaces, leave the shaft stuck in place for 12s
+    // 5. For arrows & bolts hitting solid surfaces:
+    //    - Retrievable arrows/bolts stay put indefinitely with a glowing fletching bead until collected via [E]
+    //    - Non-retrievable ones fade out and despawn after 5.5s
     if (isArrow && !isPassThrough) {
       const stuckGroup = new THREE.Group();
       stuckGroup.position.copy(point).addScaledVector(normal, 0.02);
       const shaft = new THREE.Mesh(
         new THREE.CylinderGeometry(0.015, 0.015, 0.58, 5),
-        new THREE.MeshBasicMaterial({ color: 0x52f2ff, transparent: true, opacity: 0.92 })
+        new THREE.MeshBasicMaterial({
+          color: retrievable ? 0x34d399 : 0x52f2ff,
+          transparent: true,
+          opacity: retrievable ? 0.96 : 0.85,
+        })
       );
       shaft.rotation.x = Math.PI / 2;
       shaft.position.z = -0.18;
       stuckGroup.add(shaft);
+      if (retrievable) {
+        const tipGlow = new THREE.Mesh(
+          new THREE.SphereGeometry(0.042, 8, 6),
+          new THREE.MeshBasicMaterial({
+            color: 0x6ee7b7,
+            transparent: true,
+            opacity: 0.95,
+          })
+        );
+        tipGlow.position.z = -0.46;
+        stuckGroup.add(tipGlow);
+      }
       stuckGroup.lookAt(point.clone().add(dir));
       this.scene.add(stuckGroup);
       this.impacts.push({
         group: stuckGroup,
         age: 0,
-        maxAge: 12.0,
+        maxAge: retrievable ? Number.POSITIVE_INFINITY : 5.5,
         kind: 'stuck_arrow',
+        arrowId: retrievable ? this.arrowIdCounter++ : undefined,
+        ammoId: retrievable ? ammoId : undefined,
+        ammoLabel: retrievable && ammoId ? AMMO_DEFS[ammoId].name : undefined,
+        retrievable,
         baseRot: stuckGroup.rotation.clone(),
       });
+    }
+  }
+
+  public findNearbyRetrievableArrow(
+    playerPos: THREE.Vector3,
+    maxRange = 3.2
+  ): { id: number; ammoId: AmmoTypeId; label: string; dist: number } | null {
+    let best: { id: number; ammoId: AmmoTypeId; label: string; dist: number } | null = null;
+    for (const imp of this.impacts) {
+      if (!imp.retrievable || imp.arrowId === undefined || !imp.ammoId) continue;
+      const dist = Math.hypot(
+        imp.group.position.x - playerPos.x,
+        imp.group.position.z - playerPos.z
+      );
+      const dy = Math.abs(imp.group.position.y - playerPos.y);
+      if (dist <= maxRange && dy <= 2.8 && (!best || dist < best.dist)) {
+        best = {
+          id: imp.arrowId,
+          ammoId: imp.ammoId,
+          label: imp.ammoLabel ?? AMMO_DEFS[imp.ammoId].name,
+          dist,
+        };
+      }
+    }
+    return best;
+  }
+
+  public retrieveArrow(arrowId: number): { ammoId: AmmoTypeId; label: string } | null {
+    const idx = this.impacts.findIndex((im) => im.retrievable && im.arrowId === arrowId);
+    if (idx === -1) return null;
+    const imp = this.impacts[idx];
+    const ammoId = imp.ammoId;
+    if (!ammoId) return null;
+    const label = imp.ammoLabel ?? AMMO_DEFS[ammoId].name;
+    this.disposeImpact(idx);
+    return { ammoId, label };
+  }
+
+  public clearRetrievableArrows(): void {
+    for (let i = this.impacts.length - 1; i >= 0; i--) {
+      if (this.impacts[i].kind === 'stuck_arrow') {
+        this.disposeImpact(i);
+      }
     }
   }
 
@@ -3918,11 +4003,18 @@ export class BallisticsSystem {
           const vib = Math.sin(imp.age * 52) * 0.07 * (1 - imp.age / 0.35);
           imp.group.rotation.x = imp.baseRot.x + vib;
         }
-        if (t > 0.82) {
-          const fade = Math.max(0, (1 - t) / 0.18);
+        if (imp.retrievable) {
+          // Gentle pulse on the emerald fletching beacon so players can spot recoverable arrows in grass
+          const tip = imp.group.children[1] as THREE.Mesh | undefined;
+          if (tip) {
+            const p = 0.85 + Math.sin(imp.age * 4.5) * 0.25;
+            tip.scale.setScalar(p);
+          }
+        } else if (t > 0.72) {
+          const fade = Math.max(0, (1 - t) / 0.28);
           imp.group.traverse((c) => {
             if ((c as THREE.Mesh).isMesh) {
-              ((c as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = 0.92 * fade;
+              ((c as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = 0.85 * fade;
             }
           });
         }

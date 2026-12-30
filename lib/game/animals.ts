@@ -3981,7 +3981,7 @@ export class FaunaManager {
               z: a.z,
             });
           } else if (a.activity !== 'sleep') {
-            a.vocalTimer = 22 + Math.random() * 24;
+            a.vocalTimer = 14 + Math.random() * 14;
             onAnimalSound({
               speciesId: a.speciesId,
               isMale: a.isMale,

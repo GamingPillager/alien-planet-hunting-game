@@ -220,6 +220,14 @@ export function HUD({
                   hud.spotTarget ? 'border-emerald-300' : 'border-cyan-300/50'
                 }`}
               />
+              {/* Compact live laser distance readout right below center framing brackets */}
+              <div className="absolute top-full left-1/2 mt-1.5 -translate-x-1/2 whitespace-nowrap rounded bg-[#040d18]/75 px-2 py-0.5 font-mono text-[11px] font-bold tracking-[0.14em] text-cyan-200">
+                {hud.spotTarget
+                  ? `${hud.spotTarget.distance}M`
+                  : hud.rangefinderDist != null
+                    ? `${hud.rangefinderDist}M`
+                    : '---M'}
+              </div>
             </div>
 
             {/* Top HUD Header */}
@@ -237,7 +245,9 @@ export function HUD({
             <div className="absolute bottom-4 left-1/2 -translate-x-1/2 border border-cyan-400/35 bg-[#040d18]/82 px-3.5 py-0.5 font-mono text-[10px] uppercase tracking-[0.16em] text-cyan-200/90">
               {hud.spotTarget
                 ? `RNG ${hud.spotTarget.distance}M // ${hud.spotTarget.speciesName}`
-                : 'RNG ---M // SCANNING BIO-SIGNATURES'}
+                : hud.rangefinderDist != null
+                  ? `RNG ${hud.rangefinderDist}M // RANGEFINDER LOCK`
+                  : 'RNG >2200M // NO RETURN'}
             </div>
           </div>
         </div>
@@ -383,6 +393,7 @@ export function HUD({
             yaw={hud.yaw}
             windAngle={hud.windAngle}
             outpostPos={hud.outpostPos}
+            camps={hud.outpostCamps}
             tracks={hud.minimapTracks}
             zones={hud.minimapZones}
             stands={hud.minimapStands}
@@ -549,6 +560,13 @@ export function HUD({
           <div className="relative border border-amber-400/65 bg-[#1b1102]/90 px-4 py-1.5 font-mono text-[11px] font-bold uppercase tracking-[0.1em] text-amber-100 shadow-lg">
             <CornerBrackets color="border-amber-300" size="h-1.5 w-1.5" />
             [E] Collect Trophy — {hud.harvestPrompt.speciesName}
+          </div>
+        )}
+
+        {!hud.isAiming && !hud.harvestPrompt && hud.arrowPrompt && (
+          <div className="relative border border-emerald-400/70 bg-[#041712]/90 px-4 py-1.5 font-mono text-[11px] font-bold uppercase tracking-[0.1em] text-emerald-100 shadow-lg">
+            <CornerBrackets color="border-emerald-300" size="h-1.5 w-1.5" />
+            [E] Retrieve — {hud.arrowPrompt.label}
           </div>
         )}
 

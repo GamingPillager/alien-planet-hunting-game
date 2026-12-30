@@ -496,7 +496,8 @@ export type PerkId =
   | 'steady_breath'
   | 'optic_telemetry'
   | 'endurance_reserve'
-  | 'bow_mastery';
+  | 'bow_mastery'
+  | 'arrow_retrieval';
 
 export interface PerkDef {
   id: PerkId;
@@ -708,6 +709,7 @@ export interface HUDState {
     healthPct: number | null;
     vitalHint: boolean;
   } | null;
+  rangefinderDist?: number | null;
   trackPrompt: FocusedTrackPrompt | null;
   zonePrompt: { id: string; label: string; type: ZoneType } | null;
   treePrompt: TreeStandPrompt | null;
@@ -715,6 +717,7 @@ export interface HUDState {
     animalId: string;
     speciesName: string;
   } | null;
+  arrowPrompt?: { label: string } | null;
   tentPrompt: 'open' | 'close' | null;
   chairPrompt: 'sit' | 'stand' | null;
   bikePrompt?: 'mount' | 'dismount' | null;

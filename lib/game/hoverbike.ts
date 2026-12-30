@@ -6,6 +6,7 @@ export interface HoverBikeCampPin {
   x: number;
   z: number;
   discovered: boolean;
+  name?: string;
 }
 
 class HelixCurve extends THREE.Curve<THREE.Vector3> {
@@ -1245,6 +1246,17 @@ export function buildHoverBikeMesh(): {
       mapCtx.closePath();
       mapCtx.fill();
       mapCtx.stroke();
+      if (c.name) {
+        mapCtx.font = 'bold 11px monospace';
+        mapCtx.textAlign = 'center';
+        mapCtx.textBaseline = 'bottom';
+        mapCtx.strokeStyle = '#040d18';
+        mapCtx.lineWidth = 3;
+        mapCtx.strokeText(c.name, sx, sy - 11);
+        mapCtx.fillStyle = c.discovered ? '#fde68a' : '#cbd5e1';
+        mapCtx.fillText(c.name, sx, sy - 11);
+        mapCtx.textBaseline = 'alphabetic';
+      }
     }
 
     // Player hover bike chevron dead-center pointing forward

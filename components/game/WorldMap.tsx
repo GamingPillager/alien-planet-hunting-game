@@ -412,9 +412,12 @@ export function WorldMap({ hud, onFastTravelCamp, gamepadBindings }: WorldMapPro
                   <div
                     key={`camp-${camp.id}`}
                     title={`${camp.name} — Undiscovered (Explore Nearby to Unlock)`}
-                    className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 opacity-50"
+                    className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 opacity-60"
                     style={{ left: `${cp.left}%`, top: `${cp.top}%` }}
                   >
+                    <span className="pointer-events-none absolute bottom-full left-1/2 mb-0.5 -translate-x-1/2 whitespace-nowrap rounded bg-[#040d18]/80 px-1 py-px font-mono text-[8px] font-semibold tracking-wide text-slate-300 shadow">
+                      {camp.name}
+                    </span>
                     <svg width="16" height="16" viewBox="0 0 24 24">
                       <path
                         d="M12 4L3 19H21L12 4Z"
@@ -448,6 +451,9 @@ export function WorldMap({ hud, onFastTravelCamp, gamepadBindings }: WorldMapPro
                   }`}
                   style={{ left: `${cp.left}%`, top: `${cp.top}%` }}
                 >
+                  <span className="pointer-events-none absolute bottom-full left-1/2 mb-0.5 -translate-x-1/2 whitespace-nowrap rounded bg-[#040d18]/85 px-1 py-px font-mono text-[8.5px] font-semibold tracking-wide text-amber-200 shadow">
+                    {camp.name}
+                  </span>
                   <svg
                     width="20"
                     height="20"

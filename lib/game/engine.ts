@@ -141,7 +141,7 @@ export class HuntingGameEngine {
   // Tactical Hover Bike (parked outside Base Outpost; 2.5x player sprint speed = 23.0 m/s)
   private bikeGroup!: THREE.Group;
   private bikeThrusters: THREE.Mesh[] = [];
-  private bikeUpdateDash: ((x: number, z: number, yaw: number, speedMs: number, camps: { x: number; z: number; discovered: boolean }[], viewRange?: number) => void) | null = null;
+  private bikeUpdateDash: ((x: number, z: number, yaw: number, speedMs: number, camps: { x: number; z: number; discovered: boolean; name?: string }[], viewRange?: number) => void) | null = null;
   private bikeDashTimer = 0;
   private bikeMapZoomIndex = 2; // 0..6 => [60, 110, 180, 280, 420, 620, 900]m range
   private static readonly BIKE_MAP_RANGES = [60, 110, 180, 280, 420, 620, 900];
@@ -293,6 +293,7 @@ export class HuntingGameEngine {
     optic_telemetry: 0,
     endurance_reserve: 0,
     bow_mastery: 0,
+    arrow_retrieval: 0,
   };
 
   private bannerText: string | null = null;
@@ -362,6 +363,7 @@ export class HuntingGameEngine {
   private autoSaveTimer = 25;
 
   private spotRaycaster = new THREE.Raycaster();
+  private envRangeRaycaster = new THREE.Raycaster();
 
   constructor(container: HTMLElement, callbacks: EngineCallbacks) {
     this.container = container;
@@ -458,7 +460,7 @@ export class HuntingGameEngine {
     );
     this.bikeGroup.rotation.y = this.bikeYaw;
     this.bikeUpdateDash?.(this.bikeX, this.bikeZ, this.bikeYaw, 0, [
-      { x: OUTPOST_POS.x, z: OUTPOST_POS.z, discovered: true },
+      { x: OUTPOST_POS.x, z: OUTPOST_POS.z, discovered: true, name: 'Base Outpost' },
     ]);
     this.scene.add(this.bikeGroup);
 
@@ -744,6 +746,8 @@ export class HuntingGameEngine {
         : 'Welcome to Pandora Reserve — Inspect tracks [E] & Pin with [F]'
     );
     this.emitHud();
+    this.spotRaycaster.layers.set(1); // Match animal physics-only hitbox layer
+    this.envRangeRaycaster.layers.set(0); // Match rendered terrain/water surface layer
     this.lastFrameMs = performance.now();
     this.loop(this.lastFrameMs);
   }
@@ -772,6 +776,7 @@ export class HuntingGameEngine {
 
   public requestPointerLock(): void {
     this.audio.initRainLoop();
+    this.audio.initHoverBikeLoop();
     try {
       const maybePromise = this.renderer.domElement.requestPointerLock() as unknown;
       if (
@@ -1382,12 +1387,14 @@ export class HuntingGameEngine {
       optic_telemetry: 0,
       endurance_reserve: 0,
       bow_mastery: 0,
+      arrow_retrieval: 0,
     };
     for (const z of this.needZones) {
       z.discovered = false;
     }
     this.world.syncNeedZoneVisibility(this.needZones);
     this.tracks.clearAllTracks();
+    this.ballistics.clearRetrievableArrows();
     this.callbacks.onSaveChanged?.(null);
     this.audio.playChime(460);
     this.showBanner('Started Fresh Expedition — Save Reset');
@@ -2621,6 +2628,7 @@ export class HuntingGameEngine {
         penetration: eff.penetration * drawFactor * bowEffMul,
         dragRate,
         isTracker,
+        retrieveChance: Math.min(0.6, (this.perks.arrow_retrieval || 0) * 0.15),
       });
     }
     this.audio.playWeaponFire(this.activeWeaponId);
@@ -2999,6 +3007,19 @@ export class HuntingGameEngine {
       return;
     }
 
+    // 1.25. Retrieve intact stuck arrow or crossbow bolt from ground/rock/tree
+    const nearArrow = this.ballistics.findNearbyRetrievableArrow(this.camera.position, 3.4);
+    if (nearArrow) {
+      const picked = this.ballistics.retrieveArrow(nearArrow.id);
+      if (picked) {
+        this.ammoReserve[picked.ammoId] = (this.ammoReserve[picked.ammoId] || 0) + 1;
+        this.audio.playChime(740);
+        this.showBanner(`Retrieved ${picked.label} (+1)`);
+        this.emitHud();
+        return;
+      }
+    }
+
     // 2. If perched in tree stand, climb down
     if (this.activeTreeStandId) {
       this.dismountTreeStand();
@@ -3232,6 +3253,23 @@ export class HuntingGameEngine {
     this.hunterStats.harvestsBySpecies[report.speciesId] = spCounts;
     this.checkPerkLevelUp();
 
+    // Recover intact arrows & crossbow bolts based on Arrow & Bolt Retrieval perk (15% / 30% / 45% / 60%)
+    let recoveredArrows = 0;
+    const retrieveChance = Math.min(0.6, (this.perks.arrow_retrieval || 0) * 0.15);
+    if (retrieveChance > 0 && report.wounds && report.wounds.length > 0) {
+      for (const w of report.wounds) {
+        const entry = (Object.entries(AMMO_DEFS) as [AmmoTypeId, (typeof AMMO_DEFS)[AmmoTypeId]][]).find(
+          ([, def]) =>
+            def.name === w.ammoName &&
+            (def.weaponIds.includes('solstice_bow') || def.weaponIds.includes('phantom_crossbow'))
+        );
+        if (entry && Math.random() < retrieveChance) {
+          this.ammoReserve[entry[0]] = (this.ammoReserve[entry[0]] || 0) + 1;
+          recoveredArrows++;
+        }
+      }
+    }
+
     // Remove harvested carcass & clear all of its tracks (including focused ones!)
     this.fauna.harvestAnimal(report.animalId, {
       x: this.playerX,
@@ -3240,10 +3278,14 @@ export class HuntingGameEngine {
     this.tracks.clearTracksForAnimal(report.animalId);
     this.pendingHarvestAnimal = null;
     this.audio.playChime(newlyUnlocked ? 1040 : 920);
+    const recoverTag =
+      recoveredArrows > 0
+        ? ` • Recovered ${recoveredArrows} Arrow/Bolt${recoveredArrows > 1 ? 's' : ''}`
+        : '';
     this.showBanner(
       newlyUnlocked
-        ? `Trophy Collected (+${report.creditsEarned}₡) • New Glossary Entry: ${report.speciesName}!`
-        : `Trophy Collected (+${report.creditsEarned}₡) — Animal tracks cleared`
+        ? `Trophy Collected (+${report.creditsEarned}₡) • New Glossary Entry: ${report.speciesName}!${recoverTag}`
+        : `Trophy Collected (+${report.creditsEarned}₡) — Animal tracks cleared${recoverTag}`
     );
     this.saveGame(true);
     this.emitHud();
@@ -3616,6 +3658,9 @@ export class HuntingGameEngine {
     // Always poll gamepad (even on menus) so Menu/Start pause-unpause and Xbox Edge detection stay live!
     this.pollGamepad(dt, simulationActive);
 
+    if (!simulationActive) {
+      this.audio.updateHoverBikeHum(false, 0, 0, 0);
+    }
     if (simulationActive) {
       this.simTime += dt;
       // 24h cycle every ~14 minutes (1 hour = 35s)
@@ -4221,6 +4266,14 @@ export class HuntingGameEngine {
         this.fauna.notifyGunshot(this.bikeX, this.bikeZ, 36);
       }
 
+      // Very light TRON-style hovering hum scaling smoothly with speed & cornering lean
+      this.audio.updateHoverBikeHum(
+        true,
+        Math.min(1, Math.abs(this.bikeSpeed) / 23.0),
+        1,
+        Math.min(1, Math.abs(this.bikeBank) / 0.22)
+      );
+
       // Update live holographic handlebar MAP & digital SPEEDOMETER console (~15Hz)
       this.bikeDashTimer -= dt;
       if (this.bikeDashTimer <= 0 && this.bikeUpdateDash) {
@@ -4231,11 +4284,12 @@ export class HuntingGameEngine {
           this.bikeYaw,
           this.bikeSpeed,
           [
-            { x: OUTPOST_POS.x, z: OUTPOST_POS.z, discovered: true },
+            { x: OUTPOST_POS.x, z: OUTPOST_POS.z, discovered: true, name: 'Base Outpost' },
             ...this.world.extraCamps.map((ec) => ({
               x: ec.x,
               z: ec.z,
               discovered: this.discoveredCampIds.has(ec.id),
+              name: ec.name,
             })),
           ],
           HuntingGameEngine.BIKE_MAP_RANGES[this.bikeMapZoomIndex]
@@ -4250,6 +4304,14 @@ export class HuntingGameEngine {
       for (const cone of this.bikeThrusters) {
         cone.scale.set(0.85, 0.72 + Math.sin(this.simTime * 14) * 0.05, 0.85);
       }
+      // Subtle ambient hover hum when standing near the parked bike (fades out by 16m)
+      const bikeDist = Math.hypot(this.playerX - this.bikeX, this.playerZ - this.bikeZ);
+      this.audio.updateHoverBikeHum(
+        false,
+        0,
+        Math.max(0, 1 - bikeDist / 16),
+        0
+      );
     }
 
     if (this.isRidingBike) {
@@ -4749,6 +4811,57 @@ export class HuntingGameEngine {
     };
   }
 
+  private measureBinocularRange(): number | null {
+    if (!this.isAiming || this.activeWeaponId !== 'binoculars') return null;
+    this.camera.updateMatrixWorld();
+    const origin = this.camera.position;
+    const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    const maxRange = 2200;
+    let bestDist = Infinity;
+
+    // 1. Check animals on layer 1 (works even without optic_telemetry perk!)
+    this.spotRaycaster.set(origin, dir);
+    this.spotRaycaster.far = maxRange;
+    const aHits = this.spotRaycaster.intersectObjects(this.fauna.getRaycastTargets(), false);
+    if (aHits.length > 0 && aHits[0].distance < bestDist) {
+      bestDist = aHits[0].distance;
+    }
+
+    // 2. Exact pixel-accurate raycast against rendered terrain & water meshes (layer 0)
+    this.envRangeRaycaster.set(origin, dir);
+    this.envRangeRaycaster.far = Math.min(maxRange, bestDist);
+    const tHits = this.envRangeRaycaster.intersectObjects(
+      [this.world.terrainMesh, this.world.waterMesh],
+      false
+    );
+    if (tHits.length > 0 && tHits[0].distance < bestDist) {
+      bestDist = tHits[0].distance;
+    }
+
+    // 3. Check solid rock / tree trunk / bush cylinders
+    const lenSqXZ = dir.x * dir.x + dir.z * dir.z;
+    if (lenSqXZ > 0.0001) {
+      for (const obs of this.world.solidObstacles) {
+        const fx = origin.x - obs.x;
+        const fz = origin.z - obs.z;
+        const b = 2 * (fx * dir.x + fz * dir.z);
+        const c = fx * fx + fz * fz - obs.radius * obs.radius;
+        const disc = b * b - 4 * lenSqXZ * c;
+        if (disc < 0) continue;
+        const t = (-b - Math.sqrt(disc)) / (2 * lenSqXZ);
+        if (t <= 0.5 || t >= bestDist || t > maxRange) continue;
+        const hy = origin.y + dir.y * t;
+        const baseY = getTerrainHeight(obs.x, obs.z);
+        const h = obs.height ?? (obs.kind === 'rock' ? 2.4 : 8.0);
+        if (hy >= baseY - 0.5 && hy <= baseY + h) {
+          bestDist = t;
+        }
+      }
+    }
+
+    return Number.isFinite(bestDist) ? Math.round(bestDist) : null;
+  }
+
   private findNearbyUndiscoveredZone(): NeedZone | null {
     let best: NeedZone | null = null;
     let bestD = Infinity;
@@ -4864,6 +4977,7 @@ export class HuntingGameEngine {
       bowDrawProgress: this.bowDrawProgress,
       hasScopeOverlay: activeEff ? activeEff.hasScopeOverlay : false,
       spotTarget: this.findSpottedAnimal(),
+      rangefinderDist: this.measureBinocularRange(),
       trackPrompt: this.tracks.buildPrompt(trk, this.simTime),
       zonePrompt: (() => {
         const nz = this.findNearbyUndiscoveredZone();
@@ -4873,6 +4987,11 @@ export class HuntingGameEngine {
       harvestPrompt: deadAnimal
         ? { animalId: deadAnimal.id, speciesName: deadAnimal.config.name }
         : null,
+      arrowPrompt: (() => {
+        if (deadAnimal || this.isRidingBike || this.isSeatedInChair) return null;
+        const na = this.ballistics.findNearbyRetrievableArrow(this.camera.position, 3.4);
+        return na ? { label: na.label } : null;
+      })(),
       tentPrompt: (() => {
         if (this.isSeatedInChair) return null;
         const tc = this.findNearestCampTentDoor(2.65);
@@ -5231,11 +5350,12 @@ export class HuntingGameEngine {
       this.viewModels[k].visible = k === this.activeWeaponId;
     }
     this.bikeUpdateDash?.(this.bikeX, this.bikeZ, this.bikeYaw, 0, [
-      { x: OUTPOST_POS.x, z: OUTPOST_POS.z, discovered: true },
+      { x: OUTPOST_POS.x, z: OUTPOST_POS.z, discovered: true, name: 'Base Outpost' },
       ...this.world.extraCamps.map((ec) => ({
         x: ec.x,
         z: ec.z,
         discovered: this.discoveredCampIds.has(ec.id),
+        name: ec.name,
       })),
     ]);
     this.audio.playChime(820);

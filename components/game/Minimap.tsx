@@ -13,6 +13,7 @@ interface MinimapProps {
   yaw: number;
   windAngle: number;
   outpostPos: { x: number; z: number };
+  camps?: { id: string; name: string; x: number; z: number; discovered: boolean }[];
   tracks: MinimapTrackPoint[];
   zones: MinimapZonePoint[];
   stands: MinimapStandPoint[];
@@ -29,6 +30,7 @@ export function Minimap({
   yaw,
   windAngle,
   outpostPos,
+  camps,
   tracks,
   zones,
   stands,
@@ -49,7 +51,9 @@ export function Minimap({
   const headingDeg = (-yaw * 180) / Math.PI;
   const windX = Math.cos(windAngle) * 18;
   const windY = Math.sin(windAngle) * 18;
-  const camp = toMap(outpostPos.x, outpostPos.z);
+  const campList = camps ?? [
+    { id: 'main', name: 'Base Outpost', x: outpostPos.x, z: outpostPos.z, discovered: true },
+  ];
 
   return (
     <div className="pointer-events-none flex flex-col items-end gap-1.5 select-none">
@@ -148,17 +152,36 @@ export function Minimap({
               );
             })}
 
-            {/* Outpost Camp */}
-            {camp.inBounds && (
-              <g transform={`translate(${camp.mx}, ${camp.my})`}>
-                <polygon
-                  points="0,-5 4.8,3.8 -4.8,3.8"
-                  fill="#fb923c"
-                  stroke="#fff7ed"
-                  strokeWidth={0.9}
-                />
-              </g>
-            )}
+            {/* Outpost Camps */}
+            {campList.map((c) => {
+              const p = toMap(c.x, c.z);
+              if (!p.inBounds) return null;
+              return (
+                <g key={`c-${c.id}`} transform={`translate(${p.mx}, ${p.my})`}>
+                  <text
+                    x={0}
+                    y={-7.5}
+                    textAnchor="middle"
+                    fontSize="5.4"
+                    fontFamily="monospace"
+                    fontWeight="bold"
+                    fill={c.discovered ? '#fde68a' : '#cbd5e1'}
+                    stroke="#040d18"
+                    strokeWidth={1.6}
+                    paintOrder="stroke fill"
+                  >
+                    {c.name}
+                  </text>
+                  <polygon
+                    points="0,-5 4.8,3.8 -4.8,3.8"
+                    fill={c.discovered ? '#fb923c' : '#475569'}
+                    stroke={c.discovered ? '#fff7ed' : '#94a3b8'}
+                    strokeWidth={0.9}
+                    opacity={c.discovered ? 1 : 0.72}
+                  />
+                </g>
+              );
+            })}
 
             {/* Deployed Tree Hunting Stands */}
             {stands.map((s, i) => {

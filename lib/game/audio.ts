@@ -16,6 +16,16 @@ export class SoundSynth {
   private rainStarted = false;
   private lastRainLevel = 0;
   private lastWindSpeed = 2.0;
+  private bikeStarted = false;
+  private bikeMasterGain: GainNode | null = null;
+  private bikeFilter: BiquadFilterNode | null = null;
+  private bikeOscSub: OscillatorNode | null = null;
+  private bikeOscHarm: OscillatorNode | null = null;
+  private bikeOscAir: OscillatorNode | null = null;
+  private lastBikeActive = false;
+  private lastBikeSpeedRatio = 0;
+  private lastBikeProximity = 0;
+  private lastBikeBank = 0;
   private lastSoundPlayAt: Record<AnimalSoundKind, number> = {
     call: -99,
     mating: -99,
@@ -36,6 +46,12 @@ export class SoundSynth {
     };
     this.setRainVolume(this.lastRainLevel);
     this.setWindSpeed(this.lastWindSpeed);
+    this.updateHoverBikeHum(
+      this.lastBikeActive,
+      this.lastBikeSpeedRatio,
+      this.lastBikeProximity,
+      this.lastBikeBank
+    );
   }
 
   private gainFor(channel: keyof Omit<AudioSettings, 'master'>): number {
@@ -358,19 +374,19 @@ export class SoundSynth {
     const travelDist =
       kind === 'mating'
         ? speciesId === 'sporewalker'
-          ? 240
-          : 190
+          ? 300
+          : 240
         : kind === 'alert'
-          ? 145
+          ? 200
           : kind === 'call' || kind === 'grunt'
-            ? 125
+            ? 185
             : kind === 'eat'
-              ? 42
+              ? 48
               : speciesId === 'sporewalker'
-                ? 58
+                ? 68
                 : speciesId === 'voidhare'
-                  ? 28
-                  : 44;
+                  ? 32
+                  : 52;
     if (distance > travelDist) return;
 
     const channel = kind === 'step' ? 'footsteps' : 'wildlife';
@@ -379,26 +395,31 @@ export class SoundSynth {
     const ctx = this.ensureCtx();
     if (!ctx) return;
 
+    // Natural acoustic distance falloff (carried clearly across valleys instead of dying off steeply)
+    const distRatio = 1 - Math.min(1, distance / travelDist);
+    const distAtten = Math.pow(distRatio, 1.2);
+    const isVocal = kind === 'call' || kind === 'mating' || kind === 'alert' || kind === 'grunt';
+    const peakBase = isVocal ? 0.48 : 0.28;
+    const finalGain = Math.min(peakBase, volMul * distAtten * rainMask * peakBase);
+    if (finalGain < 0.012) return;
+
     // Global anti-spam cooldowns so overlapping animals never overwhelm the player
+    // (Checked AFTER distance attenuation so faint far-away calls never mute closer animals!)
     const cooldown =
       kind === 'mating'
-        ? 4.8
+        ? 4.2
         : kind === 'alert'
-          ? 3.0
+          ? 2.6
           : kind === 'call' || kind === 'grunt'
-            ? 3.4
+            ? 2.8
             : kind === 'eat'
-              ? 2.8
-              : 0.3;
+              ? 2.4
+              : 0.28;
     const nowRaw = ctx.currentTime;
     if (nowRaw - this.lastSoundPlayAt[kind] < cooldown) return;
-    this.lastSoundPlayAt[kind] = nowRaw;
-
-    // Smooth falloff to silence at max travel distance
-    const distRatio = 1 - Math.min(1, distance / travelDist);
-    const distAtten = distRatio * distRatio;
-    const finalGain = Math.min(0.24, volMul * distAtten * rainMask * 0.24);
-    if (finalGain < 0.004) return;
+    if (finalGain >= 0.025 || kind === 'step') {
+      this.lastSoundPlayAt[kind] = nowRaw;
+    }
 
     // Subtle speed-of-sound propagation delay (343 m/s) capped for responsiveness
     const travelDelay = Math.min(0.65, distance / 343);
@@ -489,6 +510,15 @@ export class SoundSynth {
       osc.frequency.setValueAtTime(isMale ? 680 : 860, now);
       osc.frequency.exponentialRampToValueAtTime(isMale ? 480 : 620, now + dur);
       filt.frequency.value = 420;
+    } else if (speciesId === 'veilwing') {
+      // Glider: airy high melodic chirp/whistle
+      osc.type = 'sine';
+      filt.type = 'bandpass';
+      dur = kind === 'alert' ? 0.28 : 0.34;
+      osc.frequency.setValueAtTime(isMale ? 1120 : 1380, now);
+      osc.frequency.exponentialRampToValueAtTime(isMale ? 780 : 980, now + dur);
+      filt.frequency.value = 1250;
+      filt.Q.value = 2.2;
     } else if (speciesId === 'rimeprowler') {
       // Big cat: low growl / cough-roar
       osc.type = 'sawtooth';
@@ -537,6 +567,131 @@ export class SoundSynth {
     gain.connect(ctx.destination);
     osc.start(now);
     osc.stop(now + 0.2);
+  }
+
+  public initHoverBikeLoop(): void {
+    const ctx = this.ensureCtx();
+    if (!ctx || this.bikeStarted) return;
+    this.bikeStarted = true;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 340;
+    filter.Q.value = 2.6;
+
+    const master = ctx.createGain();
+    master.gain.value = 0;
+
+    // 1. Deep weightless magnetic hum
+    const oscSub = ctx.createOscillator();
+    const gSub = ctx.createGain();
+    oscSub.type = 'sine';
+    oscSub.frequency.value = 62;
+    gSub.gain.value = 0.55;
+    oscSub.connect(gSub);
+    gSub.connect(filter);
+
+    // 2. Silky TRON light-cycle harmonic glide
+    const oscHarm = ctx.createOscillator();
+    const gHarm = ctx.createGain();
+    oscHarm.type = 'triangle';
+    oscHarm.frequency.value = 124;
+    oscHarm.detune.value = 4;
+    gHarm.gain.value = 0.24;
+    oscHarm.connect(gHarm);
+    gHarm.connect(filter);
+
+    // 3. Very faint glassy turbine shimmer overtone
+    const oscAir = ctx.createOscillator();
+    const gAir = ctx.createGain();
+    oscAir.type = 'sine';
+    oscAir.frequency.value = 372;
+    gAir.gain.value = 0.065;
+    oscAir.connect(gAir);
+    gAir.connect(filter);
+
+    // Subtle slow LFO pulse for breathing hover energy
+    const lfo = ctx.createOscillator();
+    const lfoGain = ctx.createGain();
+    lfo.type = 'sine';
+    lfo.frequency.value = 3.6;
+    lfoGain.gain.value = 4.5;
+    lfo.connect(lfoGain);
+    lfoGain.connect(oscHarm.frequency);
+
+    filter.connect(master);
+    master.connect(ctx.destination);
+
+    oscSub.start();
+    oscHarm.start();
+    oscAir.start();
+    lfo.start();
+
+    this.bikeFilter = filter;
+    this.bikeMasterGain = master;
+    this.bikeOscSub = oscSub;
+    this.bikeOscHarm = oscHarm;
+    this.bikeOscAir = oscAir;
+  }
+
+  /**
+   * Smoothly updates the very light TRON-style hover bike hum.
+   * - `mounted`: true while riding the bike
+   * - `speedRatio`: 0..1 fraction of max speed
+   * - `proximity`: 0..1 when standing near the parked bike (1 = right next to it, 0 = >=16m away)
+   * - `bankAmt`: 0..1 steering lean intensity for subtle cornering shimmer
+   */
+  public updateHoverBikeHum(
+    mounted: boolean,
+    speedRatio: number,
+    proximity: number,
+    bankAmt = 0
+  ): void {
+    this.lastBikeActive = mounted;
+    this.lastBikeSpeedRatio = clamp01(speedRatio);
+    this.lastBikeProximity = clamp01(proximity);
+    this.lastBikeBank = clamp01(bankAmt);
+
+    if (!this.bikeStarted && (mounted || proximity > 0.02)) {
+      if (!this.ctx || this.ctx.state !== 'running') return;
+      this.initHoverBikeLoop();
+    }
+    if (
+      !this.ctx ||
+      !this.bikeMasterGain ||
+      !this.bikeFilter ||
+      !this.bikeOscSub ||
+      !this.bikeOscHarm ||
+      !this.bikeOscAir
+    ) {
+      return;
+    }
+
+    const volMul = this.gainFor('sfx');
+    const now = this.ctx.currentTime;
+    const sr = this.lastBikeSpeedRatio;
+    const prox = this.lastBikeProximity;
+    const bank = this.lastBikeBank;
+
+    if (volMul <= 0.001 || (!mounted && prox <= 0.01)) {
+      this.bikeMasterGain.gain.setTargetAtTime(0, now, 0.09);
+      return;
+    }
+
+    // Keep volume intentionally very light & airy
+    const targetGain = mounted
+      ? volMul * (0.042 + sr * 0.056 + bank * 0.012)
+      : volMul * (0.024 * prox * prox);
+    const subHz = mounted ? 62 + sr * 56 + bank * 8 : 58;
+    const harmHz = mounted ? 124 + sr * 168 + bank * 22 : 116;
+    const airHz = mounted ? 372 + sr * 310 + bank * 40 : 348;
+    const cutoff = mounted ? 320 + sr * 760 + bank * 140 : 250;
+
+    this.bikeMasterGain.gain.setTargetAtTime(targetGain, now, 0.08);
+    this.bikeOscSub.frequency.setTargetAtTime(subHz, now, 0.07);
+    this.bikeOscHarm.frequency.setTargetAtTime(harmHz, now, 0.07);
+    this.bikeOscAir.frequency.setTargetAtTime(airHz, now, 0.07);
+    this.bikeFilter.frequency.setTargetAtTime(cutoff, now, 0.09);
   }
 
   public playVitalHit(isVital: boolean): void {
