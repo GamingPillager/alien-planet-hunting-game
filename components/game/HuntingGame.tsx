@@ -229,26 +229,77 @@ export function HuntingGame() {
     open: false,
     tab: 'export',
   });
-  const [isTouchDevice, setIsTouchDevice] = useState(false);
+  const [activeInput, setActiveInput] = useState<'kbm' | 'gamepad' | 'touch'>('kbm');
   const [isXboxBrowser, setIsXboxBrowser] = useState(false);
 
   useEffect(() => {
-    const checkTouch = () => {
-      const hasTouch =
-        'ontouchstart' in window ||
-        navigator.maxTouchPoints > 0 ||
-        window.matchMedia('(pointer: coarse)').matches;
-      setIsTouchDevice(hasTouch);
-      setIsXboxBrowser(/\bXbox\b/i.test(navigator.userAgent));
+    const isXbox = /\bXbox\b/i.test(navigator.userAgent);
+    setIsXboxBrowser(isXbox);
+
+    // Start in 'touch' ONLY on true mobile/tablet devices (coarse pointer + no hover, NOT touchscreen laptops!)
+    const isTrueMobile =
+      !isXbox &&
+      window.matchMedia('(pointer: coarse) and (hover: none)').matches &&
+      /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+    setActiveInput(isTrueMobile ? 'touch' : 'kbm');
+
+    // Switch live based on actual user input method (KBM vs Touch vs Gamepad)
+    let lastTouchMs = 0;
+    const onTouch = () => {
+      lastTouchMs = Date.now();
+      setActiveInput((prev) => (prev === 'touch' ? prev : 'touch'));
     };
-    checkTouch();
-    window.addEventListener('resize', checkTouch);
-    return () => window.removeEventListener('resize', checkTouch);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      setActiveInput((prev) => (prev === 'kbm' ? prev : 'kbm'));
+    };
+    const onMouseDown = () => {
+      // Ignore synthetic mouse events emitted right after a finger tap
+      if (Date.now() - lastTouchMs < 600) return;
+      setActiveInput((prev) => (prev === 'kbm' ? prev : 'kbm'));
+    };
+    const onMouseMove = (e: MouseEvent) => {
+      if (Date.now() - lastTouchMs < 600) return;
+      if (Math.abs(e.movementX) + Math.abs(e.movementY) < 4) return;
+      setActiveInput((prev) => (prev === 'kbm' ? prev : 'kbm'));
+    };
+
+    // Light poll to auto-switch to 'gamepad' the instant a stick moves or button presses
+    let padTimer = 0;
+    const checkPad = () => {
+      if (typeof navigator.getGamepads === 'function') {
+        const pads = navigator.getGamepads();
+        for (let i = 0; i < pads.length; i++) {
+          const p = pads[i];
+          if (!p || !p.connected) continue;
+          const anyBtn = p.buttons.some((b) => b.pressed || b.value > 0.5);
+          const anyAxis = p.axes.some((a) => Math.abs(a) > 0.3);
+          if (anyBtn || anyAxis) {
+            setActiveInput((prev) => (prev === 'gamepad' ? prev : 'gamepad'));
+            break;
+          }
+        }
+      }
+      padTimer = window.setTimeout(checkPad, 120);
+    };
+    padTimer = window.setTimeout(checkPad, 120);
+
+    window.addEventListener('touchstart', onTouch, { passive: true });
+    window.addEventListener('keydown', onKey, { passive: true });
+    window.addEventListener('mousedown', onMouseDown, { passive: true });
+    window.addEventListener('mousemove', onMouseMove, { passive: true });
+    return () => {
+      window.clearTimeout(padTimer);
+      window.removeEventListener('touchstart', onTouch);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('mousemove', onMouseMove);
+    };
   }, []);
 
   const touchControlsEnabled =
     settings.touchControlsMode === 'on' ||
-    (settings.touchControlsMode !== 'off' && isTouchDevice);
+    (settings.touchControlsMode !== 'off' && activeInput === 'touch');
 
   useEffect(() => {
     engineRef.current?.setTouchControlsActive(touchControlsEnabled);
@@ -540,14 +591,13 @@ export function HuntingGame() {
         />
       )}
 
-      {/* Mobile Touch Controls (auto on phones/tablets, or toggled in Settings) */}
+      {/* Mobile Touch Controls (auto-detected live when using touch, or forced in Settings) */}
       {showLiveHud &&
         !escPaused &&
         !restOpen &&
         !harvestReport &&
         !saveCodeModal.open &&
-        (settings.touchControlsMode === 'on' ||
-          (settings.touchControlsMode !== 'off' && isTouchDevice)) && (
+        touchControlsEnabled && (
           <MobileControls
             hud={hud}
             onMove={(x, y) => engineRef.current?.setTouchMove(x, y)}
@@ -573,16 +623,13 @@ export function HuntingGame() {
         </div>
       )}
 
-      {/* Subtle re-lock reminder only on desktop mouse/keyboard when pointer unlocked */}
+      {/* Subtle re-lock reminder only when actively using desktop mouse & keyboard */}
       {showLiveHud &&
         !hud.isLocked &&
         windowFocused &&
         !isXboxBrowser &&
-        !hud.gamepadConnected &&
-        !(
-          settings.touchControlsMode === 'on' ||
-          (settings.touchControlsMode !== 'off' && isTouchDevice)
-        ) && (
+        activeInput === 'kbm' &&
+        !touchControlsEnabled && (
           <div className="pointer-events-none fixed top-14 left-1/2 z-20 -translate-x-1/2 rounded-full border border-cyan-400/40 bg-slate-950/80 px-4 py-1 text-[11px] font-medium text-cyan-200 shadow">
             Click game to resume mouse look • [M] / [Tab] Main Menu
           </div>
