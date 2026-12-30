@@ -714,6 +714,7 @@ export interface HUDState {
   bikePrompt?: 'mount' | 'dismount' | null;
   shopPrompt?: boolean;
   isRidingBike?: boolean;
+  gamepadConnected?: boolean;
   nearOutpost: boolean;
   outpostPos: { x: number; z: number };
   outpostCamps?: OutpostCampInfo[];

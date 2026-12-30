@@ -3501,6 +3501,8 @@ export class HuntingGameEngine {
     }
 
     const simulationActive = this.inReserve && !this.menuOpen;
+    // Always poll gamepad (even on menus) so Menu/Start pause-unpause and Xbox Edge detection stay live!
+    this.pollGamepad(dt, simulationActive);
 
     if (simulationActive) {
       this.simTime += dt;
@@ -3557,7 +3559,6 @@ export class HuntingGameEngine {
         this.hitMarker = null;
       }
 
-      this.pollGamepad(dt, simulationActive);
       this.updatePlayer(dt);
       this.updateWeapons(dt);
       this.updateStandPlacementPreview();
@@ -4742,6 +4743,7 @@ export class HuntingGameEngine {
           : null,
       shopPrompt: this.isNearHoloDesk(),
       isRidingBike: this.isRidingBike,
+      gamepadConnected: this.connectedPadName !== null,
       chairPrompt: this.isSeatedInChair
         ? 'stand'
         : !this.isSwimming &&

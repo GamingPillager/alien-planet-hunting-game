@@ -230,6 +230,7 @@ export function HuntingGame() {
     tab: 'export',
   });
   const [isTouchDevice, setIsTouchDevice] = useState(false);
+  const [isXboxBrowser, setIsXboxBrowser] = useState(false);
 
   useEffect(() => {
     const checkTouch = () => {
@@ -238,6 +239,7 @@ export function HuntingGame() {
         navigator.maxTouchPoints > 0 ||
         window.matchMedia('(pointer: coarse)').matches;
       setIsTouchDevice(hasTouch);
+      setIsXboxBrowser(/\bXbox\b/i.test(navigator.userAgent));
     };
     checkTouch();
     window.addEventListener('resize', checkTouch);
@@ -564,10 +566,19 @@ export function HuntingGame() {
           />
         )}
 
-      {/* Subtle re-lock reminder only when on desktop, window IS focused, and pointer unlocked */}
+      {/* Helpful Xbox Edge reminder when still in Browser/Cursor mode (no gamepad exposed yet) */}
+      {showLiveHud && isXboxBrowser && !hud.gamepadConnected && (
+        <div className="pointer-events-none fixed top-14 left-1/2 z-20 -translate-x-1/2 rounded-full border border-emerald-400/55 bg-slate-950/90 px-4 py-1.5 text-[11px] font-semibold text-emerald-200 shadow-lg">
+          Xbox Edge: Press Menu (≡) → &quot;Use game controls&quot; to enable your controller
+        </div>
+      )}
+
+      {/* Subtle re-lock reminder only on desktop mouse/keyboard when pointer unlocked */}
       {showLiveHud &&
         !hud.isLocked &&
         windowFocused &&
+        !isXboxBrowser &&
+        !hud.gamepadConnected &&
         !(
           settings.touchControlsMode === 'on' ||
           (settings.touchControlsMode !== 'off' && isTouchDevice)
