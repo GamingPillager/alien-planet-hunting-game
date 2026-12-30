@@ -4232,9 +4232,19 @@ export class FaunaManager {
 
         a.vocalTimer -= dt;
         if (a.vocalTimer <= 0) {
-          if (a.activity === 'breed') {
-            // Males call louder/more often during breeding to attract nearby females
-            a.vocalTimer = a.isMale ? 12 + Math.random() * 10 : 18 + Math.random() * 14;
+          const wantsToCallForMate =
+            !a.isBaby &&
+            a.breedCooldown <= 0 &&
+            !a.breedPartnerId &&
+            (a.activity === 'breed' || a.plannedPhase === 'breed' || a.breedNeed <= 45) &&
+            a.activity !== 'flee' &&
+            a.activity !== 'alert' &&
+            a.activity !== 'sleep';
+
+          if (wantsToCallForMate) {
+            // Two-way breeding call: males & ready females broadcast out to acoustic carry range (240-300m)
+            const callRange = a.speciesId === 'sporewalker' ? 300 : 240;
+            a.vocalTimer = a.isMale ? 10 + Math.random() * 8 : 14 + Math.random() * 8;
             onAnimalSound({
               speciesId: a.speciesId,
               isMale: a.isMale,
@@ -4242,27 +4252,39 @@ export class FaunaManager {
               x: a.x,
               z: a.z,
             });
-            // Draw nearby opposite-sex pack members toward male mating call
-            if (a.isMale) {
-              for (const other of this.animals) {
-                if (
-                  other.id === a.id ||
-                  other.speciesId !== a.speciesId ||
-                  other.isMale === a.isMale ||
-                  other.activity === 'dead' ||
-                  other.activity === 'flee' ||
-                  other.activity === 'alert'
-                ) {
-                  continue;
-                }
-                const dm = Math.hypot(other.x - a.x, other.z - a.z);
-                if (dm > 8 && dm < 130 && Math.random() < 0.55) {
-                  other.plannedPhase = 'breed';
-                  other.activity = 'travel';
-                  other.targetX = a.x + (Math.random() - 0.5) * 6;
-                  other.targetZ = a.z + (Math.random() - 0.5) * 6;
-                  other.stateTimer = 18 + Math.random() * 12;
-                }
+            // Any ready opposite-sex adult within earshot hears the call, steers toward it, and answers back!
+            for (const other of this.animals) {
+              if (
+                other.id === a.id ||
+                other.speciesId !== a.speciesId ||
+                other.isMale === a.isMale ||
+                other.isBaby ||
+                other.breedCooldown > 0 ||
+                other.breedPartnerId ||
+                other.activity === 'dead' ||
+                other.activity === 'flee' ||
+                other.activity === 'alert' ||
+                other.activity === 'sleep' ||
+                other.isSwimming ||
+                other.harvested
+              ) {
+                continue;
+              }
+              if (other.breedNeed > 65 && other.plannedPhase !== 'breed') continue;
+              const dm = Math.hypot(other.x - a.x, other.z - a.z);
+              if (dm > 6 && dm <= callRange) {
+                other.plannedPhase = 'breed';
+                other.activity = 'travel';
+                const dryCall = findNearestDryLand(
+                  a.x + (Math.random() - 0.5) * 4,
+                  a.z + (Math.random() - 0.5) * 4,
+                  0.25
+                );
+                other.targetX = dryCall.x;
+                other.targetZ = dryCall.z;
+                other.stateTimer = Math.min(20, 6 + dm / Math.max(2, other.config.walkSpeed));
+                // Queue a short answer call so both animals (and the hunter!) hear the pair locating each other
+                other.vocalTimer = Math.min(other.vocalTimer, 1.4 + Math.random() * 1.6);
               }
             }
           } else if (a.activity === 'eat') {
