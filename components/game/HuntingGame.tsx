@@ -244,6 +244,14 @@ export function HuntingGame() {
     return () => window.removeEventListener('resize', checkTouch);
   }, []);
 
+  const touchControlsEnabled =
+    settings.touchControlsMode === 'on' ||
+    (settings.touchControlsMode !== 'off' && isTouchDevice);
+
+  useEffect(() => {
+    engineRef.current?.setTouchControlsActive(touchControlsEnabled);
+  }, [touchControlsEnabled]);
+
   useEffect(() => {
     if (exitedGame) return;
     const el = containerRef.current;
@@ -520,6 +528,11 @@ export function HuntingGame() {
           crosshairStyle={settings.crosshairStyle}
           scopeReticleStyle={settings.scopeReticleStyle}
           showFps={settings.showFps}
+          onOpenInventory={() => {
+            setEscPaused(false);
+            setActiveTab('inventory');
+            setMenuOpen(true);
+          }}
           onDeployDigitizerItem={(id) => engineRef.current?.deployStoredProp(id)}
           onCloseDigitizerMenu={() => engineRef.current?.closeDigitizerMenu()}
         />

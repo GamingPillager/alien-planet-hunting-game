@@ -326,6 +326,7 @@ export class HuntingGameEngine {
   private touchMoveX = 0;
   private touchMoveY = 0;
   private touchSprintHeld = false;
+  private touchControlsActive = false;
   private gamepadSprintHeld = false;
   private gamepadAimActive = false;
   private gamepadFireHeld = false;
@@ -1376,6 +1377,7 @@ export class HuntingGameEngine {
   }
 
   private onCanvasClick = (): void => {
+    if (this.touchControlsActive) return;
     if (this.inReserve && !this.menuOpen && !this.isLocked) {
       this.requestPointerLock();
     }
@@ -1655,6 +1657,13 @@ export class HuntingGameEngine {
   };
 
   // Public mobile touch input controls (independent from pointer lock & gamepad)
+  public setTouchControlsActive(active: boolean): void {
+    this.touchControlsActive = active;
+    if (active && this.isLocked) {
+      this.releasePointerLock();
+    }
+  }
+
   public setTouchMove(x: number, y: number): void {
     this.touchMoveX = THREE.MathUtils.clamp(x, -1, 1);
     this.touchMoveY = THREE.MathUtils.clamp(y, -1, 1);
@@ -1777,7 +1786,9 @@ export class HuntingGameEngine {
   }
 
   private onMouseDown = (e: MouseEvent): void => {
-    if ((e.target as HTMLElement | null)?.closest?.('[data-mobile-controls]')) return;
+    if (this.touchControlsActive) return;
+    const el = e.target as HTMLElement | null;
+    if (el?.closest?.('[data-mobile-controls], [data-hud-interactive]')) return;
     if (!this.isLocked) return;
     if (this.digitizerEquipped) {
       if (e.button === 0) {
@@ -2832,6 +2843,17 @@ export class HuntingGameEngine {
     return camDir.dot(toBike) >= 0.62;
   }
 
+  private isNearHoloDesk(): boolean {
+    if (this.isRidingBike || this.isSeatedInChair || this.activeTreeStandId || this.isSwimming) {
+      return false;
+    }
+    const deskProp = this.world.digitizableProps.find((p) => p.id === 'map_table');
+    if (!deskProp || this.digitizerStoredIds.has(deskProp.id)) return false;
+    const wp = new THREE.Vector3();
+    deskProp.object.getWorldPosition(wp);
+    return Math.hypot(this.playerX - wp.x, this.playerZ - wp.z) < 3.4;
+  }
+
   private handleInteract(): void {
     // 0. If riding the Hover Bike, [E] dismounts cleanly beside the bike
     if (this.isRidingBike) {
@@ -2877,6 +2899,14 @@ export class HuntingGameEngine {
       this.playerY = getTerrainHeight(this.playerX, this.playerZ);
       this.audio.playChime(420);
       this.showBanner('Stood up from Camp Chair');
+      return;
+    }
+
+    // 0.6. Hologram computer desk (Holo Map Table) opens the Shop directly!
+    if (this.isNearHoloDesk()) {
+      this.releasePointerLock();
+      this.audio.playChime(680);
+      this.callbacks.onOpenMenu('shop');
       return;
     }
 
@@ -4710,6 +4740,7 @@ export class HuntingGameEngine {
         : this.isLookingAtHoverBike()
           ? 'mount'
           : null,
+      shopPrompt: this.isNearHoloDesk(),
       isRidingBike: this.isRidingBike,
       chairPrompt: this.isSeatedInChair
         ? 'stand'

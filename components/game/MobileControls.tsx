@@ -192,8 +192,22 @@ export function MobileControls({
       hud.tentPrompt ||
       hud.chairPrompt ||
       hud.bikePrompt ||
+      hud.shopPrompt ||
       hud.nearOutpost
   );
+  const interactLabel = hud.shopPrompt
+    ? 'Shop [E]'
+    : hud.harvestPrompt
+      ? 'Harvest'
+      : hud.bikePrompt === 'mount'
+        ? 'Ride [E]'
+        : hud.bikePrompt === 'dismount'
+          ? 'Exit [E]'
+          : hud.tentPrompt
+            ? 'Flap [E]'
+            : hud.chairPrompt
+              ? 'Chair [E]'
+              : 'Use [E]';
   const canToggleZoom = Boolean(
     hud.isAiming && (hud.hasScopeOverlay || hud.activeWeaponId === 'binoculars')
   );
@@ -261,42 +275,46 @@ export function MobileControls({
         )}
       </div>
 
-      {/* Bottom-Left: Movement Stick */}
-      <div className="pointer-events-none absolute bottom-12 left-4">
+      {/* Bottom-Left: Movement Stick (sized cleanly for small landscape phones above Bio-Stealth bars) */}
+      <div className="pointer-events-none absolute bottom-11 left-3.5 sm:bottom-12 sm:left-4">
         <VirtualStick
           label="Move"
-          sizeClass="h-28 w-28"
-          knobClass="h-11 w-11 border-cyan-300/85 bg-cyan-400/25"
-          radius={42}
+          sizeClass="h-24 w-24 sm:h-28 sm:w-28"
+          knobClass="h-10 w-10 border-cyan-300/85 bg-cyan-400/25 sm:h-11 sm:w-11"
+          radius={36}
           onChange={onMove}
         />
       </div>
 
-      {/* Bottom-Right: Camera Pan Stick + Action Cluster */}
-      <div className="pointer-events-none absolute right-4 bottom-12 flex items-end gap-3.5">
+      {/* Bottom-Right: Camera Pan Stick + Action Cluster (sits cleanly above tappable weapon/inventory bar) */}
+      <div className="pointer-events-none absolute right-3 bottom-11 flex items-end gap-2.5 sm:right-4 sm:bottom-12 sm:gap-3.5">
         {/* Compact Utility Buttons beside Camera Stick */}
-        <div className="flex flex-col items-end gap-2">
+        <div className="flex flex-col items-end gap-1.5 sm:gap-2">
           {hasInteractPrompt && (
             <button
               type="button"
               {...makeTap(onInteract)}
-              className={`${btnBase} h-9 px-3.5 border-emerald-300/80 bg-emerald-500/30 text-[9.5px] text-emerald-100 shadow-[0_0_16px_rgba(16,185,129,0.35)]`}
+              className={`${btnBase} h-8 px-3 text-[9px] shadow-[0_0_16px_rgba(16,185,129,0.35)] sm:h-9 sm:px-3.5 sm:text-[9.5px] ${
+                hud.shopPrompt
+                  ? 'border-amber-300/85 bg-amber-500/35 text-amber-50'
+                  : 'border-emerald-300/80 bg-emerald-500/30 text-emerald-100'
+              }`}
             >
-              Use [E]
+              {interactLabel}
             </button>
           )}
           <div className="flex items-center gap-1.5">
             <button
               type="button"
               {...makeTap(() => onCycleGear(1))}
-              className={`${btnBase} h-9 w-9 border-cyan-400/45 bg-[#040d18]/65 text-[11px] text-cyan-100`}
+              className={`${btnBase} h-8.5 w-8.5 border-cyan-400/45 bg-[#040d18]/65 text-[10px] text-cyan-100 sm:h-9 sm:w-9 sm:text-[11px]`}
             >
               ⇄
             </button>
             <button
               type="button"
               {...makeTap(onReload)}
-              className={`${btnBase} h-9 w-9 border-cyan-400/45 bg-[#040d18]/65 text-[10px] text-cyan-100`}
+              className={`${btnBase} h-8.5 w-8.5 border-cyan-400/45 bg-[#040d18]/65 text-[9.5px] text-cyan-100 sm:h-9 sm:w-9 sm:text-[10px]`}
             >
               R
             </button>
@@ -305,7 +323,7 @@ export function MobileControls({
             <button
               type="button"
               {...makeTap(onToggleCrouch)}
-              className={`${btnBase} h-10 w-10 text-[9.5px] ${
+              className={`${btnBase} h-9 w-9 text-[9px] sm:h-10 sm:w-10 sm:text-[9.5px] ${
                 hud.stance === 'crouching'
                   ? 'border-cyan-200 bg-cyan-500/35 text-white'
                   : 'border-cyan-400/45 bg-[#040d18]/65 text-cyan-100'
@@ -316,7 +334,7 @@ export function MobileControls({
             <button
               type="button"
               {...makeTap(onJump)}
-              className={`${btnBase} h-10 w-10 border-cyan-400/45 bg-[#040d18]/65 text-sm text-cyan-100`}
+              className={`${btnBase} h-9 w-9 border-cyan-400/45 bg-[#040d18]/65 text-xs text-cyan-100 sm:h-10 sm:w-10 sm:text-sm`}
             >
               ↑
             </button>
@@ -324,12 +342,12 @@ export function MobileControls({
         </div>
 
         {/* Right Stick (Camera Pan) + ADS / FIRE stacked above it */}
-        <div className="flex flex-col items-center gap-2">
-          <div className="flex items-center gap-2">
+        <div className="flex flex-col items-center gap-1.5 sm:gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               {...makeTap(onToggleAim)}
-              className={`${btnBase} h-11 w-11 text-[9.5px] ${
+              className={`${btnBase} h-10 w-10 text-[9px] sm:h-11 sm:w-11 sm:text-[9.5px] ${
                 hud.isAiming
                   ? 'border-amber-200 bg-amber-500/40 text-white shadow-[0_0_14px_rgba(251,191,36,0.4)]'
                   : 'border-cyan-300/55 bg-[#040d18]/70 text-cyan-100'
@@ -341,35 +359,40 @@ export function MobileControls({
               type="button"
               onTouchStart={(e) => {
                 e.stopPropagation();
+                e.nativeEvent.stopPropagation();
                 onFireDown();
               }}
               onTouchEnd={(e) => {
                 e.stopPropagation();
+                e.nativeEvent.stopPropagation();
                 onFireUp();
               }}
               onTouchCancel={(e) => {
                 e.stopPropagation();
+                e.nativeEvent.stopPropagation();
                 onFireUp();
               }}
               onMouseDown={(e) => {
                 e.stopPropagation();
+                e.nativeEvent.stopPropagation();
                 e.preventDefault();
                 onFireDown();
               }}
               onMouseUp={(e) => {
                 e.stopPropagation();
+                e.nativeEvent.stopPropagation();
                 onFireUp();
               }}
-              className={`${btnBase} h-14 w-14 border-2 border-cyan-200/85 bg-cyan-500/30 text-[10.5px] text-white shadow-[0_0_20px_rgba(34,211,238,0.35)] active:bg-cyan-400/55`}
+              className={`${btnBase} h-12 w-12 border-2 border-cyan-200/85 bg-cyan-500/30 text-[9.5px] text-white shadow-[0_0_20px_rgba(34,211,238,0.35)] active:bg-cyan-400/55 sm:h-14 sm:w-14 sm:text-[10.5px]`}
             >
               {hud.isRidingBike ? '•' : 'FIRE'}
             </button>
           </div>
           <VirtualStick
             label="Look"
-            sizeClass="h-24 w-24"
-            knobClass="h-10 w-10 border-amber-300/80 bg-amber-400/20"
-            radius={36}
+            sizeClass="h-22 w-22 sm:h-24 sm:w-24"
+            knobClass="h-9 w-9 border-amber-300/80 bg-amber-400/20 sm:h-10 sm:w-10"
+            radius={32}
             onChange={(x, y) => {
               lookVecRef.current = { x, y };
             }}

@@ -712,6 +712,7 @@ export interface HUDState {
   tentPrompt: 'open' | 'close' | null;
   chairPrompt: 'sit' | 'stand' | null;
   bikePrompt?: 'mount' | 'dismount' | null;
+  shopPrompt?: boolean;
   isRidingBike?: boolean;
   nearOutpost: boolean;
   outpostPos: { x: number; z: number };

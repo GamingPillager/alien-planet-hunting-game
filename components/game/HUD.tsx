@@ -19,6 +19,7 @@ interface HUDProps {
   crosshairStyle?: CrosshairStyle;
   scopeReticleStyle?: ScopeReticleStyle;
   showFps?: boolean;
+  onOpenInventory?: () => void;
   onDeployDigitizerItem?: (id: string) => void;
   onCloseDigitizerMenu?: () => void;
 }
@@ -111,6 +112,7 @@ export function HUD({
   crosshairStyle = 'retro_cross',
   scopeReticleStyle = 'ballistic_grid',
   showFps = false,
+  onOpenInventory,
   onDeployDigitizerItem,
   onCloseDigitizerMenu,
 }: HUDProps) {
@@ -611,6 +613,13 @@ export function HUD({
           </div>
         )}
 
+        {!hud.isAiming && hud.shopPrompt && (
+          <div className="relative border border-amber-300/70 bg-[#181003]/90 px-4 py-1.5 font-mono text-[11px] font-bold uppercase tracking-[0.08em] text-amber-100 shadow-lg">
+            <CornerBrackets color="border-amber-300" size="h-1.5 w-1.5" />
+            [E] Open Shop (Holo Desk)
+          </div>
+        )}
+
         {!hud.isAiming && hud.tentPrompt && (
           <div className="relative border border-cyan-400/60 bg-[#04111c]/90 px-4 py-1.5 font-mono text-[11px] font-bold uppercase tracking-[0.08em] text-cyan-100 shadow-lg">
             <CornerBrackets color="border-cyan-300" size="h-1.5 w-1.5" />
@@ -677,9 +686,21 @@ export function HUD({
             </div>
           </div>
 
-          {/* Ultra-minimal mobile weapon + ammo + credits pill (no keyboard belt or hint strip) */}
-          <div className="flex items-center gap-2 border border-cyan-400/30 bg-[#040d18]/78 px-2 py-1 font-mono backdrop-blur-sm">
-            <span className="max-w-[96px] truncate text-[9px] font-bold uppercase text-white">
+          {/* Tappable mobile weapon + ammo + credits pill (opens Player Inventory) */}
+          <button
+            type="button"
+            data-hud-interactive="true"
+            onTouchStart={(e) => {
+              e.stopPropagation();
+              e.nativeEvent.stopPropagation();
+            }}
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenInventory?.();
+            }}
+            className="pointer-events-auto flex items-center gap-2 rounded-md border border-cyan-400/50 bg-[#040d18]/88 px-2.5 py-1.5 font-mono shadow-[0_0_12px_rgba(34,211,238,0.16)] backdrop-blur-sm transition active:scale-95 active:border-cyan-200 touch-none"
+          >
+            <span className="max-w-[92px] truncate text-[9px] font-bold uppercase text-white">
               {hud.treeStandEquippedInHand
                 ? 'Stand'
                 : weapon
@@ -697,10 +718,10 @@ export function HUD({
                   : `${hud.ammoInMag}/${hud.ammoReserve[hud.activeAmmoId]}`}
               </span>
             ) : null}
-            <span className="text-[9px] font-bold tabular-nums text-amber-300">
+            <span className="text-[9.5px] font-bold tabular-nums text-amber-300">
               {hud.credits}₡
             </span>
-          </div>
+          </button>
         </div>
       ) : (
       <div className="flex items-end justify-between gap-4">
