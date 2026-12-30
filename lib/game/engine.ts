@@ -1777,6 +1777,7 @@ export class HuntingGameEngine {
   }
 
   private onMouseDown = (e: MouseEvent): void => {
+    if ((e.target as HTMLElement | null)?.closest?.('[data-mobile-controls]')) return;
     if (!this.isLocked) return;
     if (this.digitizerEquipped) {
       if (e.button === 0) {

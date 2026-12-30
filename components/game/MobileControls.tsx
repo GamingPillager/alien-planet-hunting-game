@@ -206,18 +206,23 @@ export function MobileControls({
     onTouchStart: (e: React.TouchEvent) => {
       lastTouchMsRef.current = Date.now();
       e.stopPropagation();
+      e.nativeEvent.stopPropagation();
       fn();
     },
     onMouseDown: (e: React.MouseEvent) => {
       if (Date.now() - lastTouchMsRef.current < 500) return;
       e.stopPropagation();
+      e.nativeEvent.stopPropagation();
       e.preventDefault();
       fn();
     },
   });
 
   return (
-    <div className="pointer-events-none fixed inset-0 z-20 select-none overflow-hidden">
+    <div
+      data-mobile-controls="true"
+      className="pointer-events-none fixed inset-0 z-20 select-none overflow-hidden"
+    >
       {/* Top-Center Compact Menu & Contextual Chips */}
       <div className="pointer-events-none absolute top-9 left-1/2 flex -translate-x-1/2 items-center gap-1.5">
         <button
@@ -268,7 +273,7 @@ export function MobileControls({
       </div>
 
       {/* Bottom-Right: Camera Pan Stick + Action Cluster */}
-      <div className="pointer-events-none absolute right-4 bottom-12 flex items-end gap-2.5">
+      <div className="pointer-events-none absolute right-4 bottom-12 flex items-end gap-3.5">
         {/* Compact Utility Buttons beside Camera Stick */}
         <div className="flex flex-col items-end gap-2">
           {hasInteractPrompt && (
