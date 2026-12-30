@@ -636,7 +636,7 @@ export function HUD({
           </div>
         )}
 
-        {!hud.isAiming && hud.nearOutpost && (
+        {!isCompact && !hud.isAiming && hud.nearOutpost && (
           <div className="hidden border border-amber-400/45 bg-[#180d03]/85 px-3.5 py-1 font-mono text-[10px] uppercase tracking-[0.12em] text-amber-200 md:block">
             OUTPOST // [R] REST • [B] SHOP • [P] PERKS • [TAB] INV
           </div>
@@ -898,8 +898,8 @@ export function HUD({
       </div>
       )}
 
-      {/* Digitizer subtle hotkey badge when near camp & not equipped */}
-      {hud.nearOutpost && !hud.digitizer?.equipped && !hud.isRidingBike && (
+      {/* Digitizer subtle hotkey badge when near camp & not equipped (desktop only) */}
+      {!isCompact && hud.nearOutpost && !hud.digitizer?.equipped && !hud.isRidingBike && (
         <div className="pointer-events-none fixed right-4 bottom-24 z-20 flex items-center gap-1.5 border border-cyan-400/35 bg-slate-950/75 px-2.5 py-1 text-[10px] font-bold tracking-wider text-cyan-200 uppercase backdrop-blur-sm">
           <span className="border border-cyan-300/60 bg-cyan-500/20 px-1 py-0.5 text-[9px] text-cyan-100">J</span>
           <span>Digitizer</span>

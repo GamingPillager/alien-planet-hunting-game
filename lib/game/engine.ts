@@ -323,6 +323,9 @@ export class HuntingGameEngine {
   };
   private gamepadMoveX = 0;
   private gamepadMoveY = 0;
+  private touchMoveX = 0;
+  private touchMoveY = 0;
+  private touchSprintHeld = false;
   private gamepadSprintHeld = false;
   private gamepadAimActive = false;
   private gamepadFireHeld = false;
@@ -1431,6 +1434,13 @@ export class HuntingGameEngine {
         this.settings.showFps = parsed.showFps;
       }
       if (
+        parsed.touchControlsMode === 'auto' ||
+        parsed.touchControlsMode === 'on' ||
+        parsed.touchControlsMode === 'off'
+      ) {
+        this.settings.touchControlsMode = parsed.touchControlsMode;
+      }
+      if (
         typeof parsed.cameraSensitivity === 'number' &&
         Number.isFinite(parsed.cameraSensitivity)
       ) {
@@ -1540,6 +1550,13 @@ export class HuntingGameEngine {
       this.settings.showFps = next.showFps;
     }
     if (
+      next.touchControlsMode === 'auto' ||
+      next.touchControlsMode === 'on' ||
+      next.touchControlsMode === 'off'
+    ) {
+      this.settings.touchControlsMode = next.touchControlsMode;
+    }
+    if (
       typeof next.gamepadSensitivity === 'number' &&
       Number.isFinite(next.gamepadSensitivity)
     ) {
@@ -1636,6 +1653,128 @@ export class HuntingGameEngine {
       Math.PI * 0.47
     );
   };
+
+  // Public mobile touch input controls (independent from pointer lock & gamepad)
+  public setTouchMove(x: number, y: number): void {
+    this.touchMoveX = THREE.MathUtils.clamp(x, -1, 1);
+    this.touchMoveY = THREE.MathUtils.clamp(y, -1, 1);
+    // Auto-sprint smoothly when pushing the virtual stick firmly forward
+    this.touchSprintHeld = y < -0.88 && Math.hypot(x, y) > 0.88;
+  }
+
+  public applyTouchLook(dx: number, dy: number): void {
+    if (!this.inReserve || this.menuOpen) return;
+    const baseSens = this.isAiming ? 0.0024 : 0.0046;
+    const sens = baseSens * this.settings.cameraSensitivity;
+    this.yaw -= dx * sens;
+    this.pitch = THREE.MathUtils.clamp(
+      this.pitch - dy * sens,
+      -Math.PI * 0.47,
+      Math.PI * 0.47
+    );
+  }
+
+  public touchFireDown(): void {
+    if (!this.inReserve || this.menuOpen) return;
+    if (this.digitizerEquipped) {
+      this.digitizerGrabOrPlace();
+      return;
+    }
+    if (this.activeWeaponId === 'solstice_bow') {
+      if (this.isSwimming) {
+        this.showBanner('Cannot draw bow while swimming');
+        return;
+      }
+      if (this.isReloading || this.fireCooldown > 0) return;
+      if (this.magAmmo.solstice_bow <= 0) {
+        this.startReload();
+        return;
+      }
+      this.isDrawingBow = true;
+    } else {
+      this.tryFireWeapon();
+    }
+  }
+
+  public touchFireUp(): void {
+    if (this.activeWeaponId === 'solstice_bow' && this.isDrawingBow) {
+      this.isDrawingBow = false;
+      if (this.bowDrawProgress >= 0.5) {
+        this.tryFireWeapon(this.bowDrawProgress);
+        this.bowDrawProgress = 0;
+      } else {
+        this.bowDrawProgress = 0;
+        this.showBanner('Draw bow to at least 50% to fire');
+      }
+    }
+  }
+
+  public toggleTouchAim(): void {
+    if (!this.inReserve || this.menuOpen) return;
+    if (this.digitizerEquipped) {
+      this.digitizerCancelHold();
+      return;
+    }
+    this.isAiming = !this.isAiming;
+  }
+
+  public touchReload(): void {
+    if (!this.inReserve || this.menuOpen) return;
+    this.startReload();
+  }
+
+  public touchJump(): void {
+    if (!this.inReserve || this.menuOpen) return;
+    if (this.activeTreeStandId) {
+      this.dismountTreeStand();
+    } else if (this.isSwimming) {
+      this.verticalVel = 3.8;
+    } else if (!this.isSeatedInChair && this.isGrounded) {
+      if (this.stance !== 'standing') {
+        this.stance = 'standing';
+      } else {
+        this.verticalVel = 6.4;
+        this.isGrounded = false;
+      }
+    }
+  }
+
+  public touchToggleCrouch(): void {
+    if (!this.inReserve || this.menuOpen || this.isSwimming || this.isSeatedInChair) return;
+    this.stance = this.stance === 'crouching' ? 'standing' : 'crouching';
+  }
+
+  public touchInteract(): void {
+    if (!this.inReserve || this.menuOpen) return;
+    this.handleInteract();
+  }
+
+  public touchCycleGear(dir: 1 | -1): void {
+    if (!this.inReserve || this.menuOpen) return;
+    this.cycleGear(dir);
+  }
+
+  public touchToggleScopeZoom(): void {
+    if (!this.inReserve || this.menuOpen || !this.activeWeaponId) return;
+    const eff = getEffectiveWeaponStats(
+      this.activeWeaponId,
+      this.weaponAttachments[this.activeWeaponId]
+    );
+    if (eff.hasScopeOverlay && eff.adsFovHigh !== null && eff.zoomLabelHigh) {
+      this.scopeZoomHigh = !this.scopeZoomHigh;
+      this.showBanner(
+        `${this.activeWeaponId === 'binoculars' ? 'Binocular' : 'Scope'} Zoom: ${
+          this.scopeZoomHigh ? eff.zoomLabelHigh : eff.zoomLabelLow
+        }`,
+        1.4
+      );
+    }
+  }
+
+  public touchBikeMapZoom(delta: 1 | -1): void {
+    if (!this.inReserve || this.menuOpen || !this.isRidingBike) return;
+    this.adjustBikeMapZoom(delta);
+  }
 
   private onMouseDown = (e: MouseEvent): void => {
     if (!this.isLocked) return;
@@ -3404,7 +3543,10 @@ export class HuntingGameEngine {
     const inTreeStand = this.activeTreeStandId !== null;
     const kb = this.settings.keybindings;
     const padMoving =
-      Math.abs(this.gamepadMoveX) > 0.05 || Math.abs(this.gamepadMoveY) > 0.05;
+      Math.abs(this.gamepadMoveX) > 0.05 ||
+      Math.abs(this.gamepadMoveY) > 0.05 ||
+      Math.abs(this.touchMoveX) > 0.05 ||
+      Math.abs(this.touchMoveY) > 0.05;
     const isMoving =
       (this.isLocked &&
         (this.keys.has(kb.moveForward) ||
@@ -3414,7 +3556,7 @@ export class HuntingGameEngine {
       padMoving;
     const isSprinting =
       isMoving &&
-      (this.keys.has(kb.sprint) || this.gamepadSprintHeld) &&
+      (this.keys.has(kb.sprint) || this.gamepadSprintHeld || this.touchSprintHeld) &&
       this.stance !== 'prone' &&
       this.stamina > 5;
 
@@ -3799,6 +3941,8 @@ export class HuntingGameEngine {
     if (this.keys.has(kb.moveLeft)) moveDir.sub(right);
     if (this.gamepadMoveY !== 0) moveDir.addScaledVector(fwd, -this.gamepadMoveY);
     if (this.gamepadMoveX !== 0) moveDir.addScaledVector(right, this.gamepadMoveX);
+    if (this.touchMoveY !== 0) moveDir.addScaledVector(fwd, -this.touchMoveY);
+    if (this.touchMoveX !== 0) moveDir.addScaledVector(right, this.touchMoveX);
 
     const moving = moveDir.lengthSq() > 0.001;
     if (moving && moveDir.lengthSq() > 1) moveDir.normalize();
@@ -3808,7 +3952,7 @@ export class HuntingGameEngine {
       this.isDrawingBow &&
       this.bowDrawProgress >= 1.0;
     const wantSprint =
-      (this.keys.has(kb.sprint) || this.gamepadSprintHeld) &&
+      (this.keys.has(kb.sprint) || this.gamepadSprintHeld || this.touchSprintHeld) &&
       this.stance !== 'prone' &&
       moving;
     if (wantSprint && this.stamina > 2) {
@@ -3831,11 +3975,13 @@ export class HuntingGameEngine {
       const throttleIn =
         (this.keys.has(kb.moveForward) ? 1 : 0) -
         (this.keys.has(kb.moveBack) ? 1 : 0) +
-        (Math.abs(this.gamepadMoveY) > 0.1 ? this.gamepadMoveY : 0);
+        (Math.abs(this.gamepadMoveY) > 0.1 ? this.gamepadMoveY : 0) +
+        (Math.abs(this.touchMoveY) > 0.1 ? this.touchMoveY : 0);
       const steerIn =
         (this.keys.has(kb.moveLeft) ? 1 : 0) -
         (this.keys.has(kb.moveRight) ? 1 : 0) -
-        (Math.abs(this.gamepadMoveX) > 0.1 ? this.gamepadMoveX : 0);
+        (Math.abs(this.gamepadMoveX) > 0.1 ? this.gamepadMoveX : 0) -
+        (Math.abs(this.touchMoveX) > 0.1 ? this.touchMoveX : 0);
 
       const maxFwd = 23.0;
       const maxRev = -9.0;

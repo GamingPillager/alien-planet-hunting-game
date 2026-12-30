@@ -2134,6 +2134,32 @@ export function SettingsModal({
             </button>
           </div>
 
+          {/* Mobile Touch Controls Mode */}
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+            <div>
+              <h3 className="text-sm font-bold text-white">Touch Controls</h3>
+              <p className="text-[11px] text-slate-400">
+                Virtual joystick, drag-to-look, and thumb buttons for phones & tablets.
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {(['auto', 'on', 'off'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => onUpdateSettings({ touchControlsMode: mode })}
+                  className={`rounded-lg border px-3 py-1.5 font-mono text-[10px] font-extrabold uppercase transition ${
+                    (settings.touchControlsMode ?? 'auto') === mode
+                      ? 'border-cyan-300 bg-cyan-950/60 text-cyan-100 shadow-[0_0_12px_rgba(34,211,238,0.2)]'
+                      : 'border-slate-700 bg-slate-900/70 text-slate-400 hover:border-slate-500'
+                  }`}
+                >
+                  {mode}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {/* Resolution Scale (1080p target cap + fine-grained slider for mobile tuning) */}
           <div className="mb-5 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
             {(() => {

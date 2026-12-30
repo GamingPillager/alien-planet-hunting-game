@@ -20,6 +20,7 @@ import {
   WeaponId,
 } from '@/lib/game/types';
 import { AnimalGlossary } from './AnimalGlossary';
+import { MobileControls } from './MobileControls';
 import { SaveCodeModal } from './SaveCodeModal';
 import {
   HarvestModal,
@@ -228,6 +229,20 @@ export function HuntingGame() {
     open: false,
     tab: 'export',
   });
+  const [isTouchDevice, setIsTouchDevice] = useState(false);
+
+  useEffect(() => {
+    const checkTouch = () => {
+      const hasTouch =
+        'ontouchstart' in window ||
+        navigator.maxTouchPoints > 0 ||
+        window.matchMedia('(pointer: coarse)').matches;
+      setIsTouchDevice(hasTouch);
+    };
+    checkTouch();
+    window.addEventListener('resize', checkTouch);
+    return () => window.removeEventListener('resize', checkTouch);
+  }, []);
 
   useEffect(() => {
     if (exitedGame) return;
@@ -510,12 +525,44 @@ export function HuntingGame() {
         />
       )}
 
-      {/* Subtle re-lock reminder only when window IS focused and pointer unlocked */}
-      {showLiveHud && !hud.isLocked && windowFocused && (
-        <div className="pointer-events-none fixed top-14 left-1/2 z-20 -translate-x-1/2 rounded-full border border-cyan-400/40 bg-slate-950/80 px-4 py-1 text-[11px] font-medium text-cyan-200 shadow">
-          Click game to resume mouse look • [M] / [Tab] Main Menu
-        </div>
-      )}
+      {/* Mobile Touch Controls (auto on phones/tablets, or toggled in Settings) */}
+      {showLiveHud &&
+        !escPaused &&
+        !restOpen &&
+        !harvestReport &&
+        !saveCodeModal.open &&
+        (settings.touchControlsMode === 'on' ||
+          (settings.touchControlsMode !== 'off' && isTouchDevice)) && (
+          <MobileControls
+            hud={hud}
+            onMove={(x, y) => engineRef.current?.setTouchMove(x, y)}
+            onLook={(dx, dy) => engineRef.current?.applyTouchLook(dx, dy)}
+            onFireDown={() => engineRef.current?.touchFireDown()}
+            onFireUp={() => engineRef.current?.touchFireUp()}
+            onToggleAim={() => engineRef.current?.toggleTouchAim()}
+            onReload={() => engineRef.current?.touchReload()}
+            onJump={() => engineRef.current?.touchJump()}
+            onToggleCrouch={() => engineRef.current?.touchToggleCrouch()}
+            onInteract={() => engineRef.current?.touchInteract()}
+            onCycleGear={(dir) => engineRef.current?.touchCycleGear(dir)}
+            onToggleZoom={() => engineRef.current?.touchToggleScopeZoom()}
+            onBikeMapZoom={(delta) => engineRef.current?.touchBikeMapZoom(delta)}
+            onOpenMenu={() => setEscPaused(true)}
+          />
+        )}
+
+      {/* Subtle re-lock reminder only when on desktop, window IS focused, and pointer unlocked */}
+      {showLiveHud &&
+        !hud.isLocked &&
+        windowFocused &&
+        !(
+          settings.touchControlsMode === 'on' ||
+          (settings.touchControlsMode !== 'off' && isTouchDevice)
+        ) && (
+          <div className="pointer-events-none fixed top-14 left-1/2 z-20 -translate-x-1/2 rounded-full border border-cyan-400/40 bg-slate-950/80 px-4 py-1 text-[11px] font-medium text-cyan-200 shadow">
+            Click game to resume mouse look • [M] / [Tab] Main Menu
+          </div>
+        )}
 
       {/* Lightweight Top-Left ESC Pause Tab (keeps background fully intact & visible for screenshots) */}
       {escPaused && inReserve && !harvestReport && (
