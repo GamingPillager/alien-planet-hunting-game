@@ -99,6 +99,16 @@ export interface AnimalEntity {
   thirst: number; // drains fastest
   hunger: number; // drains medium
   stamina: number; // tiredness — drains slowest
+  breedNeed: number; // invisible mating urge meter (0 = ready to seek mate, 100 = satisfied)
+  breedCooldown: number; // seconds before seeking another mate
+  breedPartnerId: string | null;
+  breedTimer: number; // counts up during active mating (0..BREED_DURATION)
+  heartSpawnTimer: number;
+  isBaby: boolean;
+  growthProgress: number; // 0 = newborn (0.48x), 1 = full adult (1.0x)
+  motherId: string | null;
+  adultWeightKg: number;
+  adultTrophyScore: number;
   vocalTimer: number;
   stepAudioTimer: number;
   // Smooth terrain-aligned death animation state
@@ -2138,11 +2148,43 @@ export function getScheduledActivity(
 }
 
 const RESPAWN_MIN_PLAYER_DIST = 220;
+const BREED_DURATION_SEC = 8.0;
+const BABY_GROWTH_SEC = 180.0; // 3 real minutes from newborn -> full adult
+const BABY_MIN_SCALE = 0.48;
+
+function createHeartSpriteTexture(): THREE.CanvasTexture {
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, size, size);
+  ctx.save();
+  ctx.translate(32, 34);
+  ctx.beginPath();
+  ctx.moveTo(0, 18);
+  ctx.bezierCurveTo(-24, 2, -26, -18, -12, -20);
+  ctx.bezierCurveTo(-4, -21, 0, -14, 0, -10);
+  ctx.bezierCurveTo(0, -14, 4, -21, 12, -20);
+  ctx.bezierCurveTo(26, -18, 24, 2, 0, 18);
+  ctx.closePath();
+  ctx.fillStyle = '#ff5c9c';
+  ctx.shadowColor = '#ff2b7a';
+  ctx.shadowBlur = 10;
+  ctx.fill();
+  ctx.restore();
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  return tex;
+}
 
 export interface SpawnAnimalOptions {
   avoidPos?: { x: number; z: number };
   minDistance?: number;
   randomizeAnywhere?: boolean;
+  exactPos?: { x: number; z: number };
+  isBaby?: boolean;
+  motherId?: string | null;
 }
 
 export class FaunaManager {
@@ -2151,15 +2193,73 @@ export class FaunaManager {
   private needZones: NeedZone[];
   private idCounter = 1;
   private animalSpawners: { x: number; z: number; species: SpeciesId }[] = [];
-  private maxActiveAnimals = 90;
+  private maxActiveAnimals = 120; // breeding/ecosystem ceiling
+  private extinctionFloorTotal = 52; // allow random rescue spawns if heavy hunting drops total below this
+  private extinctionFloorPerSpecies = 4; // guarantee no species ever goes extinct
   private minSpawnDistFromPlayer = 155;
   private spawnerCheckTimer = 7.5;
+  private heartTex: THREE.CanvasTexture;
+  private heartParticles: {
+    sprite: THREE.Sprite;
+    age: number;
+    maxAge: number;
+    vx: number;
+    vy: number;
+    vz: number;
+  }[] = [];
 
   constructor(scene: THREE.Scene, needZones: NeedZone[]) {
     this.scene = scene;
     this.needZones = needZones;
+    this.heartTex = createHeartSpriteTexture();
     this.initSpawnerNetwork();
     this.spawnInitialPopulations();
+  }
+
+  private spawnHeartParticle(x: number, y: number, z: number): void {
+    if (this.heartParticles.length >= 24) return;
+    const mat = new THREE.SpriteMaterial({
+      map: this.heartTex,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.position.set(
+      x + (Math.random() - 0.5) * 0.9,
+      y,
+      z + (Math.random() - 0.5) * 0.9
+    );
+    const sc = 0.34 + Math.random() * 0.16;
+    sprite.scale.set(sc, sc, 1);
+    this.scene.add(sprite);
+    this.heartParticles.push({
+      sprite,
+      age: 0,
+      maxAge: 1.8 + Math.random() * 0.5,
+      vx: (Math.random() - 0.5) * 0.28,
+      vy: 0.85 + Math.random() * 0.35,
+      vz: (Math.random() - 0.5) * 0.28,
+    });
+  }
+
+  private updateHeartParticles(dt: number): void {
+    for (let i = this.heartParticles.length - 1; i >= 0; i--) {
+      const hp = this.heartParticles[i];
+      hp.age += dt;
+      if (hp.age >= hp.maxAge) {
+        this.scene.remove(hp.sprite);
+        (hp.sprite.material as THREE.SpriteMaterial).dispose();
+        this.heartParticles.splice(i, 1);
+        continue;
+      }
+      hp.sprite.position.x += hp.vx * dt;
+      hp.sprite.position.y += hp.vy * dt;
+      hp.sprite.position.z += hp.vz * dt;
+      const t = hp.age / hp.maxAge;
+      const mat = hp.sprite.material as THREE.SpriteMaterial;
+      mat.opacity = Math.max(0, 0.95 * (1 - t * t));
+    }
   }
 
   /**
@@ -2170,6 +2270,7 @@ export class FaunaManager {
   private initSpawnerNetwork(): void {
     const speciesOrder: SpeciesId[] = [
       'voidhare',
+      'veilwing',
       'gloomboar',
       'sporewalker',
       'rimeprowler',
@@ -2201,19 +2302,37 @@ export class FaunaManager {
     return n;
   }
 
+  private getLivingCountBySpecies(): Record<SpeciesId, number> {
+    const counts: Record<SpeciesId, number> = {
+      voidhare: 0,
+      veilwing: 0,
+      gloomboar: 0,
+      sporewalker: 0,
+      rimeprowler: 0,
+      miredrake: 0,
+    };
+    for (const a of this.animals) {
+      if (a.activity !== 'dead' && !a.harvested) counts[a.speciesId]++;
+    }
+    return counts;
+  }
+
   private tryDynamicSpawnerTick(dt: number, playerPos: THREE.Vector3): void {
     this.spawnerCheckTimer -= dt;
     if (this.spawnerCheckTimer > 0) return;
 
     const living = this.getLivingCount();
-    const fullness = Math.min(1, living / this.maxActiveAnimals);
-    // Check faster when map is emptier, slower when near maxActiveAnimals cap
-    this.spawnerCheckTimer = 5.5 + fullness * 14;
+    this.spawnerCheckTimer = 10 + Math.random() * 8;
     if (living >= this.maxActiveAnimals || this.animalSpawners.length === 0) return;
 
-    // Probability scales down as map approaches max cap
-    const spawnChance = 1 - fullness * 0.65;
-    if (Math.random() > spawnChance) return;
+    // Prioritize extinction prevention: rescue any species below its minimum floor
+    const counts = this.getLivingCountBySpecies();
+    const endangered = (Object.keys(counts) as SpeciesId[]).filter(
+      (sid) => counts[sid] < this.extinctionFloorPerSpecies
+    );
+
+    // Above total floor with every species healthy -> let organic breeding grow the population to 120!
+    if (endangered.length === 0 && living >= this.extinctionFloorTotal) return;
 
     // Only consider spawners strictly OUTSIDE player proximity
     const eligible = this.animalSpawners.filter(
@@ -2222,7 +2341,11 @@ export class FaunaManager {
     if (eligible.length === 0) return;
 
     const chosen = eligible[Math.floor(Math.random() * eligible.length)];
-    const spawned = this.spawnAnimal(chosen.species, Math.floor(Math.random() * 100), {
+    const speciesToSpawn =
+      endangered.length > 0
+        ? endangered[Math.floor(Math.random() * endangered.length)]
+        : chosen.species;
+    const spawned = this.spawnAnimal(speciesToSpawn, Math.floor(Math.random() * 100), {
       avoidPos: { x: playerPos.x, z: playerPos.z },
       minDistance: this.minSpawnDistFromPlayer,
       randomizeAnywhere: true,
@@ -2244,14 +2367,14 @@ export class FaunaManager {
   }
 
   private spawnInitialPopulations(): void {
-    // Seed a portion of the 40 spawners immediately (well under maxActiveAnimals = 90)
+    // Start with 65 balanced animals across all 6 species; breeding grows naturally up to 120
     const plan: { species: SpeciesId; count: number }[] = [
-      { species: 'voidhare', count: 10 },
-      { species: 'veilwing', count: 8 },
-      { species: 'gloomboar', count: 7 },
-      { species: 'sporewalker', count: 6 },
-      { species: 'rimeprowler', count: 4 },
-      { species: 'miredrake', count: 5 },
+      { species: 'voidhare', count: 16 },
+      { species: 'veilwing', count: 13 },
+      { species: 'gloomboar', count: 12 },
+      { species: 'sporewalker', count: 10 },
+      { species: 'miredrake', count: 8 },
+      { species: 'rimeprowler', count: 6 },
     ];
 
     for (const item of plan) {
@@ -2345,30 +2468,42 @@ export class FaunaManager {
     const id = `${speciesId}-${this.idCounter++}`;
     const isMale = Math.random() > 0.42;
 
-    const dry = this.pickSpawnCoordinates(speciesId, seedIndex, options);
+    const dry = options?.exactPos
+      ? findNearestDryLand(options.exactPos.x, options.exactPos.z, 0.2)
+      : this.pickSpawnCoordinates(speciesId, seedIndex, options);
     const sx = dry.x;
     const sz = dry.z;
     const sy = getTerrainHeight(sx, sz);
 
     const meshPack = buildAnimalMesh(id, speciesId, isMale);
+    const isBaby = Boolean(options?.isBaby);
+    const growthProgress = isBaby ? 0 : 1;
+    if (isBaby) {
+      meshPack.root.scale.setScalar(cfg.scale * BABY_MIN_SCALE);
+    }
     meshPack.root.position.set(sx, sy, sz);
     this.scene.add(meshPack.root);
 
     const trophyMult = (isMale ? 1.15 : 0.78) * (0.85 + Math.random() * 0.45);
+    const adultTrophyScore = Math.round(100 * trophyMult);
+    const adultWeightKg = Math.round(cfg.trophyBaseWeight * trophyMult);
+    const sizeFactor = isBaby ? BABY_MIN_SCALE : 1.0;
     const entity: AnimalEntity = {
       id,
       speciesId,
       config: cfg,
       isMale,
-      trophyScore: Math.round(100 * trophyMult),
-      weightKg: Math.round(cfg.trophyBaseWeight * trophyMult),
+      trophyScore: Math.round(adultTrophyScore * sizeFactor),
+      weightKg: Math.max(2, Math.round(adultWeightKg * sizeFactor)),
+      adultWeightKg,
+      adultTrophyScore,
       ...meshPack,
       x: sx,
       y: sy,
       z: sz,
       yaw: Math.random() * Math.PI * 2,
-      health: cfg.baseHealth,
-      maxHealth: cfg.baseHealth,
+      health: cfg.baseHealth * sizeFactor,
+      maxHealth: cfg.baseHealth * sizeFactor,
       bleedRate: 0,
       woundLethality: 'non_lethal',
       bleedTimeRemaining: 0,
@@ -2401,6 +2536,14 @@ export class FaunaManager {
       thirst: 40 + Math.random() * 55,
       hunger: 45 + Math.random() * 50,
       stamina: 50 + Math.random() * 50,
+      breedNeed: isBaby ? 100 : 50 + Math.random() * 50,
+      breedCooldown: isBaby ? 60 : Math.random() * 25,
+      breedPartnerId: null,
+      breedTimer: 0,
+      heartSpawnTimer: 0,
+      isBaby,
+      growthProgress,
+      motherId: options?.motherId ?? null,
       vocalTimer: 8 + Math.random() * 18,
       stepAudioTimer: 0.5 + Math.random() * 0.5,
       deathAnimProgress: 0,
@@ -2763,6 +2906,7 @@ export class FaunaManager {
 
     // Dynamically replenish reserve from far-away spawners based on current population cap
     this.tryDynamicSpawnerTick(frameDt, playerPos);
+    this.updateHeartParticles(frameDt);
 
     const rainSightMod =
       weather === 'heavy_rain' ? 0.58 : weather === 'rain' ? 0.72 : weather === 'mist' ? 0.82 : 1.0;
@@ -3177,7 +3321,7 @@ export class FaunaManager {
         }
       }
 
-      // 2.5 Internal Needs Update (Thirst drains fastest > Hunger > Stamina/Tiredness)
+      // 2.5 Internal Needs Update (Thirst > Hunger > Stamina > Breeding Urge)
       const exertion =
         a.activity === 'flee' || a.activity === 'stalk'
           ? { thirst: 1.4, hunger: 1.25, stamina: 2.1 }
@@ -3205,6 +3349,105 @@ export class FaunaManager {
         a.stamina = Math.max(0, a.stamina - dt * 0.5 * exertion.stamina);
       }
 
+      // Baby growth: smoothly scales from newborn (0.48x) to full adult (1.0x)
+      if (a.isBaby) {
+        a.growthProgress = Math.min(1, a.growthProgress + dt / BABY_GROWTH_SEC);
+        const curScale = THREE.MathUtils.lerp(BABY_MIN_SCALE, 1.0, a.growthProgress);
+        a.root.scale.setScalar(a.config.scale * curScale);
+        const prevMax = a.maxHealth;
+        a.maxHealth = a.config.baseHealth * curScale;
+        if (a.maxHealth > prevMax && a.bleedTimeRemaining <= 0) {
+          a.health = Math.min(a.maxHealth, a.health + (a.maxHealth - prevMax));
+        }
+        a.weightKg = Math.max(2, Math.round(a.adultWeightKg * curScale));
+        a.trophyScore = Math.round(a.adultTrophyScore * curScale);
+        if (a.growthProgress >= 1) {
+          a.isBaby = false;
+          a.motherId = null;
+          a.breedNeed = 85;
+          a.breedCooldown = 30;
+          if (distToPlayer < 120) {
+            onPredatorKillBanner(`Ecosystem Event: A young ${a.config.name} is now full grown!`);
+          }
+        }
+      } else {
+        // Adult breeding urge meter slowly ticks down like hunger/thirst
+        if (a.breedCooldown > 0) a.breedCooldown = Math.max(0, a.breedCooldown - dt);
+        if (a.breedCooldown <= 0 && a.activity !== 'breed') {
+          a.breedNeed = Math.max(0, a.breedNeed - dt * 0.28);
+        }
+      }
+
+      // Active mating timer & floating heart particles for female paired with male
+      if (a.breedPartnerId) {
+        const partner = this.getById(a.breedPartnerId);
+        const stillValid =
+          partner &&
+          partner.activity !== 'dead' &&
+          !partner.harvested &&
+          !partner.isBaby &&
+          a.activity === 'breed' &&
+          partner.activity === 'breed' &&
+          Math.hypot(partner.x - a.x, partner.z - a.z) < 8.5;
+        if (!stillValid) {
+          a.breedPartnerId = null;
+          a.breedTimer = 0;
+        } else {
+          // Gently face each other while mating
+          a.yaw = Math.atan2(partner.x - a.x, partner.z - a.z);
+          if (!a.isMale) {
+            a.breedTimer += dt;
+            a.heartSpawnTimer -= dt;
+            if (a.heartSpawnTimer <= 0 && distToPlayer < 160) {
+              a.heartSpawnTimer = 0.65;
+              const mx = (a.x + partner.x) * 0.5;
+              const mz = (a.z + partner.z) * 0.5;
+              const my = Math.max(a.y, partner.y) + a.config.scale * 1.45;
+              this.spawnHeartParticle(mx, my, mz);
+            }
+            if (a.breedTimer >= BREED_DURATION_SEC) {
+              // Spawn newborn baby right beside mom (if under global animal cap!)
+              if (this.getLivingCount() < this.maxActiveAnimals) {
+                const ang = Math.random() * Math.PI * 2;
+                const bx = THREE.MathUtils.clamp(
+                  a.x + Math.cos(ang) * 1.8,
+                  -PLAYABLE_LIMIT + 30,
+                  PLAYABLE_LIMIT - 30
+                );
+                const bz = THREE.MathUtils.clamp(
+                  a.z + Math.sin(ang) * 1.8,
+                  -PLAYABLE_LIMIT + 30,
+                  PLAYABLE_LIMIT - 30
+                );
+                this.spawnAnimal(a.speciesId, Math.floor(Math.random() * 100), {
+                  exactPos: { x: bx, z: bz },
+                  isBaby: true,
+                  motherId: a.id,
+                });
+                if (distToPlayer < 150) {
+                  onPredatorKillBanner(`Ecosystem Event: A newborn ${a.config.name} was born!`);
+                }
+              }
+              a.breedNeed = 100;
+              a.breedCooldown = 120;
+              a.breedTimer = 0;
+              a.breedPartnerId = null;
+              a.lastBehaviorPhase = 'breed';
+              a.plannedPhase = null;
+              a.stateTimer = 2.0;
+
+              partner.breedNeed = 100;
+              partner.breedCooldown = 120;
+              partner.breedTimer = 0;
+              partner.breedPartnerId = null;
+              partner.lastBehaviorPhase = 'breed';
+              partner.plannedPhase = null;
+              partner.stateTimer = 2.0;
+            }
+          }
+        }
+      }
+
       // 3. Time-Cycle & Species-Specific Non-Repeating Zone Wander (Rest -> Water -> Feed -> Breed -> Sleep)
       const currentGroundH = getTerrainHeight(a.x, a.z);
       const inWater = currentGroundH < WATER_LEVEL - 0.15;
@@ -3223,6 +3466,28 @@ export class FaunaManager {
           a.activity === 'breed'
         ) {
           a.activity = 'travel';
+        }
+      } else if (a.isBaby && a.motherId && a.activity !== 'flee') {
+        // Baby clings closely to mom until full grown (runs with her if she flees!)
+        const mom = this.getById(a.motherId);
+        if (!mom || mom.activity === 'dead' || mom.harvested) {
+          a.motherId = null;
+        } else {
+          const dMom = Math.hypot(mom.x - a.x, mom.z - a.z);
+          if (mom.activity === 'flee' && dMom > 2.2) {
+            a.activity = 'flee';
+            a.targetX = mom.x - Math.sin(mom.yaw) * 2.1;
+            a.targetZ = mom.z - Math.cos(mom.yaw) * 2.1;
+            a.stateTimer = 0.6;
+          } else if (dMom > 3.6) {
+            a.activity = 'travel';
+            a.targetX = mom.x - Math.sin(mom.yaw) * 2.2;
+            a.targetZ = mom.z - Math.cos(mom.yaw) * 2.2;
+            a.stateTimer = 0.8;
+          } else if (a.stateTimer <= 0) {
+            a.activity = mom.activity === 'sleep' ? 'sleep' : mom.activity === 'eat' ? 'eat' : 'rest';
+            a.stateTimer = 2.0 + Math.random() * 2.0;
+          }
         }
       } else {
         a.waterPanicTimer = 0;
@@ -3245,40 +3510,55 @@ export class FaunaManager {
           }
 
           if (!a.plannedPhase) {
-            // Strictly exclude the previous behavior phase so never Water->Water, Feed->Feed, etc.
-            const nonRepeat = ALL_BEHAVIOR_PHASES.filter(
-              (p) => p !== a.lastBehaviorPhase
-            );
-            const preferredList =
-              a.lastBehaviorPhase
-                ? (timing.preferredNext[a.lastBehaviorPhase] ?? []).filter(
-                    (p) => p !== a.lastBehaviorPhase
-                  )
-                : [];
-
-            // Drive next zone choice using internal needs (Thirst > Hunger > Stamina) while never repeating last phase
-            const needCandidates = (
-              [
-                { phase: 'drink', value: a.thirst },
-                { phase: 'eat', value: a.hunger },
-                { phase: 'sleep', value: a.stamina },
-              ] as { phase: BehaviorPhase; value: number }[]
-            )
-              .filter((c) => c.phase !== a.lastBehaviorPhase)
-              .sort((c1, c2) => c1.value - c2.value);
-
-            let picked: BehaviorPhase;
-            if (needCandidates.length > 0 && needCandidates[0].value < 52) {
-              picked = needCandidates[0].phase;
-            } else if (scheduled !== a.lastBehaviorPhase && Math.random() < 0.35) {
-              picked = scheduled;
-            } else if (preferredList.length > 0 && Math.random() < 0.65) {
-              picked =
-                preferredList[Math.floor(Math.random() * preferredList.length)];
+            // Females with low breedNeed actively prioritize seeking an adult male counterpart!
+            if (
+              !a.isBaby &&
+              !a.isMale &&
+              a.breedCooldown <= 0 &&
+              a.breedNeed <= 25 &&
+              a.thirst > 22 &&
+              a.hunger > 22
+            ) {
+              a.plannedPhase = 'breed';
             } else {
-              picked = nonRepeat[Math.floor(Math.random() * nonRepeat.length)];
+              // Strictly exclude the previous behavior phase so never Water->Water, Feed->Feed, etc.
+              const nonRepeat = ALL_BEHAVIOR_PHASES.filter(
+                (p) => p !== a.lastBehaviorPhase && !(p === 'breed' && (a.isBaby || a.breedCooldown > 0))
+              );
+              const preferredList =
+                a.lastBehaviorPhase
+                  ? (timing.preferredNext[a.lastBehaviorPhase] ?? []).filter(
+                      (p) => p !== a.lastBehaviorPhase && !(p === 'breed' && (a.isBaby || a.breedCooldown > 0))
+                    )
+                  : [];
+
+              // Drive next zone choice using internal needs (Thirst > Hunger > Stamina > Breed)
+              const needCandidates = (
+                [
+                  { phase: 'drink', value: a.thirst },
+                  { phase: 'eat', value: a.hunger },
+                  { phase: 'sleep', value: a.stamina },
+                  ...(!a.isBaby && a.breedCooldown <= 0
+                    ? [{ phase: 'breed' as BehaviorPhase, value: a.breedNeed }]
+                    : []),
+                ] as { phase: BehaviorPhase; value: number }[]
+              )
+                .filter((c) => c.phase !== a.lastBehaviorPhase)
+                .sort((c1, c2) => c1.value - c2.value);
+
+              let picked: BehaviorPhase;
+              if (needCandidates.length > 0 && needCandidates[0].value < 52) {
+                picked = needCandidates[0].phase;
+              } else if (scheduled !== a.lastBehaviorPhase && !(scheduled === 'breed' && (a.isBaby || a.breedCooldown > 0)) && Math.random() < 0.35) {
+                picked = scheduled;
+              } else if (preferredList.length > 0 && Math.random() < 0.65) {
+                picked =
+                  preferredList[Math.floor(Math.random() * preferredList.length)];
+              } else {
+                picked = nonRepeat[Math.floor(Math.random() * nonRepeat.length)] ?? 'eat';
+              }
+              a.plannedPhase = picked;
             }
-            a.plannedPhase = picked;
           }
 
           const desired = a.plannedPhase;
@@ -3288,12 +3568,15 @@ export class FaunaManager {
             timing.travelMin + Math.random() * (timing.travelMax - timing.travelMin);
 
           if (desired === 'breed') {
-            // Seek other live pack members of the SAME species (preferring opposite sex if present)
+            // Adults seek an opposite-sex adult counterpart of the SAME species
             const mates = this.animals.filter(
               (o) =>
                 o.id !== a.id &&
                 o.speciesId === a.speciesId &&
+                !o.isBaby &&
+                o.breedCooldown <= 0 &&
                 o.activity !== 'dead' &&
+                o.activity !== 'flee' &&
                 !o.harvested &&
                 !o.isSwimming
             );
@@ -3306,28 +3589,36 @@ export class FaunaManager {
             );
             const targetMate = packPool[0];
 
-            if (targetMate) {
+            if (targetMate && targetMate.isMale !== a.isMale && !a.isBaby) {
               const dMate = Math.hypot(targetMate.x - a.x, targetMate.z - a.z);
-              if (dMate > 9.5) {
+              if (dMate > 5.8) {
                 a.activity = 'travel';
                 const dryMeet = findNearestDryLand(
-                  targetMate.x + (Math.random() - 0.5) * 6,
-                  targetMate.z + (Math.random() - 0.5) * 6,
+                  targetMate.x + (Math.random() - 0.5) * 3.2,
+                  targetMate.z + (Math.random() - 0.5) * 3.2,
                   0.25
                 );
                 a.targetX = dryMeet.x;
                 a.targetZ = dryMeet.z;
-                a.stateTimer = travelDur;
+                a.stateTimer = Math.min(travelDur, 8);
               } else {
+                // Close enough — initiate synchronized breed mode with floating hearts!
                 a.activity = 'breed';
-                const dryMingle = findNearestDryLand(
-                  targetMate.x + (Math.random() - 0.5) * 4.5,
-                  targetMate.z + (Math.random() - 0.5) * 4.5,
-                  0.25
-                );
-                a.targetX = dryMingle.x;
-                a.targetZ = dryMingle.z;
-                a.stateTimer = dwellDur;
+                a.targetX = a.x;
+                a.targetZ = a.z;
+                a.stateTimer = BREED_DURATION_SEC + 2.5;
+                a.breedPartnerId = targetMate.id;
+                if (!a.isMale) {
+                  a.breedTimer = 0;
+                  a.heartSpawnTimer = 0.25;
+                }
+                if (!targetMate.breedPartnerId) {
+                  targetMate.activity = 'breed';
+                  targetMate.targetX = targetMate.x;
+                  targetMate.targetZ = targetMate.z;
+                  targetMate.stateTimer = BREED_DURATION_SEC + 2.5;
+                  targetMate.breedPartnerId = a.id;
+                }
                 onSpawnTrack({
                   animalId: a.id,
                   speciesId: a.speciesId,
@@ -3339,10 +3630,22 @@ export class FaunaManager {
                   activity: 'breed',
                 });
               }
+            } else if (targetMate) {
+              const dMate = Math.hypot(targetMate.x - a.x, targetMate.z - a.z);
+              if (dMate > 9.5) {
+                a.activity = 'travel';
+                a.targetX = targetMate.x;
+                a.targetZ = targetMate.z;
+                a.stateTimer = travelDur;
+              } else {
+                a.activity = 'breed';
+                a.stateTimer = dwellDur * 0.6;
+              }
             } else {
-              // No pack member nearby — gather at a quiet clearing then advance to next behavior
-              a.activity = 'breed';
-              a.stateTimer = dwellDur * 0.65;
+              // No adult mate available — linger briefly then advance to next behavior
+              a.activity = 'rest';
+              a.stateTimer = dwellDur * 0.5;
+              a.plannedPhase = null;
             }
           } else {
             const zoneType =

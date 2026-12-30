@@ -2281,6 +2281,41 @@ export function SettingsModal({
             })()}
           </div>
 
+          {/* Camera FOV (all perspectives: on-foot, hover bike, tree stand, chair — PC, phone & tablet) */}
+          <div className="mb-5 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-sm font-bold text-white">Camera FOV</span>
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-xs font-bold text-cyan-300">
+                  {Math.round(settings.cameraFov ?? 72)}°
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onUpdateSettings({ cameraFov: 72 })}
+                  className="rounded bg-slate-800 px-2 py-0.5 text-[10px] text-slate-300 hover:bg-slate-700"
+                >
+                  Reset
+                </button>
+              </div>
+            </div>
+            <input
+              type="range"
+              min={55}
+              max={110}
+              step={1}
+              value={Math.round(settings.cameraFov ?? 72)}
+              onChange={(e) =>
+                onUpdateSettings({ cameraFov: parseInt(e.target.value, 10) })
+              }
+              className="w-full accent-cyan-400 cursor-pointer"
+            />
+            <div className="mt-1 flex justify-between text-[10px] text-slate-500">
+              <span>55° (Narrow)</span>
+              <span>72° (Default)</span>
+              <span>110° (Wide)</span>
+            </div>
+          </div>
+
           {/* Camera Sensitivity */}
           <div className="mb-5 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
             <div className="mb-2 flex items-center justify-between">

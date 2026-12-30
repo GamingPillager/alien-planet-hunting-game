@@ -324,6 +324,7 @@ export class HuntingGameEngine {
     resolutionPreset: 'native',
     renderScale: 1.0,
     cameraSensitivity: 1.0,
+    cameraFov: 72,
     gamepadSensitivity: 1.0,
     crosshairStyle: 'retro_cross',
     scopeReticleStyle: 'ballistic_grid',
@@ -1457,6 +1458,12 @@ export class HuntingGameEngine {
       ) {
         this.settings.renderScale = THREE.MathUtils.clamp(parsed.renderScale, 0.4, 1.0);
       }
+      if (
+        typeof parsed.cameraFov === 'number' &&
+        Number.isFinite(parsed.cameraFov)
+      ) {
+        this.settings.cameraFov = Math.round(THREE.MathUtils.clamp(parsed.cameraFov, 55, 110));
+      }
       if (typeof parsed.showFps === 'boolean') {
         this.settings.showFps = parsed.showFps;
       }
@@ -1583,6 +1590,14 @@ export class HuntingGameEngine {
     }
     if (typeof next.showFps === 'boolean') {
       this.settings.showFps = next.showFps;
+    }
+    if (typeof next.cameraFov === 'number' && Number.isFinite(next.cameraFov)) {
+      const clampedFov = Math.round(THREE.MathUtils.clamp(next.cameraFov, 55, 110));
+      this.settings.cameraFov = clampedFov;
+      if (!this.isAiming) {
+        this.camera.fov = clampedFov;
+        this.camera.updateProjectionMatrix();
+      }
     }
     if (
       next.inputDeviceMode === 'auto' ||
@@ -4185,7 +4200,7 @@ export class HuntingGameEngine {
       const throttleIn =
         (this.keys.has(kb.moveForward) ? 1 : 0) -
         (this.keys.has(kb.moveBack) ? 1 : 0) +
-        (Math.abs(this.gamepadMoveY) > 0.1 ? this.gamepadMoveY : 0) +
+        (Math.abs(this.gamepadMoveY) > 0.1 ? this.gamepadMoveY : 0) -
         (Math.abs(this.touchMoveY) > 0.1 ? this.touchMoveY : 0);
       const steerIn =
         (this.keys.has(kb.moveLeft) ? 1 : 0) -
@@ -4215,6 +4230,17 @@ export class HuntingGameEngine {
       const turnAmt = steerIn * steerRate * dt;
       this.bikeYaw += turnAmt;
       this.yaw += turnAmt;
+
+      // Gently re-center camera behind handlebars when riding forward
+      if (this.bikeSpeed > 1.2) {
+        const yawDiff = Math.atan2(
+          Math.sin(this.bikeYaw - this.yaw),
+          Math.cos(this.bikeYaw - this.yaw)
+        );
+        const alignRate = Math.min(2.4, 0.75 + this.bikeSpeed / 20);
+        this.yaw += yawDiff * Math.min(1, dt * alignRate);
+        this.pitch = THREE.MathUtils.lerp(this.pitch, -0.06, Math.min(1, dt * 1.1));
+      }
 
       let nextX = this.bikeX - Math.sin(this.bikeYaw) * this.bikeSpeed * dt;
       let nextZ = this.bikeZ - Math.cos(this.bikeYaw) * this.bikeSpeed * dt;
@@ -4723,14 +4749,17 @@ export class HuntingGameEngine {
           this.weaponAttachments[this.activeWeaponId]
         )
       : null;
+    const baseFov = THREE.MathUtils.clamp(this.settings.cameraFov ?? 72, 55, 110);
     const targetFov =
       this.isAiming && eff
         ? eff.hasScopeOverlay &&
           eff.adsFovHigh !== null &&
           this.scopeZoomHigh
           ? eff.adsFovHigh
-          : eff.adsFov
-        : 72;
+          : eff.hasScopeOverlay
+            ? eff.adsFov
+            : Math.min(eff.adsFov, baseFov)
+        : baseFov;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, dt * 12));
       this.camera.updateProjectionMatrix();

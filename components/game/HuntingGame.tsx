@@ -245,6 +245,15 @@ export function HuntingGame() {
 
     // Switch live based on actual user input method (KBM vs Touch vs Gamepad)
     let lastTouchMs = 0;
+    const isCoarseTouchOnly =
+      typeof window !== 'undefined' &&
+      Boolean(window.matchMedia?.('(pointer: coarse) and (hover: none)').matches);
+    const isSyntheticTouchMouse = (e: MouseEvent): boolean => {
+      const cap = (e as MouseEvent & { sourceCapabilities?: { firesTouchEvents?: boolean } })
+        .sourceCapabilities;
+      if (cap?.firesTouchEvents) return true;
+      return Date.now() - lastTouchMs < 2500;
+    };
     const onTouch = () => {
       lastTouchMs = Date.now();
       setActiveInput((prev) => (prev === 'touch' ? prev : 'touch'));
@@ -253,13 +262,13 @@ export function HuntingGame() {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       setActiveInput((prev) => (prev === 'kbm' ? prev : 'kbm'));
     };
-    const onMouseDown = () => {
-      // Ignore synthetic mouse events emitted right after a finger tap
-      if (Date.now() - lastTouchMs < 600) return;
+    const onMouseDown = (e: MouseEvent) => {
+      // Ignore synthetic mouse events emitted by mobile browsers & stay touch on pure phones/tablets
+      if (isCoarseTouchOnly || isSyntheticTouchMouse(e)) return;
       setActiveInput((prev) => (prev === 'kbm' ? prev : 'kbm'));
     };
     const onMouseMove = (e: MouseEvent) => {
-      if (Date.now() - lastTouchMs < 600) return;
+      if (isCoarseTouchOnly || isSyntheticTouchMouse(e)) return;
       if (Math.abs(e.movementX) + Math.abs(e.movementY) < 4) return;
       setActiveInput((prev) => (prev === 'kbm' ? prev : 'kbm'));
     };
@@ -284,13 +293,18 @@ export function HuntingGame() {
     };
     padTimer = window.setTimeout(checkPad, 120);
 
-    window.addEventListener('touchstart', onTouch, { passive: true });
+    // Use capture phase so MobileControls stopPropagation() still refreshes lastTouchMs!
+    window.addEventListener('touchstart', onTouch, { capture: true, passive: true });
+    window.addEventListener('touchmove', onTouch, { capture: true, passive: true });
+    window.addEventListener('touchend', onTouch, { capture: true, passive: true });
     window.addEventListener('keydown', onKey, { passive: true });
     window.addEventListener('mousedown', onMouseDown, { passive: true });
     window.addEventListener('mousemove', onMouseMove, { passive: true });
     return () => {
       window.clearTimeout(padTimer);
-      window.removeEventListener('touchstart', onTouch);
+      window.removeEventListener('touchstart', onTouch, { capture: true });
+      window.removeEventListener('touchmove', onTouch, { capture: true });
+      window.removeEventListener('touchend', onTouch, { capture: true });
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('mousedown', onMouseDown);
       window.removeEventListener('mousemove', onMouseMove);

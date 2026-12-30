@@ -235,7 +235,7 @@ export function MobileControls({
   return (
     <div
       data-mobile-controls="true"
-      className="pointer-events-none fixed inset-0 z-20 select-none overflow-hidden"
+      className="pointer-events-none fixed inset-0 z-40 select-none overflow-hidden"
     >
       {/* Top-Center Compact Menu & Contextual Chips */}
       <div className="pointer-events-none absolute top-9 left-1/2 flex -translate-x-1/2 items-center gap-1.5">

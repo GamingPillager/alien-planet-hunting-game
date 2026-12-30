@@ -267,6 +267,7 @@ export interface GameSettings {
   /** Fine-grained render resolution scale (0.4..1.0 relative to 1080p target cap) */
   renderScale: number;
   cameraSensitivity: number;
+  cameraFov?: number;
   gamepadSensitivity: number;
   crosshairStyle: CrosshairStyle;
   scopeReticleStyle: ScopeReticleStyle;
