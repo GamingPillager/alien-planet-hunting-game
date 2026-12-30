@@ -22,6 +22,9 @@ yarn-error.log*
 # vercel
 .vercel
 
+# local cross-device save codes store
+/.data/
+
 # typescript
 *.tsbuildinfo
 next-env.d.ts

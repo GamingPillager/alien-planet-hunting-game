@@ -84,6 +84,7 @@ export function ShopModal({
   const ammos = Object.values(AMMO_DEFS);
   const equipment = Object.values(EQUIPMENT_DEFS);
   const attachments = Object.values(ATTACHMENT_DEFS);
+  const [shopTab, setShopTab] = useState<'weapons' | 'ammo' | 'equipment' | 'attachments'>('weapons');
 
   const body = (
     <>
@@ -129,6 +130,37 @@ export function ShopModal({
         </div>
       )}
 
+      {/* Category Tabs */}
+      <div className="mb-4 flex flex-wrap gap-2 border-b border-slate-700/70 pb-3">
+        {[
+          { id: 'weapons' as const, label: 'Weapons', count: weapons.length },
+          { id: 'ammo' as const, label: 'Ammo & Arrows', count: ammos.length },
+          { id: 'equipment' as const, label: 'Equipment', count: equipment.length },
+          { id: 'attachments' as const, label: 'Scopes & Attachments', count: attachments.length },
+        ].map((t) => {
+          const active = shopTab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setShopTab(t.id)}
+              className={`flex items-center gap-2 rounded-lg border px-3.5 py-1.5 font-mono text-xs font-bold uppercase tracking-wider transition ${
+                active
+                  ? 'border-cyan-300 bg-cyan-500/25 text-white shadow-[0_0_14px_rgba(34,211,238,0.22)]'
+                  : 'border-slate-700 bg-slate-900/65 text-slate-300 hover:border-slate-500 hover:text-white'
+              }`}
+            >
+              <span>{t.label}</span>
+              <span className="rounded bg-slate-950/70 px-1.5 py-px text-[10px] text-cyan-300">
+                {t.count}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+        {shopTab === 'weapons' && (
+          <>
         <h3 className="mb-2.5 flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-cyan-200/80">
           <span className="h-1.5 w-1.5 rounded-full bg-cyan-400" />
           Weapons
@@ -219,7 +251,11 @@ export function ShopModal({
             );
           })}
         </div>
+          </>
+        )}
 
+        {shopTab === 'ammo' && (
+          <>
         <h3 className="mb-2.5 flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-cyan-200/80">
           <span className="h-1.5 w-1.5 rounded-full bg-cyan-400" />
           Ammunition & Arrows
@@ -250,7 +286,11 @@ export function ShopModal({
             </div>
           ))}
         </div>
+          </>
+        )}
 
+        {shopTab === 'equipment' && (
+          <>
         <h3 className="mb-2.5 flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-cyan-200/80">
           <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
           Hunting Equipment & Stands
@@ -305,8 +345,12 @@ export function ShopModal({
             );
           })}
         </div>
+          </>
+        )}
 
-        <h3 className="mb-2.5 mt-6 flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-cyan-200/80">
+        {shopTab === 'attachments' && (
+          <>
+        <h3 className="mb-2.5 flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-cyan-200/80">
           <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
           Weapon Attachments (Scopes, Barrels &amp; Magazines)
         </h3>
@@ -359,6 +403,8 @@ export function ShopModal({
             );
           })}
         </div>
+          </>
+        )}
     </>
   );
 
@@ -1186,47 +1232,110 @@ export function InventoryModal({
                 const deployed = eq.id === 'tree_stand' ? hud.deployedStandCount : 0;
                 const equipped = hud.equippedEquipment[eq.id];
                 const isSelected = selectedForSlot === eq.id;
+                const isClothing = eq.category === 'stealth';
                 return (
                   <div
                     key={eq.id}
-                    draggable
-                    onDragStart={(e) => startDragItem(e, eq.id)}
-                    onDragEnd={endDrag}
-                    onDoubleClick={(e) => handleCardDoubleClick(e, eq.id)}
-                    className={`flex cursor-grab items-center justify-between gap-2.5 rounded-lg border p-2.5 transition active:cursor-grabbing ${
-                      isSelected
+                    draggable={!isClothing}
+                    onDragStart={isClothing ? undefined : (e) => startDragItem(e, eq.id)}
+                    onDragEnd={isClothing ? undefined : endDrag}
+                    onClick={isClothing && count > 0 ? () => onToggleEquipment(eq.id) : undefined}
+                    onDoubleClick={
+                      isClothing ? undefined : (e) => handleCardDoubleClick(e, eq.id)
+                    }
+                    title={
+                      isClothing
+                        ? equipped
+                          ? 'Click to toggle OFF (1 clothing item active at a time)'
+                          : 'Click to toggle ON (1 clothing item active at a time)'
+                        : undefined
+                    }
+                    className={`group flex items-center justify-between gap-2.5 rounded-lg border p-2.5 transition ${
+                      isClothing
+                        ? 'cursor-pointer'
+                        : 'cursor-grab active:cursor-grabbing'
+                    } ${
+                      isSelected && !isClothing
                         ? 'border-amber-300 bg-amber-950/35'
                         : equipped
-                          ? 'border-emerald-400/75 bg-emerald-950/25'
+                          ? 'border-emerald-400/75 bg-emerald-950/25 hover:border-emerald-300'
                           : 'border-slate-700/80 bg-slate-900/75 hover:border-cyan-400/60'
                     }`}
                   >
                     <div className="flex min-w-0 items-center gap-2.5">
-                      <div className="flex h-10 w-16 shrink-0 items-center justify-center rounded border border-slate-800 bg-slate-950/80">
+                      <div className="relative flex h-10 w-16 shrink-0 items-center justify-center overflow-hidden rounded border border-slate-800 bg-slate-950/80">
                         <EquipmentIllustration eqId={eq.id} className="h-8 w-8" />
+                        {isClothing && count > 0 && (
+                          <div
+                            className={`absolute inset-0 flex flex-col items-center justify-center opacity-0 backdrop-blur-[1px] transition-opacity duration-150 group-hover:opacity-100 ${
+                              equipped
+                                ? 'bg-rose-950/75 text-rose-200'
+                                : 'bg-emerald-950/75 text-emerald-200'
+                            }`}
+                          >
+                            <svg
+                              width="16"
+                              height="16"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2.5"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            >
+                              <path d="M12 2v10" />
+                              <path d="M18.4 6.6a9 9 0 1 1-12.77.04" />
+                            </svg>
+                            <span className="font-mono text-[8px] font-bold uppercase tracking-wider">
+                              {equipped ? 'OFF' : 'ON'}
+                            </span>
+                          </div>
+                        )}
                       </div>
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="truncate text-xs font-bold text-white">{eq.name}</span>
-                          {renderSlotBadge(eq.id)}
+                          {!isClothing && renderSlotBadge(eq.id)}
+                          {isClothing && (
+                            <span
+                              className={`rounded px-1.5 py-px font-mono text-[9px] font-bold uppercase ${
+                                equipped
+                                  ? 'bg-emerald-500/25 text-emerald-300'
+                                  : 'bg-slate-800 text-slate-400'
+                              }`}
+                            >
+                              {equipped ? '● ON' : '○ OFF'}
+                            </span>
+                          )}
                         </div>
                         <div className="truncate text-[10px] text-slate-400">
-                          In Bag: {count}
-                          {eq.id === 'tree_stand' && ` • Deployed on Stalks: ${deployed}`}
+                          {isClothing
+                            ? 'Clothing Toggle (1 active max)'
+                            : `In Bag: ${count}${eq.id === 'tree_stand' ? ` • Deployed on Stalks: ${deployed}` : ''}`}
                         </div>
                       </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
                       {count > 0 && (
                         <button
-                          onClick={() => onToggleEquipment(eq.id)}
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleEquipment(eq.id);
+                          }}
                           className={`rounded-md px-2.5 py-1 text-[10px] font-bold ${
                             equipped
                               ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
                               : 'bg-slate-800 text-emerald-200 hover:bg-slate-700'
                           }`}
                         >
-                          {equipped ? 'Unequip' : 'Equip'}
+                          {isClothing
+                            ? equipped
+                              ? 'Turn Off'
+                              : 'Turn On'
+                            : equipped
+                              ? 'Unequip'
+                              : 'Equip'}
                         </button>
                       )}
                       {eq.id === 'tree_stand' && deployed > 0 && (
@@ -1949,6 +2058,80 @@ export function SettingsModal({
                 {isFullscreen ? 'Switch to Windowed' : 'Switch to Fullscreen'}
               </button>
             </div>
+          </div>
+
+          {/* Measurement Units Toggle (Metric vs Imperial) */}
+          <div className="mb-5 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+            <div className="mb-2 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-white">Measurement Units</h3>
+                <p className="text-[11px] text-slate-400">
+                  Switch distances, weights, and projectile velocities between Metric and Imperial.
+                </p>
+              </div>
+              <span className="rounded border border-cyan-400/40 bg-cyan-950/40 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-cyan-200">
+                {(settings.measurementSystem ?? 'metric') === 'metric' ? 'Metric' : 'Imperial'}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ measurementSystem: 'metric' })}
+                className={`rounded-xl border p-3 text-left transition ${
+                  (settings.measurementSystem ?? 'metric') === 'metric'
+                    ? 'border-cyan-300 bg-cyan-950/50 text-white shadow-[0_0_14px_rgba(34,211,238,0.2)]'
+                    : 'border-slate-700 bg-slate-900/60 text-slate-300 hover:border-slate-500'
+                }`}
+              >
+                <div className="text-xs font-extrabold">Metric (SI)</div>
+                <div className="mt-0.5 font-mono text-[10px] text-slate-400">
+                  m • km • kg • m/s • km/h
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ measurementSystem: 'imperial' })}
+                className={`rounded-xl border p-3 text-left transition ${
+                  settings.measurementSystem === 'imperial'
+                    ? 'border-cyan-300 bg-cyan-950/50 text-white shadow-[0_0_14px_rgba(34,211,238,0.2)]'
+                    : 'border-slate-700 bg-slate-900/60 text-slate-300 hover:border-slate-500'
+                }`}
+              >
+                <div className="text-xs font-extrabold">Imperial (US)</div>
+                <div className="mt-0.5 font-mono text-[10px] text-slate-400">
+                  yd • mi • lb • fps • mph
+                </div>
+              </button>
+            </div>
+          </div>
+
+          {/* Show FPS Toggle */}
+          <div className="mb-5 flex items-center justify-between gap-4 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+            <div>
+              <h3 className="text-sm font-bold text-white">Show FPS Counter</h3>
+              <p className="text-[11px] text-slate-400">
+                Display a live frames-per-second telemetry readout in the top-left HUD.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={Boolean(settings.showFps)}
+              onClick={() => onUpdateSettings({ showFps: !settings.showFps })}
+              className={`relative h-7 w-13 shrink-0 rounded-full border transition ${
+                settings.showFps
+                  ? 'border-cyan-300 bg-cyan-500/30 shadow-[0_0_12px_rgba(34,211,238,0.28)]'
+                  : 'border-slate-700 bg-slate-900'
+              }`}
+            >
+              <span
+                className={`absolute top-0.5 h-5.5 w-5.5 rounded-full transition-all ${
+                  settings.showFps
+                    ? 'left-[26px] bg-cyan-300'
+                    : 'left-0.5 bg-slate-400'
+                }`}
+              />
+            </button>
           </div>
 
           {/* Resolution Scale (1080p target cap + fine-grained slider for mobile tuning) */}

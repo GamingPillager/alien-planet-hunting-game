@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeStaticSubtreeByMaterial } from './meshMerge';
 import {
   ANIMAL_VISIBLE_DISTANCE,
   OUTPOST_POS,
@@ -140,12 +141,13 @@ function getOrganicTexture(speciesId: SpeciesId): THREE.CanvasTexture {
   }
   let tex = _mammalFurCache.get(speciesId);
   if (!tex) {
-    tex = createMammalFurTexture(speciesId);
+    tex = createMammalFurTexture(speciesId === 'veilwing' ? 'voidhare' : speciesId);
     _mammalFurCache.set(speciesId, tex);
   }
   return tex;
 }
 
+const organicMatCache = new Map<string, THREE.MeshStandardMaterial>();
 function makeOrganicMat(
   color: number,
   emissive = 0x000000,
@@ -155,18 +157,33 @@ function makeOrganicMat(
   bumpScale = 0.018
 ): THREE.MeshStandardMaterial {
   const isGlowing = emissive !== 0 && emissiveIntensity > 0;
-  return new THREE.MeshStandardMaterial({
+  const key = `${color}|${isGlowing ? emissive : color}|${isGlowing ? emissiveIntensity.toFixed(2) : '0.10'}|${surfaceMap ? Math.max(roughness, 0.58).toFixed(2) : roughness.toFixed(2)}|${surfaceMap ? surfaceMap.uuid : 'none'}|${surfaceMap ? bumpScale.toFixed(3) : '0'}`;
+  const cached = organicMatCache.get(key);
+  if (cached) return cached;
+  const params: THREE.MeshStandardMaterialParameters = {
     color,
-    map: surfaceMap ?? undefined,
-    bumpMap: surfaceMap ?? undefined,
-    bumpScale: surfaceMap ? bumpScale : 0,
     emissive: isGlowing ? emissive : color,
     emissiveIntensity: isGlowing ? emissiveIntensity : 0.1,
     roughness: surfaceMap ? Math.max(roughness, 0.58) : roughness,
     metalness: surfaceMap ? 0.08 : 0.06,
     flatShading: false,
     side: THREE.DoubleSide,
-  });
+  };
+  if (surfaceMap) {
+    params.map = surfaceMap;
+    params.bumpMap = surfaceMap;
+    params.bumpScale = bumpScale;
+  }
+  const mat = new THREE.MeshStandardMaterial(params);
+  organicMatCache.set(key, mat);
+  return mat;
+}
+
+/**
+ * Collapses static sub-meshes inside rigid bone/limb groups using the shared recursive merger.
+ */
+function mergeDirectStaticMeshes(group: THREE.Object3D, skipSet?: Set<THREE.Object3D>): void {
+  mergeStaticSubtreeByMaterial(group, skipSet);
 }
 
 function makeHitboxMat(organ: VitalOrgan): THREE.MeshBasicMaterial {
@@ -338,6 +355,7 @@ export function buildAnimalMesh(
   ): THREE.Mesh => {
     const m = new THREE.Mesh(geo, makeHitboxMat(organ));
     m.position.set(pos[0], pos[1], pos[2]);
+    m.layers.set(1); // Physics-only layer: skipped by camera rendering (~700+ wasted draw calls/frame), raycasted by BallisticsSystem
     m.userData = { animalId: id, vitalOrgan: organ, ...(extraData ?? {}) };
     parent.add(m);
     vitalMeshes.push({ mesh: m, organ });
@@ -1590,16 +1608,16 @@ export function buildAnimalMesh(
     [0, skullY, skullZ]
   );
 
-  // Cervical spine / major neck vessels along curved neck (Very-Lethal)
+  // Cervical spine / major neck vessels strictly along the upper neck (never dipping into the chest/heart!)
   const neckMid = new THREE.Vector3(
     0,
-    headTip.y * 0.48,
-    headTip.z * 0.48
+    headTip.y * 0.56,
+    headTip.z * 0.56
   );
-  const neckSegLen = Math.max(0.22, headTip.length() * 0.85);
+  const neckSegLen = Math.max(0.16, headTip.length() * 0.56);
   const neckBoneMesh = addHitbox(
     headGroup,
-    new THREE.CapsuleGeometry(0.115, neckSegLen, 4, 6),
+    new THREE.CapsuleGeometry(0.062, neckSegLen, 4, 6),
     'neck',
     [neckMid.x, neckMid.y, neckMid.z]
   );
@@ -1615,18 +1633,23 @@ export function buildAnimalMesh(
   // - Intestines: directly behind the stomach
   const frontShoulderZ =
     speciesId === 'voidhare'
-      ? 0.4
+      ? 0.22
       : speciesId === 'miredrake'
         ? 0.62
         : 0.5;
   const lungCenterZ = frontShoulderZ - 0.04;
   const heartFrontHalf =
     speciesId === 'voidhare' || speciesId === 'sporewalker' || speciesId === 'miredrake';
-  const heartZ = heartFrontHalf ? lungCenterZ + 0.1 : lungCenterZ - 0.1;
+  const heartZ =
+    speciesId === 'voidhare'
+      ? lungCenterZ + 0.03
+      : heartFrontHalf
+        ? lungCenterZ + 0.1
+        : lungCenterZ - 0.1;
 
   // Separate Left & Right Lungs between shoulder blades / forelegs
   for (const side of [-1, 1] as const) {
-    const lungGeo = new THREE.SphereGeometry(0.19, 8, 6);
+    const lungGeo = new THREE.SphereGeometry(speciesId === 'voidhare' ? 0.14 : 0.19, 8, 6);
     lungGeo.scale(0.82, 0.96, 1.38);
     addHitbox(
       bodyGroup,
@@ -1635,6 +1658,280 @@ export function buildAnimalMesh(
       [side * 0.145 * torsoW, torsoY + 0.04, lungCenterZ],
       { lungSide: side < 0 ? 'left' : 'right' }
     );
+  }
+
+  // Veil-Wing custom sculpted avian/manta visual model matching user's concept art 1:1
+  // (hides generic quadruped meshes while preserving all anatomical vital hitboxes for X-Ray & ballistics!)
+  if (speciesId === 'veilwing') {
+    bodyGroup.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh && !obj.userData.hitbox && !obj.userData.organ) {
+        obj.visible = false;
+      }
+    });
+
+    // Procedural speckled indigo-to-cyan feathered crown/back texture
+    const crownCanvas = document.createElement('canvas');
+    crownCanvas.width = 256;
+    crownCanvas.height = 256;
+    const cCtx = crownCanvas.getContext('2d')!;
+    const cGrad = cCtx.createLinearGradient(0, 0, 0, 256);
+    cGrad.addColorStop(0, '#1d2d6b');
+    cGrad.addColorStop(0.55, '#263a82');
+    cGrad.addColorStop(1, '#31549c');
+    cCtx.fillStyle = cGrad;
+    cCtx.fillRect(0, 0, 256, 256);
+    let cs = 91;
+    const cr = () => {
+      cs = (cs * 16807) % 2147483647;
+      return (cs - 1) / 2147483646;
+    };
+    for (let i = 0; i < 140; i++) {
+      cCtx.fillStyle = i % 3 === 0 ? '#7bf4ff' : i % 3 === 1 ? '#c084fc' : '#e0faff';
+      cCtx.globalAlpha = 0.55 + cr() * 0.4;
+      cCtx.beginPath();
+      cCtx.arc(cr() * 256, cr() * 256, 1.8 + cr() * 3.2, 0, Math.PI * 2);
+      cCtx.fill();
+    }
+    cCtx.globalAlpha = 1;
+    const crownTex = new THREE.CanvasTexture(crownCanvas);
+
+    // Procedural translucent teal-to-violet scalloped membrane wing texture with bioluminescent spots
+    const wCanvas = document.createElement('canvas');
+    wCanvas.width = 256;
+    wCanvas.height = 256;
+    const wCtx = wCanvas.getContext('2d')!;
+    const wGrad = wCtx.createLinearGradient(0, 256, 256, 0);
+    wGrad.addColorStop(0, '#186a8c');
+    wGrad.addColorStop(0.45, '#22b3d8');
+    wGrad.addColorStop(0.78, '#6a4dc9');
+    wGrad.addColorStop(1, '#b85ee6');
+    wCtx.fillStyle = wGrad;
+    wCtx.fillRect(0, 0, 256, 256);
+    // Delicate radial membrane veins
+    wCtx.strokeStyle = 'rgba(130, 240, 255, 0.35)';
+    wCtx.lineWidth = 3;
+    for (let v = 0; v < 6; v++) {
+      wCtx.beginPath();
+      wCtx.moveTo(0, 230);
+      wCtx.quadraticCurveTo(95, 190 - v * 28, 250, 210 - v * 36);
+      wCtx.stroke();
+    }
+    // Luminous leading-edge cyan dot trail
+    for (let d = 0; d < 12; d++) {
+      const t = d / 11;
+      wCtx.fillStyle = d % 2 === 0 ? '#9ef8ff' : '#e879f9';
+      wCtx.beginPath();
+      wCtx.arc(28 + t * 204, 195 - t * 145, 5.5 - t * 1.5, 0, Math.PI * 2);
+      wCtx.fill();
+    }
+    // Scattered soft magenta & cyan glowing spots across outer wingtip
+    for (let s = 0; s < 38; s++) {
+      wCtx.fillStyle = s % 2 === 0 ? '#e879f9' : '#67e8f9';
+      wCtx.globalAlpha = 0.72;
+      wCtx.beginPath();
+      wCtx.arc(40 + cr() * 205, 18 + cr() * 200, 3 + cr() * 5.2, 0, Math.PI * 2);
+      wCtx.fill();
+    }
+    wCtx.globalAlpha = 1;
+    const wingTex = new THREE.CanvasTexture(wCanvas);
+
+    const vwVisual = new THREE.Group();
+    const bellyMat = new THREE.MeshStandardMaterial({
+      color: 0xdff5ff,
+      emissive: 0x265b73,
+      emissiveIntensity: 0.22,
+      roughness: 0.85,
+    });
+    const backMat = new THREE.MeshStandardMaterial({
+      map: crownTex,
+      emissive: 0x1e2c6b,
+      emissiveIntensity: 0.32,
+      roughness: 0.72,
+    });
+    const wingMat = new THREE.MeshStandardMaterial({
+      map: wingTex,
+      emissive: 0x246b9e,
+      emissiveIntensity: 0.55,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+      roughness: 0.35,
+    });
+    const cyanGlowMat = new THREE.MeshBasicMaterial({ color: 0x7ef7ff });
+    const violetGlowMat = new THREE.MeshBasicMaterial({ color: 0xc084fc });
+    const beakMat = new THREE.MeshStandardMaterial({ color: 0x1c222e, roughness: 0.42, metalness: 0.35 });
+    const eyeIrisMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
+    const eyePupilMat = new THREE.MeshBasicMaterial({ color: 0x0b0e14 });
+    const eyeGlintMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+
+    const cy = torsoY - 0.08;
+
+    // 1. Plump rounded snowy-white/pale-cyan fluffy bird torso
+    const bellyGeo = new THREE.SphereGeometry(0.46, 16, 14);
+    bellyGeo.scale(0.86, 0.92, 1.15);
+    const belly = new THREE.Mesh(bellyGeo, bellyMat);
+    belly.position.set(0, cy, 0.05);
+    belly.castShadow = true;
+    vwVisual.add(belly);
+
+    // Deep sapphire-indigo feathered back mantle & tail base
+    const backGeo = new THREE.SphereGeometry(0.44, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.55);
+    backGeo.scale(0.88, 0.85, 1.18);
+    const back = new THREE.Mesh(backGeo, backMat);
+    back.position.set(0, cy + 0.07, 0.0);
+    back.rotation.x = -0.22;
+    vwVisual.add(back);
+
+    // 3 glowing cyan curved gill-slit markings on each side of the chest
+    for (const side of [-1, 1]) {
+      for (let gi = 0; gi < 3; gi++) {
+        const gill = new THREE.Mesh(
+          new THREE.BoxGeometry(0.018, 0.12 - gi * 0.016, 0.018),
+          cyanGlowMat
+        );
+        gill.position.set(side * (0.37 - gi * 0.02), cy - 0.02, 0.19 - gi * 0.095);
+        gill.rotation.set(0.32, 0, side * -0.28);
+        vwVisual.add(gill);
+      }
+    }
+
+    // 2. Cute rounded head, golden-amber eyes, cyan brows, hooked beak & swept cyan antennae
+    const headBaseY = cy + 0.28;
+    const headBaseZ = 0.4;
+    const headGeo = new THREE.SphereGeometry(0.34, 16, 14);
+    headGeo.scale(1.06, 0.92, 0.98);
+    const vwHead = new THREE.Mesh(headGeo, bellyMat);
+    vwHead.position.set(0, headBaseY, headBaseZ);
+    vwVisual.add(vwHead);
+
+    // Speckled sapphire-indigo crown cap sweeping back from forehead
+    const crownCapGeo = new THREE.SphereGeometry(0.352, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.56);
+    crownCapGeo.scale(1.06, 0.92, 1.0);
+    const crownCap = new THREE.Mesh(crownCapGeo, backMat);
+    crownCap.position.set(0, headBaseY + 0.02, headBaseZ - 0.01);
+    crownCap.rotation.x = 0.28;
+    vwVisual.add(crownCap);
+
+    // Cute dark short hooked beak
+    const beak = new THREE.Mesh(new THREE.ConeGeometry(0.072, 0.145, 8), beakMat);
+    beak.rotation.x = Math.PI * 0.58;
+    beak.position.set(0, headBaseY - 0.04, headBaseZ + 0.34);
+    vwVisual.add(beak);
+
+    // Big expressive golden-amber eyes + pupils + bright specular glints + pale cyan brow arches
+    for (const side of [-1, 1]) {
+      const eyeOuter = new THREE.Mesh(new THREE.SphereGeometry(0.092, 12, 10), eyeIrisMat);
+      eyeOuter.position.set(side * 0.185, headBaseY + 0.045, headBaseZ + 0.24);
+      vwVisual.add(eyeOuter);
+
+      const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.068, 10, 8), eyePupilMat);
+      pupil.position.set(side * 0.195, headBaseY + 0.048, headBaseZ + 0.275);
+      vwVisual.add(pupil);
+
+      const glint = new THREE.Mesh(new THREE.SphereGeometry(0.022, 6, 6), eyeGlintMat);
+      glint.position.set(side * 0.175, headBaseY + 0.08, headBaseZ + 0.325);
+      vwVisual.add(glint);
+
+      const brow = new THREE.Mesh(
+        new THREE.CapsuleGeometry(0.022, 0.2, 4, 8),
+        cyanGlowMat
+      );
+      brow.position.set(side * 0.2, headBaseY + 0.155, headBaseZ + 0.2);
+      brow.rotation.set(0.18, side * -0.42, side * 1.15);
+      vwVisual.add(brow);
+
+      // Sweeping glowing cyan forehead antenna filament with bulbous tip
+      const antCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(side * 0.08, headBaseY + 0.26, headBaseZ + 0.16),
+        new THREE.Vector3(side * 0.16, headBaseY + 0.44, headBaseZ - 0.08),
+        new THREE.Vector3(side * 0.28, headBaseY + 0.48, headBaseZ - 0.36),
+      ]);
+      const ant = new THREE.Mesh(new THREE.TubeGeometry(antCurve, 12, 0.014, 6, false), cyanGlowMat);
+      vwVisual.add(ant);
+      const antTip = new THREE.Mesh(new THREE.SphereGeometry(0.028, 8, 8), cyanGlowMat);
+      antTip.position.set(side * 0.28, headBaseY + 0.48, headBaseZ - 0.36);
+      vwVisual.add(antTip);
+    }
+
+    // 3. Delicate dark 3-toed clutching talons beneath the plump belly
+    for (const side of [-1, 1]) {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.018, 0.22, 6), beakMat);
+      leg.position.set(side * 0.16, cy - 0.44, 0.12);
+      vwVisual.add(leg);
+      for (const ta of [-0.4, 0, 0.4]) {
+        const toe = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.022, 0.14), beakMat);
+        toe.position.set(side * 0.16 + Math.sin(ta) * 0.04, cy - 0.54, 0.16 + Math.cos(ta) * 0.04);
+        toe.rotation.y = ta;
+        toe.rotation.x = 0.25;
+        vwVisual.add(toe);
+      }
+    }
+
+    // 4. Wide scalloped translucent teal-to-violet butterfly/manta wings
+    const makeWing = (side: -1 | 1) => {
+      const wg = new THREE.Group();
+      wg.position.set(side * 0.26, cy + 0.18, 0.06);
+
+      const wShape = new THREE.Shape();
+      wShape.moveTo(0, 0.26);
+      wShape.quadraticCurveTo(side * 0.65, 0.58, side * 1.48, 0.42);
+      wShape.quadraticCurveTo(side * 1.25, -0.02, side * 0.92, -0.22);
+      wShape.quadraticCurveTo(side * 0.62, -0.44, side * 0.34, -0.34);
+      wShape.quadraticCurveTo(side * 0.14, -0.46, 0, -0.32);
+      wShape.closePath();
+
+      const memGeo = new THREE.ShapeGeometry(wShape, 10);
+      // Normalize UVs smoothly onto [0..1] for our dotted teal-to-violet wing texture
+      const uv = memGeo.attributes.uv as THREE.BufferAttribute;
+      for (let i = 0; i < uv.count; i++) {
+        const ux = Math.abs(uv.getX(i)) / 1.48;
+        const uy = (uv.getY(i) + 0.46) / 1.04;
+        uv.setXY(i, ux, uy);
+      }
+      const mem = new THREE.Mesh(memGeo, wingMat);
+      mem.rotation.x = Math.PI / 2 - 0.18;
+      wg.add(mem);
+
+      return wg;
+    };
+
+    const wingLeft = makeWing(-1);
+    const wingRight = makeWing(1);
+    vwVisual.add(wingLeft);
+    vwVisual.add(wingRight);
+    bodyGroup.userData.wingLeft = wingLeft;
+    bodyGroup.userData.wingRight = wingRight;
+
+    // 5. Scalloped violet/cyan tail fan + twin long gracefully sweeping ribbon streamers
+    for (let ti = -2; ti <= 2; ti++) {
+      const fan = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.018, 0.42), ti % 2 === 0 ? violetGlowMat : wingMat);
+      fan.position.set(ti * 0.09, cy - 0.16, -0.48);
+      fan.rotation.y = ti * 0.18;
+      fan.rotation.x = 0.25;
+      vwVisual.add(fan);
+    }
+    for (const side of [-1, 1]) {
+      const sCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(side * 0.07, cy - 0.14, -0.46),
+        new THREE.Vector3(side * 0.18, cy - 0.32, -0.95),
+        new THREE.Vector3(side * 0.28, cy - 0.56, -1.52),
+      ]);
+      const stream = new THREE.Mesh(
+        new THREE.TubeGeometry(sCurve, 14, 0.02, 6, false),
+        side < 0 ? cyanGlowMat : violetGlowMat
+      );
+      vwVisual.add(stream);
+      const tipFeather = new THREE.Mesh(
+        new THREE.ConeGeometry(0.055, 0.18, 6),
+        cyanGlowMat
+      );
+      tipFeather.rotation.x = -Math.PI * 0.62;
+      tipFeather.position.set(side * 0.28, cy - 0.56, -1.54);
+      vwVisual.add(tipFeather);
+    }
+
+    vwVisual.userData.noMerge = true; // Preserve animated wing flapping & tail streamer pivots
+    bodyGroup.add(vwVisual);
   }
 
   // Small Heart nestled cleanly between the lungs (front half or back half depending on species)
@@ -1676,6 +1973,14 @@ export function buildAnimalMesh(
   );
 
   root.scale.setScalar(cfg.scale);
+  root.name = 'Animal';
+
+  // Collapse static decorative sub-meshes recursively per rigid limb/body group (huge draw-call reduction!)
+  const bodySkip = new Set<THREE.Object3D>([headGroup, tailGroup, ...legs]);
+  mergeDirectStaticMeshes(bodyGroup, bodySkip);
+  mergeDirectStaticMeshes(headGroup);
+  mergeDirectStaticMeshes(tailGroup);
+  for (const leg of legs) mergeDirectStaticMeshes(leg);
 
   return { root, bodyGroup, headGroup, legs, tailGroup, vitalMeshes };
 }
@@ -1747,6 +2052,19 @@ const SPECIES_CYCLE_TIMING: Record<
       drink: ['eat', 'breed'],
       eat: ['breed', 'rest', 'drink'],
       breed: ['rest', 'sleep', 'eat'],
+    },
+  },
+  veilwing: {
+    travelMin: 12,
+    travelMax: 22,
+    dwellMin: 14,
+    dwellMax: 24,
+    preferredNext: {
+      rest: ['eat', 'drink'],
+      sleep: ['drink', 'eat'],
+      drink: ['eat', 'rest'],
+      eat: ['sleep', 'rest', 'drink'],
+      breed: ['eat', 'sleep'],
     },
   },
   voidhare: {
@@ -1830,7 +2148,7 @@ export class FaunaManager {
   private needZones: NeedZone[];
   private idCounter = 1;
   private animalSpawners: { x: number; z: number; species: SpeciesId }[] = [];
-  private maxActiveAnimals = 38;
+  private maxActiveAnimals = 56;
   private minSpawnDistFromPlayer = 155;
   private spawnerCheckTimer = 7.5;
 
@@ -1923,13 +2241,14 @@ export class FaunaManager {
   }
 
   private spawnInitialPopulations(): void {
-    // Seed only a fraction of the 40 spawners immediately (well under maxActiveAnimals = 38)
+    // Seed a portion of the 40 spawners immediately (well under maxActiveAnimals = 56)
     const plan: { species: SpeciesId; count: number }[] = [
-      { species: 'voidhare', count: 8 },
-      { species: 'gloomboar', count: 6 },
-      { species: 'sporewalker', count: 5 },
-      { species: 'rimeprowler', count: 3 },
-      { species: 'miredrake', count: 4 },
+      { species: 'voidhare', count: 10 },
+      { species: 'veilwing', count: 8 },
+      { species: 'gloomboar', count: 7 },
+      { species: 'sporewalker', count: 6 },
+      { species: 'rimeprowler', count: 4 },
+      { species: 'miredrake', count: 5 },
     ];
 
     for (const item of plan) {
@@ -3304,10 +3623,49 @@ export class FaunaManager {
         }
       }
 
-      // Ground height or buoyant surface swimming height
+      // Ground height, buoyant swimming height, or Veil-Wing flight/perch altitude
       const groundAfter = getTerrainHeight(a.x, a.z);
       const swimSurfaceY = WATER_LEVEL - 0.58 * a.config.scale;
-      if (groundAfter < WATER_LEVEL - 0.35) {
+      if (a.speciesId === 'veilwing') {
+        const isDown = a.health <= 0;
+        const curAlt = Math.max(0, (a.bodyGroup.userData.flightAlt as number | undefined) ?? 12);
+        const targetAlt =
+          isDown
+            ? 0
+            : a.activity === 'sleep' || a.activity === 'rest'
+              ? 5.6 // Perched horizontally on giant mushroom stalk side branches
+              : a.activity === 'eat' || a.activity === 'drink'
+                ? 0.05 // Landed on ground/shoreline to feed or drink
+                : a.activity === 'flee'
+                  ? 16.5 // Rapid escape climb into canopy
+                  : 12.5 + Math.sin(a.animPhase * 0.35 + a.x * 0.05) * 3.2; // Graceful patrol soar
+        const rate = isDown ? 14 : a.activity === 'flee' ? 6.5 : 2.6;
+        const nextAlt = isDown
+          ? Math.max(0, curAlt - rate * dt)
+          : THREE.MathUtils.lerp(curAlt, targetAlt, Math.min(1, dt * rate));
+        a.bodyGroup.userData.flightAlt = nextAlt;
+        a.y = Math.max(groundAfter, groundAfter + nextAlt);
+
+        // Animate articulated left/right wings (flap in flight, fold neatly when landed/perched!)
+        const wl = a.bodyGroup.userData.wingLeft as THREE.Group | undefined;
+        const wr = a.bodyGroup.userData.wingRight as THREE.Group | undefined;
+        if (wl && wr) {
+          if (isDown) {
+            wl.rotation.z = THREE.MathUtils.lerp(wl.rotation.z, 0.9, dt * 6);
+            wr.rotation.z = THREE.MathUtils.lerp(wr.rotation.z, -0.9, dt * 6);
+          } else if (nextAlt < 0.45 || a.activity === 'sleep' || a.activity === 'rest') {
+            // Wings folded tightly against flanks while grounded or perched on a branch
+            wl.rotation.z = THREE.MathUtils.lerp(wl.rotation.z, 1.18, dt * 5);
+            wr.rotation.z = THREE.MathUtils.lerp(wr.rotation.z, -1.18, dt * 5);
+          } else {
+            const flapSpeed = a.activity === 'flee' ? 14.0 : 5.6;
+            const flapAmp = a.activity === 'flee' ? 0.85 : 0.48;
+            const flap = Math.sin(a.animPhase * flapSpeed * 0.28) * flapAmp;
+            wl.rotation.z = flap;
+            wr.rotation.z = -flap;
+          }
+        }
+      } else if (groundAfter < WATER_LEVEL - 0.35) {
         a.y = Math.max(groundAfter, swimSurfaceY + Math.sin(a.animPhase * 0.7) * 0.04);
       } else {
         a.y = groundAfter;

@@ -17,6 +17,9 @@ export interface ActiveProjectile {
   initialSpeed: number;
   gravityScale: number;
   windDriftScale: number;
+  dragRate?: number;
+  isTracker?: boolean;
+  beaconMesh?: THREE.Mesh;
   damage: number;
   bleed: number;
   penetration: number; // initial effective penetration power
@@ -28,6 +31,24 @@ export interface ActiveProjectile {
   origin: THREE.Vector3;
   age: number;
   hitAnimalIds: Set<string>;
+  hitBushIndices: Set<number>;
+}
+
+export type ImpactSurface = 'ground' | 'rock' | 'flora';
+
+export interface WorldImpactObstacle {
+  x: number;
+  z: number;
+  radius: number;
+  kind?: 'rock' | 'flora';
+  height?: number;
+}
+
+export interface WorldBushCluster {
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
 }
 
 export interface ProjectileHitResult {
@@ -1682,11 +1703,958 @@ export function buildWeaponViewModels(): Record<WeaponId, THREE.Group> {
   rangeScreen.position.set(0.008, 0.016, -0.134);
   binoBody.add(rangeScreen);
 
+  // Helper: beveled extruded weapon side profile (shape X = -Z forward, shape Y = +Y up, centered along X width)
+  const makeBeveledMesh = (
+    shape: THREE.Shape,
+    width: number,
+    mat: THREE.Material,
+    bevel = 0.0045
+  ): THREE.Mesh => {
+    const geo = new THREE.ExtrudeGeometry(shape, {
+      depth: width,
+      bevelEnabled: true,
+      bevelSegments: 2,
+      steps: 1,
+      bevelSize: bevel,
+      bevelThickness: bevel,
+    });
+    geo.translate(0, 0, -width * 0.5);
+    geo.rotateY(Math.PI / 2); // Maps shape +X -> world -Z (forward along barrel!)
+    return new THREE.Mesh(geo, mat);
+  };
+
+  // --- 5. PHANTOM-X TACTICAL CROSSBOW (sculpted beveled skeletonized stock, curved carbon limbs, cyan rail slits, cams & broadhead bolt) ---
+  const phantom_crossbow = new THREE.Group();
+  const xbCarbon = new THREE.MeshStandardMaterial({ color: 0x1d2229, roughness: 0.56, metalness: 0.36 });
+  const xbTitan = new THREE.MeshStandardMaterial({ color: 0x737d8b, roughness: 0.3, metalness: 0.84 });
+  const xbDark = new THREE.MeshStandardMaterial({ color: 0x13171c, roughness: 0.82, metalness: 0.14 });
+  const xbCyan = new THREE.MeshBasicMaterial({ color: 0x67e8f9 });
+  const xbStringMat = new THREE.MeshBasicMaterial({ color: 0xc8d4e0 });
+
+  // Skeletonized carbon/titanium buttstock + cheek riser + recoil pad
+  const xbButt = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.132, 0.036), xbDark);
+  xbButt.position.set(0, -0.024, 0.44);
+  phantom_crossbow.add(xbButt);
+  const xbButtFrame = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.118, 0.024), xbTitan);
+  xbButtFrame.position.set(0, -0.024, 0.415);
+  phantom_crossbow.add(xbButtFrame);
+  const xbStockTop = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.026, 0.28), xbCarbon);
+  xbStockTop.position.set(0, 0.022, 0.28);
+  phantom_crossbow.add(xbStockTop);
+  const xbCheek = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.024, 0.15), xbCarbon);
+  xbCheek.position.set(0, 0.046, 0.31);
+  phantom_crossbow.add(xbCheek);
+  const xbStockBot = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.022, 0.26), xbCarbon);
+  xbStockBot.position.set(0, -0.072, 0.29);
+  xbStockBot.rotation.x = -0.22;
+  phantom_crossbow.add(xbStockBot);
+  const xbStockDiag = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.022, 0.16), xbCarbon);
+  xbStockDiag.position.set(0, -0.095, 0.18);
+  xbStockDiag.rotation.x = 0.7;
+  phantom_crossbow.add(xbStockDiag);
+
+  // Sculpted beveled skeletonized pistol grip & ergonomic contoured backstrap
+  const xbGripShape = new THREE.Shape();
+  xbGripShape.moveTo(-0.145, -0.02);
+  xbGripShape.lineTo(-0.088, -0.02);
+  xbGripShape.quadraticCurveTo(-0.095, -0.08, -0.11, -0.145);
+  xbGripShape.lineTo(-0.165, -0.15);
+  xbGripShape.quadraticCurveTo(-0.155, -0.08, -0.145, -0.02);
+  xbGripShape.closePath();
+  phantom_crossbow.add(makeBeveledMesh(xbGripShape, 0.036, xbCarbon, 0.005));
+
+  const xbGuard = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.04, 0.075), xbTitan);
+  xbGuard.position.set(0, -0.056, 0.05);
+  phantom_crossbow.add(xbGuard);
+  const xbForegrip = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.064, 0.092), xbCarbon);
+  xbForegrip.position.set(0, -0.038, -0.14);
+  xbForegrip.rotation.x = 0.42;
+  phantom_crossbow.add(xbForegrip);
+
+  // Machined titanium/carbon rail receiver with 6 glowing cyan segmented LED vents on both flanks
+  const xbBody = new THREE.Mesh(new THREE.BoxGeometry(0.054, 0.056, 0.54), xbCarbon);
+  xbBody.position.set(0, 0.012, -0.13);
+  phantom_crossbow.add(xbBody);
+  const xbRail = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.016, 0.58), xbTitan);
+  xbRail.position.set(0, 0.044, -0.14);
+  phantom_crossbow.add(xbRail);
+  for (const side of [-1, 1]) {
+    for (let vi = 0; vi < 6; vi++) {
+      const vent = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.009, 0.044), xbCyan);
+      vent.position.set(side * 0.029, 0.02, 0.04 - vi * 0.068);
+      phantom_crossbow.add(vent);
+    }
+  }
+
+  // Bare slotted Picatinny scope rail above trigger latch (swappable optic mount!)
+  const xbScopeRail = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.014, 0.2), xbTitan);
+  xbScopeRail.position.set(0, 0.068, 0.02);
+  phantom_crossbow.add(xbScopeRail);
+  for (let ri = 0; ri < 6; ri++) {
+    const tooth = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.006, 0.012), xbDark);
+    tooth.position.set(0, 0.076, 0.095 - ri * 0.03);
+    phantom_crossbow.add(tooth);
+  }
+
+  // Crisp default iron sights (auto-hidden when red dot / holo optic is equipped)
+  const xbIron = new THREE.Group();
+  for (const sx of [-1, 1]) {
+    const ear = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.026, 0.014), xbTitan);
+    ear.position.set(sx * 0.016, 0.088, 0.09);
+    xbIron.add(ear);
+  }
+  const xbFrontPost = new THREE.Mesh(new THREE.BoxGeometry(0.005, 0.024, 0.01), xbDark);
+  xbFrontPost.position.set(0, 0.084, -0.4);
+  xbIron.add(xbFrontPost);
+  const xbFrontDot = new THREE.Mesh(new THREE.SphereGeometry(0.004, 6, 6), xbCyan);
+  xbFrontDot.position.set(0, 0.096, -0.396);
+  xbIron.add(xbFrontDot);
+  phantom_crossbow.add(xbIron);
+  phantom_crossbow.userData.ironSightNode = xbIron;
+
+  // Heavy split-limb front prod housing with curved twin carbon limbs, titanium clamps, glowing cyan strips & dual string-stops
+  const xbProd = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.062, 0.088), xbTitan);
+  xbProd.position.set(0, 0.022, -0.4);
+  phantom_crossbow.add(xbProd);
+  for (const side of [-1, 1]) {
+    // Upper & lower CURVED split carbon bow limbs sweeping smoothly back to cam pulley
+    for (const ly of [-0.018, 0.028]) {
+      const lCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(side * 0.06, ly, -0.4),
+        new THREE.Vector3(side * 0.21, ly, -0.37),
+        new THREE.Vector3(side * 0.32, ly * 0.3 + 0.004, -0.23),
+      ]);
+      const limb = new THREE.Mesh(new THREE.TubeGeometry(lCurve, 14, 0.012, 8, false), xbCarbon);
+      phantom_crossbow.add(limb);
+      const lLedCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(side * 0.08, ly + 0.009, -0.395),
+        new THREE.Vector3(side * 0.2, ly + 0.008, -0.368),
+        new THREE.Vector3(side * 0.29, ly * 0.4 + 0.009, -0.27),
+      ]);
+      phantom_crossbow.add(new THREE.Mesh(new THREE.TubeGeometry(lLedCurve, 10, 0.0038, 6, false), xbCyan));
+    }
+    // Titanium limb clamp collar
+    const clamp = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.072, 0.048), xbTitan);
+    clamp.position.set(side * 0.12, 0.005, -0.36);
+    clamp.rotation.y = side * -0.32;
+    phantom_crossbow.add(clamp);
+
+    // String-stop suppressor rod with glowing cyan ring
+    const stop = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.011, 0.13, 8), xbDark);
+    stop.rotation.x = Math.PI / 2;
+    stop.position.set(side * 0.056, 0.028, -0.32);
+    phantom_crossbow.add(stop);
+    const stopRing = new THREE.Mesh(new THREE.TorusGeometry(0.011, 0.003, 6, 12), xbCyan);
+    stopRing.position.set(side * 0.056, 0.028, -0.29);
+    phantom_crossbow.add(stopRing);
+
+    // Large skeletonized cam pulley
+    const cam = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.046, 0.024, 16), xbTitan);
+    cam.position.set(side * 0.32, 0.006, -0.23);
+    phantom_crossbow.add(cam);
+    const camInner = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.028, 12), xbDark);
+    camInner.position.set(side * 0.32, 0.006, -0.23);
+    phantom_crossbow.add(camInner);
+    const camGlow = new THREE.Mesh(new THREE.TorusGeometry(0.042, 0.004, 6, 16), xbCyan);
+    camGlow.rotation.x = Math.PI / 2;
+    camGlow.position.set(side * 0.32, 0.02, -0.23);
+    phantom_crossbow.add(camGlow);
+
+    // Drawn bowstring half sweeping back to trigger latch
+    const str = new THREE.Mesh(new THREE.CylinderGeometry(0.0028, 0.0028, 0.42, 6), xbStringMat);
+    str.rotation.z = Math.PI / 2;
+    str.rotation.y = side * 0.62;
+    str.position.set(side * 0.16, 0.05, -0.1);
+    phantom_crossbow.add(str);
+    if (side < 0) phantom_crossbow.userData.xbStringLeft = str;
+    else phantom_crossbow.userData.xbStringRight = str;
+  }
+
+  // Wide faceted front foot stirrup loop
+  const stL = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.014, 0.12), xbTitan);
+  stL.position.set(-0.068, 0.018, -0.49);
+  phantom_crossbow.add(stL);
+  const stR = stL.clone();
+  stR.position.x = 0.068;
+  phantom_crossbow.add(stR);
+  const stFront = new THREE.Mesh(new THREE.BoxGeometry(0.148, 0.014, 0.016), xbTitan);
+  stFront.position.set(0, 0.018, -0.55);
+  phantom_crossbow.add(stFront);
+
+  // Loaded carbon bolt grouped for multi-stage reload drop-in animation
+  const xbBoltGroup = new THREE.Group();
+  const boltShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.56, 8), xbDark);
+  boltShaft.rotation.x = Math.PI / 2;
+  boltShaft.position.set(0, 0.055, -0.21);
+  xbBoltGroup.add(boltShaft);
+  const boltTip = new THREE.Mesh(new THREE.ConeGeometry(0.02, 0.068, 3), xbCyan);
+  boltTip.rotation.x = -Math.PI / 2;
+  boltTip.position.set(0, 0.055, -0.5);
+  xbBoltGroup.add(boltTip);
+  for (let fi = 0; fi < 3; fi++) {
+    const fletch = new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.02, 0.06), xbCyan);
+    fletch.position.set(0, 0.055, 0.01);
+    fletch.rotation.z = (fi / 3) * Math.PI * 2;
+    xbBoltGroup.add(fletch);
+  }
+  phantom_crossbow.add(xbBoltGroup);
+  phantom_crossbow.userData.xbBoltGroup = xbBoltGroup;
+
+  phantom_crossbow.position.set(0, 0, 0);
+
+  // --- 6. DUSTWIND .357 MAGNUM (tactical gunmetal/carbon shroud, ported barrel, dual Picatinny rails, cyan accents, 6-chamber cylinder) ---
+  const dustwind_revolver = new THREE.Group();
+  const revTitan = new THREE.MeshStandardMaterial({ color: 0x5c6674, roughness: 0.34, metalness: 0.82 });
+  const revDark = new THREE.MeshStandardMaterial({ color: 0x262c34, roughness: 0.44, metalness: 0.72 });
+  const revCarbon = new THREE.MeshStandardMaterial({ color: 0x1a1e24, roughness: 0.62, metalness: 0.32 });
+  const revBrass = new THREE.MeshStandardMaterial({ color: 0xc59a47, roughness: 0.3, metalness: 0.85 });
+  const revCyan = new THREE.MeshBasicMaterial({ color: 0x67e8f9 });
+
+  // Sculpted beveled ergonomic revolver grip with finger grooves & curved backstrap
+  const rGripShape = new THREE.Shape();
+  rGripShape.moveTo(-0.1, 0.015);
+  rGripShape.lineTo(-0.048, -0.025);
+  rGripShape.quadraticCurveTo(-0.068, -0.055, -0.065, -0.08);
+  rGripShape.quadraticCurveTo(-0.08, -0.105, -0.075, -0.13);
+  rGripShape.quadraticCurveTo(-0.092, -0.15, -0.098, -0.165);
+  rGripShape.lineTo(-0.162, -0.158);
+  rGripShape.quadraticCurveTo(-0.145, -0.08, -0.118, 0.015);
+  rGripShape.closePath();
+  dustwind_revolver.add(makeBeveledMesh(rGripShape, 0.036, revCarbon, 0.006));
+  const revButt = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.014, 0.068), revTitan);
+  revButt.position.set(0, -0.164, 0.13);
+  revButt.rotation.x = 0.22;
+  dustwind_revolver.add(revButt);
+
+  // Heavy machined tactical frame, crane yoke & twin cyan charge slits
+  const revFrameBot = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.032, 0.165), revTitan);
+  revFrameBot.position.set(0, -0.025, -0.01);
+  dustwind_revolver.add(revFrameBot);
+  const revFrameTop = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.024, 0.18), revTitan);
+  revFrameTop.position.set(0, 0.056, -0.005);
+  dustwind_revolver.add(revFrameTop);
+  const revFrameRear = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.09, 0.044), revTitan);
+  revFrameRear.position.set(0, 0.016, 0.068);
+  dustwind_revolver.add(revFrameRear);
+  for (const sx of [-1, 1]) {
+    for (const yz of [0.008, 0.024]) {
+      const yLed = new THREE.Mesh(new THREE.BoxGeometry(0.005, 0.009, 0.007), revCyan);
+      yLed.position.set(sx * 0.026, yz, -0.068);
+      dustwind_revolver.add(yLed);
+    }
+  }
+
+  // Fluted 6-chamber revolving cylinder with recessed brass rims & subtle cyan timing ticks
+  const dwCyl = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.084, 14), revDark);
+  dwCyl.rotation.x = Math.PI / 2;
+  dwCyl.position.set(0, 0.016, -0.005);
+  dustwind_revolver.add(dwCyl);
+  dustwind_revolver.userData.cylNode = dwCyl;
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.0085, 0.0085, 0.087, 8), revBrass);
+    rim.rotation.x = Math.PI / 2;
+    rim.position.set(Math.sin(a) * 0.02, 0.016 + Math.cos(a) * 0.02, -0.005);
+    dustwind_revolver.add(rim);
+  }
+
+  // Enclosed steel trigger guard, curved trigger & checkered exposed hammer spur
+  const dwGuard = new THREE.Mesh(new THREE.TorusGeometry(0.025, 0.0055, 8, 16), revTitan);
+  dwGuard.rotation.y = Math.PI / 2;
+  dwGuard.position.set(0, -0.052, 0.042);
+  dustwind_revolver.add(dwGuard);
+  const revTrig = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.028, 0.01), revDark);
+  revTrig.position.set(0, -0.048, 0.044);
+  revTrig.rotation.x = 0.25;
+  dustwind_revolver.add(revTrig);
+  const hammer = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.022, 0.022), revTitan);
+  hammer.position.set(0, 0.052, 0.092);
+  hammer.rotation.x = -0.92;
+  dustwind_revolver.add(hammer);
+
+  // Sculpted beveled compact SNUB-NOSE ported barrel shroud
+  const rShroudShape = new THREE.Shape();
+  rShroudShape.moveTo(0.075, 0.004);
+  rShroudShape.lineTo(0.22, 0.006);
+  rShroudShape.lineTo(0.232, 0.022);
+  rShroudShape.lineTo(0.228, 0.058);
+  rShroudShape.lineTo(0.205, 0.068);
+  rShroudShape.lineTo(0.075, 0.068);
+  rShroudShape.closePath();
+  dustwind_revolver.add(makeBeveledMesh(rShroudShape, 0.038, revTitan, 0.0045));
+  for (const sx of [-1, 1]) {
+    const sLed = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.006, 0.026), revCyan);
+    sLed.position.set(sx * 0.024, 0.038, -0.105);
+    dustwind_revolver.add(sLed);
+    // Micro glowing cyan charge bar strip above trigger guard
+    const cStrip = new THREE.Mesh(new THREE.BoxGeometry(0.005, 0.005, 0.038), revCyan);
+    cStrip.position.set(sx * 0.025, -0.022, 0.048);
+    dustwind_revolver.add(cStrip);
+    // 3 compact angled muzzle vent ports near snub tip
+    for (let pi = 0; pi < 3; pi++) {
+      const port = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.018, 0.009), revCarbon);
+      port.position.set(sx * 0.024, 0.035, -0.175 - pi * 0.016);
+      port.rotation.x = 0.38;
+      dustwind_revolver.add(port);
+    }
+  }
+  // Inner snub bore muzzle
+  const revBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.16, 10), revDark);
+  revBarrel.rotation.x = Math.PI / 2;
+  revBarrel.position.set(0, 0.04, -0.155);
+  dustwind_revolver.add(revBarrel);
+
+  // Compact 3-tooth under-barrel rail
+  const botRail = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.008, 0.09), revDark);
+  botRail.position.set(0, -0.001, -0.175);
+  dustwind_revolver.add(botRail);
+  for (let ri = 0; ri < 3; ri++) {
+    const tooth = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.005, 0.01), revTitan);
+    tooth.position.set(0, -0.006, -0.145 - ri * 0.026);
+    dustwind_revolver.add(tooth);
+  }
+
+  // Snub front blade sight removed from body (lives cleanly inside ironSightNode below!)
+
+  dustwind_revolver.position.set(0, 0, 0);
+
+  // --- 7. IRONCLAD 12G TACTICAL PUMP SHOTGUN (skeletonized stock, vented heat shroud, ribbed carbon pump, cyan LED accents, ported muzzle brake) ---
+  const ironclad_12g = new THREE.Group();
+  const sgTitan = new THREE.MeshStandardMaterial({ color: 0x626c7a, roughness: 0.34, metalness: 0.82 });
+  const sgDark = new THREE.MeshStandardMaterial({ color: 0x222830, roughness: 0.46, metalness: 0.7 });
+  const sgCarbon = new THREE.MeshStandardMaterial({ color: 0x171b21, roughness: 0.64, metalness: 0.32 });
+  const sgCyan = new THREE.MeshBasicMaterial({ color: 0x67e8f9 });
+
+  // Skeletonized tactical buttstock + buffer tube + carbon cheek riser + recoil pad
+  const sgTubeStock = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.017, 0.14, 10), sgDark);
+  sgTubeStock.rotation.x = Math.PI / 2;
+  sgTubeStock.position.set(0, 0.015, 0.21);
+  ironclad_12g.add(sgTubeStock);
+  const sgPad = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.132, 0.032), sgCarbon);
+  sgPad.position.set(0, -0.018, 0.45);
+  ironclad_12g.add(sgPad);
+  const sgButtFrame = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.12, 0.022), sgTitan);
+  sgButtFrame.position.set(0, -0.018, 0.428);
+  ironclad_12g.add(sgButtFrame);
+  const sgStockTop = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.024, 0.22), sgTitan);
+  sgStockTop.position.set(0, 0.022, 0.32);
+  ironclad_12g.add(sgStockTop);
+  const sgCheek = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.022, 0.13), sgCarbon);
+  sgCheek.position.set(0, 0.042, 0.35);
+  ironclad_12g.add(sgCheek);
+  const sgStockBot = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.02, 0.21), sgTitan);
+  sgStockBot.position.set(0, -0.055, 0.33);
+  sgStockBot.rotation.x = -0.34;
+  ironclad_12g.add(sgStockBot);
+
+  // Sculpted beveled ergonomic shotgun pistol grip & curved angular receiver
+  const sgGripShape = new THREE.Shape();
+  sgGripShape.moveTo(-0.14, -0.02);
+  sgGripShape.lineTo(-0.082, -0.02);
+  sgGripShape.quadraticCurveTo(-0.092, -0.085, -0.106, -0.148);
+  sgGripShape.lineTo(-0.16, -0.154);
+  sgGripShape.quadraticCurveTo(-0.152, -0.08, -0.14, -0.02);
+  sgGripShape.closePath();
+  ironclad_12g.add(makeBeveledMesh(sgGripShape, 0.036, sgCarbon, 0.005));
+  const sgTrigGuard = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.038, 0.072), sgTitan);
+  sgTrigGuard.position.set(0, -0.048, 0.045);
+  ironclad_12g.add(sgTrigGuard);
+
+  // Beveled angular machined receiver + ejection port + glowing cyan slits + bare slotted Picatinny rail
+  const sgRecvShape = new THREE.Shape();
+  sgRecvShape.moveTo(-0.145, -0.03);
+  sgRecvShape.lineTo(0.135, -0.03);
+  sgRecvShape.lineTo(0.145, 0.015);
+  sgRecvShape.lineTo(0.135, 0.062);
+  sgRecvShape.lineTo(-0.12, 0.062);
+  sgRecvShape.lineTo(-0.152, 0.03);
+  sgRecvShape.closePath();
+  ironclad_12g.add(makeBeveledMesh(sgRecvShape, 0.054, sgTitan, 0.005));
+  const sgPort = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.028, 0.105), sgCarbon);
+  sgPort.position.set(0.032, 0.032, -0.02);
+  ironclad_12g.add(sgPort);
+  for (const sx of [-1, 1]) {
+    const portLed = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.007, 0.095), sgCyan);
+    portLed.position.set(sx * 0.033, 0.016, -0.025);
+    ironclad_12g.add(portLed);
+    const loadLed = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.006, 0.055), sgCyan);
+    loadLed.position.set(sx * 0.033, -0.025, 0.03);
+    ironclad_12g.add(loadLed);
+  }
+  const sgRailBase = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.01, 0.24), sgDark);
+  sgRailBase.position.set(0, 0.066, 0.0);
+  ironclad_12g.add(sgRailBase);
+  for (let ri = 0; ri < 7; ri++) {
+    const tooth = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.006, 0.014), sgTitan);
+    tooth.position.set(0, 0.072, 0.095 - ri * 0.031);
+    ironclad_12g.add(tooth);
+  }
+
+  // Long ventilated barrel heat shroud (slots on both sides) + inner heavy steel barrel + ported choke brake
+  const sgShroud = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.052, 0.52), sgDark);
+  sgShroud.position.set(0, 0.04, -0.4);
+  ironclad_12g.add(sgShroud);
+  for (const sx of [-1, 1]) {
+    for (let si = 0; si < 5; si++) {
+      const slot = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.012, 0.062), sgCarbon);
+      slot.position.set(sx * 0.025, 0.046, -0.22 - si * 0.088);
+      ironclad_12g.add(slot);
+    }
+    const barLed = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.016, 0.008), sgCyan);
+    barLed.position.set(sx * 0.026, 0.038, -0.15);
+    ironclad_12g.add(barLed);
+  }
+  const sgBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.023, 0.58, 12), sgTitan);
+  sgBarrel.rotation.x = Math.PI / 2;
+  sgBarrel.position.set(0, 0.042, -0.43);
+  ironclad_12g.add(sgBarrel);
+  const sgBrake = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.024, 0.095, 12), sgDark);
+  sgBrake.rotation.x = Math.PI / 2;
+  sgBrake.position.set(0, 0.042, -0.74);
+  ironclad_12g.add(sgBrake);
+  for (let pi = 0; pi < 2; pi++) {
+    const port = new THREE.Mesh(new THREE.BoxGeometry(0.053, 0.016, 0.02), sgCarbon);
+    port.position.set(0, 0.042, -0.725 - pi * 0.032);
+    ironclad_12g.add(port);
+  }
+
+  // Under-barrel tubular magazine with knurled end cap
+  const sgTube = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.52, 12), sgDark);
+  sgTube.rotation.x = Math.PI / 2;
+  sgTube.position.set(0, -0.006, -0.39);
+  ironclad_12g.add(sgTube);
+  const sgTubeCap = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.038, 12), sgTitan);
+  sgTubeCap.rotation.x = Math.PI / 2;
+  sgTubeCap.position.set(0, -0.006, -0.66);
+  ironclad_12g.add(sgTubeCap);
+
+  // Chunky ribbed carbon-fiber pump forend with glowing cyan LED side bar
+  const sgPump = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.072, 0.24), sgCarbon);
+  sgPump.position.set(0, -0.012, -0.39);
+  ironclad_12g.add(sgPump);
+  ironclad_12g.userData.pumpNode = sgPump;
+  for (let ri = -4; ri <= 4; ri++) {
+    const rib = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.056, 0.011), sgDark);
+    rib.position.set(0, -0.016, -0.39 + ri * 0.024);
+    ironclad_12g.add(rib);
+  }
+  for (const sx of [-1, 1]) {
+    const pLed = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.007, 0.12), sgCyan);
+    pLed.position.set(sx * 0.036, 0.016, -0.39);
+    ironclad_12g.add(pLed);
+  }
+
+  // Front raised tactical blade sight with cyan horizontal fiber tip
+  const sgFrontPost = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.024, 0.038), sgDark);
+  sgFrontPost.position.set(0, 0.074, -0.635);
+  ironclad_12g.add(sgFrontPost);
+  const sgFrontBar = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.005, 0.032), sgCyan);
+  sgFrontBar.position.set(0, 0.088, -0.635);
+  ironclad_12g.add(sgFrontBar);
+
+  ironclad_12g.position.set(0, 0, 0);
+
+  // --- 8. TITAN-99 .338 MAG BOLT RIFLE (skeletonized folding chassis, cheek riser, monopod, spiral-fluted barrel, 3-port brake — IRON SIGHTS DEFAULT, NO SCOPE!) ---
+  const titan_338 = new THREE.Group();
+  const t338Carbon = new THREE.MeshStandardMaterial({ color: 0x20252b, roughness: 0.56, metalness: 0.36 });
+  const t338Titan = new THREE.MeshStandardMaterial({ color: 0x767f8d, roughness: 0.3, metalness: 0.84 });
+  const t338Dark = new THREE.MeshStandardMaterial({ color: 0x161a20, roughness: 0.82, metalness: 0.16 });
+  const t338Steel = new THREE.MeshStandardMaterial({ color: 0x3b424c, roughness: 0.38, metalness: 0.78 });
+  const t338Cyan = new THREE.MeshBasicMaterial({ color: 0x67e8f9 });
+
+  // Skeletonized carbon/titanium folding chassis stock with dual-rod cheek riser & rear monopod
+  const tPad = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.135, 0.036), t338Dark);
+  tPad.position.set(0, -0.028, 0.49);
+  titan_338.add(tPad);
+  const tButtPlate = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.12, 0.024), t338Titan);
+  tButtPlate.position.set(0, -0.028, 0.462);
+  titan_338.add(tButtPlate);
+  // Skeletonized upper & lower struts + diagonal truss
+  const tStockTop = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.024, 0.28), t338Carbon);
+  tStockTop.position.set(0, 0.015, 0.33);
+  titan_338.add(tStockTop);
+  const tStockBot = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.02, 0.22), t338Carbon);
+  tStockBot.position.set(0, -0.088, 0.34);
+  tStockBot.rotation.x = -0.18;
+  titan_338.add(tStockBot);
+  const tStockDiag = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.022, 0.16), t338Carbon);
+  tStockDiag.position.set(0, -0.09, 0.21);
+  tStockDiag.rotation.x = 0.65;
+  titan_338.add(tStockDiag);
+  const tFoldHinge = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.058, 10), t338Titan);
+  tFoldHinge.position.set(0, 0.012, 0.19);
+  titan_338.add(tFoldHinge);
+  // Adjustable cheek riser resting on dual vertical threaded rods
+  const tRiser = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.024, 0.15), t338Carbon);
+  tRiser.position.set(0, 0.052, 0.34);
+  titan_338.add(tRiser);
+  for (const rz of [0.295, 0.385]) {
+    const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.085, 8), t338Titan);
+    rod.position.set(0, 0.012, rz);
+    titan_338.add(rod);
+  }
+  // Rear monopod screw leg beneath buttstock
+  const tMono = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.07, 8), t338Steel);
+  tMono.position.set(0, -0.125, 0.41);
+  titan_338.add(tMono);
+  const tMonoFoot = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.022, 0.012, 10), t338Dark);
+  tMonoFoot.position.set(0, -0.16, 0.41);
+  titan_338.add(tMonoFoot);
+
+  // Sculpted beveled angular .338 receiver + pistol grip silhouette
+  const tRecvShape = new THREE.Shape();
+  tRecvShape.moveTo(-0.165, -0.03);
+  tRecvShape.lineTo(0.115, -0.03);
+  tRecvShape.lineTo(0.13, 0.018);
+  tRecvShape.lineTo(0.115, 0.06);
+  tRecvShape.lineTo(-0.155, 0.06);
+  tRecvShape.lineTo(-0.175, 0.022);
+  tRecvShape.closePath();
+  titan_338.add(makeBeveledMesh(tRecvShape, 0.056, t338Titan, 0.005));
+  const tGripShape = new THREE.Shape();
+  tGripShape.moveTo(-0.16, -0.025);
+  tGripShape.lineTo(-0.105, -0.025);
+  tGripShape.quadraticCurveTo(-0.115, -0.09, -0.13, -0.152);
+  tGripShape.lineTo(-0.184, -0.158);
+  tGripShape.quadraticCurveTo(-0.174, -0.088, -0.16, -0.025);
+  tGripShape.closePath();
+  titan_338.add(makeBeveledMesh(tGripShape, 0.036, t338Carbon, 0.005));
+  const tRecvCore = new THREE.Mesh(new THREE.BoxGeometry(0.066, 0.042, 0.19), t338Carbon);
+  tRecvCore.position.set(0, 0.024, 0.02);
+  titan_338.add(tRecvCore);
+  for (const sx of [-1, 1]) {
+    const portLed = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.008, 0.11), t338Cyan);
+    portLed.position.set(sx * 0.035, 0.022, 0.01);
+    titan_338.add(portLed);
+  }
+  const tRail = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.012, 0.34), t338Titan);
+  tRail.position.set(0, 0.062, -0.02);
+  titan_338.add(tRail);
+  // Crisp slotted Picatinny scope rail cross-teeth along receiver top
+  for (let ri = 0; ri < 11; ri++) {
+    const tooth = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.007, 0.014), t338Dark);
+    tooth.position.set(0, 0.07, 0.13 - ri * 0.03);
+    titan_338.add(tooth);
+  }
+  // Bolt handle sweeping down-right
+  const tBoltArm = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.007, 0.075, 8), t338Steel);
+  tBoltArm.position.set(0.045, -0.002, 0.09);
+  tBoltArm.rotation.z = 0.72;
+  tBoltArm.rotation.x = 0.25;
+  titan_338.add(tBoltArm);
+  const tBoltKnob = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.032, 10), t338Dark);
+  tBoltKnob.position.set(0.072, -0.025, 0.1);
+  tBoltKnob.rotation.z = 0.72;
+  titan_338.add(tBoltKnob);
+  // Angled pistol grip & trigger guard
+  const tGrip = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.138, 0.058), t338Carbon);
+  tGrip.position.set(0, -0.1, 0.14);
+  tGrip.rotation.x = 0.28;
+  titan_338.add(tGrip);
+  const tGuardTr = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.042, 0.075), t338Steel);
+  tGuardTr.position.set(0, -0.058, 0.075);
+  titan_338.add(tGuardTr);
+  // Heavy detachable .338 box magazine
+  const tMag = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.115, 0.11), t338Dark);
+  tMag.position.set(0, -0.078, -0.03);
+  titan_338.add(tMag);
+  titan_338.userData.magNode = tMag;
+  titan_338.userData.boltArmNode = tBoltArm;
+  titan_338.userData.boltKnobNode = tBoltKnob;
+
+  // Slotted carbon-wrapped M-LOK handguard with folded spring-loaded bipod underneath
+  const tGuard = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.064, 0.42), t338Carbon);
+  tGuard.position.set(0, 0.014, -0.32);
+  titan_338.add(tGuard);
+  for (const sx of [-1, 1]) {
+    for (let si = 0; si < 3; si++) {
+      const slot = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.014, 0.07), t338Dark);
+      slot.position.set(sx * 0.029, 0.016, -0.21 - si * 0.1);
+      titan_338.add(slot);
+    }
+    const gLed = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.007, 0.035), t338Cyan);
+    gLed.position.set(sx * 0.029, 0.036, -0.135);
+    titan_338.add(gLed);
+  }
+  // Folded bipod legs + twin spring tubes under handguard
+  const bipodMount = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.028, 0.055), t338Titan);
+  bipodMount.position.set(0, -0.028, -0.4);
+  titan_338.add(bipodMount);
+  for (const sx of [-1, 1]) {
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.0085, 0.0085, 0.22, 8), t338Steel);
+    leg.rotation.x = Math.PI / 2;
+    leg.position.set(sx * 0.034, -0.04, -0.48);
+    titan_338.add(leg);
+    const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.017, 0.018, 10), t338Dark);
+    foot.rotation.x = Math.PI / 2;
+    foot.position.set(sx * 0.034, -0.04, -0.59);
+    titan_338.add(foot);
+  }
+
+  // Heavy spiral-fluted barrel (with twisted helical rib rings) + massive 3-port muzzle brake
+  const tBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.022, 0.62, 14), t338Steel);
+  tBarrel.rotation.x = Math.PI / 2;
+  tBarrel.position.set(0, 0.025, -0.62);
+  titan_338.add(tBarrel);
+  for (let fi = 0; fi < 7; fi++) {
+    const flute = new THREE.Mesh(new THREE.TorusGeometry(0.02, 0.0032, 6, 12), t338Dark);
+    flute.position.set(0, 0.025, -0.34 - fi * 0.075);
+    flute.rotation.x = 0.35;
+    flute.rotation.y = fi * 0.55;
+    titan_338.add(flute);
+  }
+  const tBrake = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.038, 0.11), t338Titan);
+  tBrake.position.set(0, 0.025, -0.96);
+  titan_338.add(tBrake);
+  for (let bi = 0; bi < 3; bi++) {
+    const port = new THREE.Mesh(new THREE.BoxGeometry(0.049, 0.022, 0.018), t338Dark);
+    port.position.set(0, 0.025, -0.925 - bi * 0.032);
+    port.rotation.y = 0.12;
+    titan_338.add(port);
+  }
+
+  titan_338.position.set(0, 0, 0);
+
+  // =========================================================================
+  // UNIQUE FUNCTIONAL IRON SIGHTS PER FIREARM (auto-hidden when optic equipped!)
+  // =========================================================================
+  const iDark = new THREE.MeshStandardMaterial({ color: 0x1a2028, roughness: 0.48, metalness: 0.72 });
+  const iSteel = new THREE.MeshStandardMaterial({ color: 0x727e8d, roughness: 0.3, metalness: 0.85 });
+  const iBrass = new THREE.MeshStandardMaterial({ color: 0xd9a84c, roughness: 0.28, metalness: 0.88 });
+  const iCyan = new THREE.MeshBasicMaterial({ color: 0x67e8f9 });
+  const iGreen = new THREE.MeshBasicMaterial({ color: 0x34d399 });
+  const iAmber = new THREE.MeshBasicMaterial({ color: 0xfbbf24 });
+
+  // 1. Viper-7 Bolt Rifle — Hooded Ghost-Ring Peep Sight + Protected Front Blade
+  if (!viper7.userData.ironSightNode) {
+    const vIron = new THREE.Group();
+    const peep = new THREE.Mesh(new THREE.TorusGeometry(0.017, 0.004, 8, 18), iDark);
+    peep.position.set(0, 0.072, -0.02);
+    vIron.add(peep);
+    for (const sx of [-1, 1]) {
+      const tick = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.003, 0.004), iCyan);
+      tick.position.set(sx * 0.023, 0.072, -0.017);
+      vIron.add(tick);
+    }
+    const hood = new THREE.Mesh(new THREE.TorusGeometry(0.018, 0.0035, 6, 14, Math.PI), iSteel);
+    hood.position.set(0, 0.068, -0.68);
+    vIron.add(hood);
+    const fPost = new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.022, 0.008), iDark);
+    fPost.position.set(0, 0.062, -0.68);
+    vIron.add(fPost);
+    const fDot = new THREE.Mesh(new THREE.SphereGeometry(0.0036, 6, 6), iCyan);
+    fDot.position.set(0, 0.072, -0.676);
+    vIron.add(fDot);
+    viper7.add(vIron);
+    viper7.userData.ironSightNode = vIron;
+  }
+
+  // 2. Titan-99 .338 Mag Rifle — Heavy Tactical Flip-Up Square Aperture + Tri-Bar Front Post
+  {
+    const tIron = new THREE.Group();
+    // Rear square flip-up wings + aperture center ring
+    for (const sx of [-1, 1]) {
+      const wing = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.036, 0.014), iDark);
+      wing.position.set(sx * 0.022, 0.076, -0.02);
+      tIron.add(wing);
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.012, 0.004), iCyan);
+      bar.position.set(sx * 0.014, 0.078, -0.013);
+      tIron.add(bar);
+    }
+    const base = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.01, 0.026), iSteel);
+    base.position.set(0, 0.058, -0.02);
+    tIron.add(base);
+    // Guarded front tactical post with bright green-cyan fiber tip
+    for (const sx of [-1, 1]) {
+      const ear = new THREE.Mesh(new THREE.BoxGeometry(0.005, 0.032, 0.012), iSteel);
+      ear.position.set(sx * 0.016, 0.072, -0.78);
+      tIron.add(ear);
+    }
+    const fPost = new THREE.Mesh(new THREE.BoxGeometry(0.005, 0.028, 0.008), iDark);
+    fPost.position.set(0, 0.068, -0.78);
+    tIron.add(fPost);
+    const fTip = new THREE.Mesh(new THREE.SphereGeometry(0.0042, 6, 6), iGreen);
+    fTip.position.set(0, 0.08, -0.775);
+    tIron.add(fTip);
+    titan_338.add(tIron);
+    titan_338.userData.ironSightNode = tIron;
+
+    // Attach unique swappable 3D optic & barrel attachment models to weapons
+    const buildOpticMesh = (attId: AttachmentId, zPos: number, yBase: number): THREE.Group => {
+      const og = new THREE.Group();
+      og.position.set(0, yBase, zPos);
+      if (attId === 'scope_6x') {
+        // Nex-6x Variable Hunting Scope: sleek matte tube, twin rings, low turrets, cyan objective ring
+        const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.022, 0.24, 14), iDark);
+        tube.rotation.x = Math.PI / 2;
+        og.add(tube);
+        const obj = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.021, 0.07, 14), iDark);
+        obj.rotation.x = Math.PI / 2;
+        obj.position.z = -0.13;
+        og.add(obj);
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.027, 0.0032, 6, 18), iCyan);
+        ring.position.z = -0.163;
+        og.add(ring);
+        for (const rz of [-0.06, 0.05]) {
+          const m = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.034, 0.022), iSteel);
+          m.position.set(0, -0.018, rz);
+          og.add(m);
+        }
+      } else if (attId === 'scope_12x16x') {
+        // Hyperion 12x-16x Sniper Scope: massive bell, tall tactical turrets & piggyback rangefinder pod
+        const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.024, 0.3, 16), iDark);
+        tube.rotation.x = Math.PI / 2;
+        og.add(tube);
+        const bell = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.023, 0.1, 16), iDark);
+        bell.rotation.x = Math.PI / 2;
+        bell.position.z = -0.175;
+        og.add(bell);
+        const cRing = new THREE.Mesh(new THREE.TorusGeometry(0.035, 0.0038, 8, 20), iCyan);
+        cRing.position.z = -0.223;
+        og.add(cRing);
+        const turretTop = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.028, 12), iSteel);
+        turretTop.position.set(0, 0.032, -0.01);
+        og.add(turretTop);
+        const turretSide = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.026, 12), iSteel);
+        turretSide.rotation.z = Math.PI / 2;
+        turretSide.position.set(0.03, 0, -0.01);
+        og.add(turretSide);
+        // Piggyback digital rangefinder pod on top right (matches user's .338 concept!)
+        const rfPod = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.024, 0.056), iSteel);
+        rfPod.position.set(0.018, 0.044, -0.068);
+        og.add(rfPod);
+        const rfScreen = new THREE.Mesh(new THREE.PlaneGeometry(0.02, 0.014), iCyan);
+        rfScreen.position.set(0.018, 0.044, -0.039);
+        og.add(rfScreen);
+        for (const rz of [-0.08, 0.06]) {
+          const m = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.038, 0.026), iSteel);
+          m.position.set(0, -0.02, rz);
+          og.add(m);
+        }
+      } else if (attId === 'pistol_scope_4x') {
+        const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.018, 0.16, 12), iDark);
+        tube.rotation.x = Math.PI / 2;
+        og.add(tube);
+        const cRing = new THREE.Mesh(new THREE.TorusGeometry(0.018, 0.0028, 6, 14), iCyan);
+        cRing.position.z = -0.08;
+        og.add(cRing);
+      } else if (attId === 'red_dot_sight') {
+        // Apex Micro Red-Dot Sight: compact open frame + bright red floating dot
+        const base = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.014, 0.056), iSteel);
+        base.position.y = -0.014;
+        og.add(base);
+        const frame = new THREE.Mesh(new THREE.TorusGeometry(0.017, 0.0038, 6, 16), iDark);
+        frame.position.set(0, 0.01, -0.005);
+        og.add(frame);
+        const rDot = new THREE.Mesh(
+          new THREE.SphereGeometry(0.0035, 6, 6),
+          new THREE.MeshBasicMaterial({ color: 0xf43f5e })
+        );
+        rDot.position.set(0, 0.01, -0.005);
+        og.add(rDot);
+      } else if (attId === 'holo_sight_pro') {
+        // Vanguard Holographic Sight: wide boxy armored window + glowing cyan holo ring
+        const hood = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.038, 0.068), iDark);
+        hood.position.y = 0.005;
+        og.add(hood);
+        const glass = new THREE.Mesh(
+          new THREE.PlaneGeometry(0.034, 0.026),
+          new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.18, side: THREE.DoubleSide })
+        );
+        glass.position.set(0, 0.008, -0.005);
+        og.add(glass);
+        const hRing = new THREE.Mesh(new THREE.TorusGeometry(0.009, 0.0014, 6, 16), iCyan);
+        hRing.position.set(0, 0.008, -0.004);
+        og.add(hRing);
+      }
+      og.visible = false;
+      return og;
+    };
+
+    const buildBarrelMesh = (attId: AttachmentId, zPos: number, yPos: number): THREE.Group => {
+      const bg = new THREE.Group();
+      bg.position.set(0, yPos, zPos);
+      if (attId === 'suppressor_ti') {
+        const can = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.22, 16), iSteel);
+        can.rotation.x = Math.PI / 2;
+        bg.add(can);
+        const band = new THREE.Mesh(new THREE.TorusGeometry(0.025, 0.003, 6, 16), iCyan);
+        band.position.z = 0.08;
+        bg.add(band);
+      } else if (attId === 'fluted_barrel') {
+        const brk = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.044, 0.12), iDark);
+        bg.add(brk);
+        for (const bx of [-0.028, 0.028]) {
+          const trim = new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.01, 0.09), iCyan);
+          trim.position.x = bx;
+          bg.add(trim);
+        }
+      } else if (attId.startsWith('choke_')) {
+        const len = attId === 'choke_full' ? 0.095 : attId === 'choke_modified' ? 0.07 : 0.045;
+        const col = attId === 'choke_full' ? iCyan : attId === 'choke_modified' ? iAmber : iBrass;
+        const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.025, len, 14), iSteel);
+        tube.rotation.x = Math.PI / 2;
+        bg.add(tube);
+        const stripe = new THREE.Mesh(new THREE.TorusGeometry(0.025, 0.0032, 6, 16), col);
+        stripe.position.z = -len * 0.35;
+        bg.add(stripe);
+      }
+      bg.visible = false;
+      return bg;
+    };
+
+    // Wire unique 3D optics & barrel attachments to Titan-99 .338 Mag Rifle
+    const tNodes: Partial<Record<AttachmentId, THREE.Object3D>> = {};
+    for (const oId of ['scope_6x', 'scope_12x16x', 'red_dot_sight', 'holo_sight_pro'] as AttachmentId[]) {
+      const m = buildOpticMesh(oId, -0.02, 0.098);
+      titan_338.add(m);
+      tNodes[oId] = m;
+    }
+    for (const bId of ['suppressor_ti', 'fluted_barrel'] as AttachmentId[]) {
+      const m = buildBarrelMesh(bId, -1.04, 0.025);
+      titan_338.add(m);
+      tNodes[bId] = m;
+    }
+    titan_338.userData.attachmentNodes = {
+      ...(titan_338.userData.attachmentNodes || {}),
+      ...tNodes,
+    };
+
+    // Wire Red-Dot, Holo & Choke visual attachments to other compatible firearms too
+    const extraOpticTargets: [THREE.Group, number, number][] = [
+      [viper7, -0.02, 0.092],
+      [thumper_carbine, -0.04, 0.088],
+      [obsidian_magnum, -0.02, 0.088],
+      [dustwind_revolver, -0.02, 0.088],
+      [phantom_crossbow, 0.02, 0.092],
+    ];
+    for (const [grp, zp, yp] of extraOpticTargets) {
+      const nodes: Partial<Record<AttachmentId, THREE.Object3D>> = {
+        ...(grp.userData.attachmentNodes || {}),
+      };
+      for (const oId of ['red_dot_sight', 'holo_sight_pro'] as AttachmentId[]) {
+        if (!nodes[oId]) {
+          const m = buildOpticMesh(oId, zp, yp);
+          grp.add(m);
+          nodes[oId] = m;
+        }
+      }
+      if (grp === dustwind_revolver || grp === obsidian_magnum) {
+        if (!nodes.pistol_scope_4x) {
+          const ps = buildOpticMesh('pistol_scope_4x', zp - 0.04, yp + 0.008);
+          grp.add(ps);
+          nodes.pistol_scope_4x = ps;
+        }
+      }
+      grp.userData.attachmentNodes = nodes;
+    }
+
+    // Wire unique visual Barrel Choke tubes onto Ironclad 12G Pump Shotgun
+    const sgNodes: Partial<Record<AttachmentId, THREE.Object3D>> = {
+      ...(ironclad_12g.userData.attachmentNodes || {}),
+    };
+    for (const cId of ['choke_improved', 'choke_modified', 'choke_full'] as AttachmentId[]) {
+      const m = buildBarrelMesh(cId, -0.75, 0.042);
+      ironclad_12g.add(m);
+      sgNodes[cId] = m;
+    }
+    ironclad_12g.userData.attachmentNodes = sgNodes;
+  }
+
+  // 3. Krell-45 Lever Carbine — Classic Buckhorn V-Notch + Gleaming Brass Bead
+  if (!thumper_carbine.userData.ironSightNode) {
+    const kIron = new THREE.Group();
+    for (const sx of [-1, 1]) {
+      const ear = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.024, 0.01), iDark);
+      ear.position.set(sx * 0.014, 0.072, -0.14);
+      ear.rotation.z = sx * -0.42;
+      kIron.add(ear);
+    }
+    const fPost = new THREE.Mesh(new THREE.BoxGeometry(0.005, 0.022, 0.01), iDark);
+    fPost.position.set(0, 0.066, -0.58);
+    kIron.add(fPost);
+    const brassBead = new THREE.Mesh(new THREE.SphereGeometry(0.0052, 8, 8), iBrass);
+    brassBead.position.set(0, 0.076, -0.58);
+    kIron.add(brassBead);
+    thumper_carbine.add(kIron);
+    thumper_carbine.userData.ironSightNode = kIron;
+  }
+
+  // 4. Obsidian .440 Sidearm — Square Tactical 3-Dot Combat Sights
+  if (!obsidian_magnum.userData.ironSightNode) {
+    const oIron = new THREE.Group();
+    for (const sx of [-1, 1]) {
+      const block = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.022, 0.016), iDark);
+      block.position.set(sx * 0.016, 0.074, -0.02);
+      oIron.add(block);
+      const rDot = new THREE.Mesh(new THREE.SphereGeometry(0.0032, 6, 6), iCyan);
+      rDot.position.set(sx * 0.016, 0.076, -0.011);
+      oIron.add(rDot);
+    }
+    const fPost = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.022, 0.014), iDark);
+    fPost.position.set(0, 0.072, -0.36);
+    oIron.add(fPost);
+    const fDot = new THREE.Mesh(new THREE.SphereGeometry(0.0038, 6, 6), iGreen);
+    fDot.position.set(0, 0.078, -0.352);
+    oIron.add(fDot);
+    obsidian_magnum.add(oIron);
+    obsidian_magnum.userData.ironSightNode = oIron;
+  }
+
+  // 5. Dustwind .357 Snub — Wide Unobstructed Tactical 3-Dot Notch Sight Picture ([•]  ▲  [•])
+  {
+    const dIron = new THREE.Group();
+    for (const sx of [-1, 1]) {
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(0.009, 0.018, 0.016), iSteel);
+      wall.position.set(sx * 0.018, 0.076, 0.052);
+      dIron.add(wall);
+      const rDot = new THREE.Mesh(new THREE.SphereGeometry(0.0028, 8, 8), iCyan);
+      rDot.position.set(sx * 0.018, 0.078, 0.06);
+      dIron.add(rDot);
+    }
+    const fBlade = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.02, 0.014), iDark);
+    fBlade.position.set(0, 0.072, -0.21);
+    dIron.add(fBlade);
+    const fDot = new THREE.Mesh(new THREE.SphereGeometry(0.0034, 8, 8), iGreen);
+    fDot.position.set(0, 0.08, -0.203);
+    dIron.add(fDot);
+    dustwind_revolver.add(dIron);
+    dustwind_revolver.userData.ironSightNode = dIron;
+  }
+
+  // 6. Ironclad 12G Pump Shotgun — Vented Rib Channel + Bright Glowing Front Shotgun Bead
+  {
+    const sIron = new THREE.Group();
+    const rib = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.008, 0.62), iDark);
+    rib.position.set(0, 0.064, -0.4);
+    sIron.add(rib);
+    for (const sx of [-1, 1]) {
+      const rBump = new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.014, 0.018), iSteel);
+      rBump.position.set(sx * 0.013, 0.074, -0.06);
+      sIron.add(rBump);
+      const rDot = new THREE.Mesh(new THREE.SphereGeometry(0.003, 6, 6), iCyan);
+      rDot.position.set(sx * 0.013, 0.076, -0.05);
+      sIron.add(rDot);
+    }
+    const fBeadBase = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.008, 0.014, 8), iBrass);
+    fBeadBase.position.set(0, 0.07, -0.71);
+    sIron.add(fBeadBase);
+    const fBead = new THREE.Mesh(new THREE.SphereGeometry(0.0075, 10, 10), iGreen);
+    fBead.position.set(0, 0.08, -0.71);
+    sIron.add(fBead);
+    ironclad_12g.add(sIron);
+    ironclad_12g.userData.ironSightNode = sIron;
+  }
+
   return {
     viper7,
+    titan_338,
     solstice_bow,
+    phantom_crossbow,
     thumper_carbine,
     obsidian_magnum,
+    dustwind_revolver,
+    ironclad_12g,
     binoculars,
   };
 }
@@ -1745,6 +2713,172 @@ export function updateWeaponReloadAnimation(
   reloadProgress: number
 ): void {
   const p = THREE.MathUtils.clamp(reloadProgress, 0, 1);
+
+  // Dedicated 4-stage heavy reload animation for Phantom-X Tactical Crossbow:
+  // 0.00..0.22 Dip down & tilt • 0.22..0.58 Draw heavy string back with tension tremor • 0.58..0.84 Drop & slide bolt in • 0.84..1.00 Level & lock
+  if (weaponId === 'phantom_crossbow') {
+    const xbBolt = vm.userData.xbBoltGroup as THREE.Group | undefined;
+    const strL = vm.userData.xbStringLeft as THREE.Mesh | undefined;
+    const strR = vm.userData.xbStringRight as THREE.Mesh | undefined;
+    const setStrDraw = (t: number) => {
+      // t = 0 (released forward near prod) -> t = 1 (drawn back to latch)
+      const z = THREE.MathUtils.lerp(-0.22, -0.1, t);
+      const ang = THREE.MathUtils.lerp(0.04, 0.62, t);
+      const scaleX = THREE.MathUtils.lerp(0.84, 1.0, t);
+      if (strL) {
+        strL.position.z = z;
+        strL.rotation.y = -ang;
+        strL.scale.y = scaleX;
+      }
+      if (strR) {
+        strR.position.z = z;
+        strR.rotation.y = ang;
+        strR.scale.y = scaleX;
+      }
+    };
+    if (p <= 0 || p >= 1) {
+      vm.rotation.set(0, 0, 0);
+      if (xbBolt) {
+        xbBolt.visible = true;
+        xbBolt.position.set(0, 0, 0);
+        xbBolt.rotation.set(0, 0, 0);
+      }
+      setStrDraw(1);
+      return;
+    }
+
+    if (p < 0.22) {
+      // Stage 1: Dip crossbow downward & angle slightly left as if planting stirrup
+      const k = p / 0.22;
+      const ease = k * k * (3 - 2 * k);
+      vm.rotation.set(-0.46 * ease, 0.14 * ease, 0.22 * ease);
+      if (xbBolt) xbBolt.visible = false;
+      setStrDraw(0);
+    } else if (p < 0.58) {
+      // Stage 2: Heavy slow string pull back to trigger latch with subtle tension tremor
+      const k = (p - 0.22) / 0.36;
+      const ease = 1 - Math.pow(1 - k, 2.2);
+      const tremor = Math.sin(k * 38) * 0.012 * Math.sin(k * Math.PI);
+      vm.rotation.set(-0.46 + 0.16 * ease + tremor, 0.14, 0.22 - 0.06 * ease);
+      if (xbBolt) xbBolt.visible = false;
+      setStrDraw(ease);
+    } else if (p < 0.84) {
+      // Stage 3: Drop glowing broadhead bolt in from above-rear and slide forward onto rail groove
+      const k = (p - 0.58) / 0.26;
+      const ease = 1 - Math.pow(1 - k, 3);
+      vm.rotation.set(-0.3 + 0.1 * ease, 0.14 - 0.08 * ease, 0.16 - 0.08 * ease);
+      setStrDraw(1);
+      if (xbBolt) {
+        xbBolt.visible = true;
+        xbBolt.position.set(0, (1 - ease) * 0.14, (1 - ease) * 0.18);
+        xbBolt.rotation.set((1 - ease) * -0.22, 0, 0);
+      }
+    } else {
+      // Stage 4: Snap smoothly back to ready shoulder position
+      const k = (p - 0.84) / 0.16;
+      const ease = k * k * (3 - 2 * k);
+      vm.rotation.set(-0.2 * (1 - ease), 0.06 * (1 - ease), 0.08 * (1 - ease));
+      setStrDraw(1);
+      if (xbBolt) {
+        xbBolt.visible = true;
+        xbBolt.position.set(0, 0, 0);
+        xbBolt.rotation.set(0, 0, 0);
+      }
+    }
+    return;
+  }
+
+  // Dedicated reload animation for Titan-99 .338 Mag Bolt Rifle (cant -> drop mag -> insert -> cycle bolt)
+  if (weaponId === 'titan_338') {
+    const mag = vm.userData.magNode as THREE.Mesh | undefined;
+    const bArm = vm.userData.boltArmNode as THREE.Mesh | undefined;
+    const bKnob = vm.userData.boltKnobNode as THREE.Mesh | undefined;
+    if (p <= 0 || p >= 1) {
+      vm.rotation.set(0, 0, 0);
+      if (mag) mag.position.set(0, -0.078, -0.03);
+      if (bArm) { bArm.position.set(0.045, -0.002, 0.09); bArm.rotation.z = 0.72; }
+      if (bKnob) bKnob.position.set(0.072, -0.025, 0.1);
+      return;
+    }
+    if (p < 0.25) {
+      const k = p / 0.25;
+      vm.rotation.set(-0.22 * k, 0.16 * k, 0.34 * k);
+      if (mag) mag.position.set(0, -0.078 - k * 0.22, -0.03);
+    } else if (p < 0.56) {
+      const k = (p - 0.25) / 0.31;
+      const ease = 1 - Math.pow(1 - k, 2.6);
+      vm.rotation.set(-0.22, 0.16, 0.34);
+      if (mag) mag.position.set(0, -0.3 + ease * 0.222, -0.03);
+    } else if (p < 0.86) {
+      // Pull bolt handle back & push forward to chamber .338 round
+      const k = (p - 0.56) / 0.3;
+      const cycle = Math.sin(k * Math.PI);
+      vm.rotation.set(-0.18 + 0.08 * cycle, 0.1, 0.2 - 0.12 * cycle);
+      if (mag) mag.position.set(0, -0.078, -0.03);
+      if (bArm) { bArm.position.set(0.045, -0.002 + cycle * 0.02, 0.09 + cycle * 0.08); bArm.rotation.z = 0.72 - cycle * 0.45; }
+      if (bKnob) bKnob.position.set(0.072, -0.025 + cycle * 0.02, 0.1 + cycle * 0.08);
+    } else {
+      const k = (p - 0.86) / 0.14;
+      vm.rotation.set(-0.18 * (1 - k), 0.1 * (1 - k), 0.08 * (1 - k));
+      if (bArm) { bArm.position.set(0.045, -0.002, 0.09); bArm.rotation.z = 0.72; }
+      if (bKnob) bKnob.position.set(0.072, -0.025, 0.1);
+    }
+    return;
+  }
+
+  // Dedicated reload animation for Dustwind .357 Snub (tilt -> swing cylinder out & spin -> slap shut)
+  if (weaponId === 'dustwind_revolver') {
+    const cyl = vm.userData.cylNode as THREE.Mesh | undefined;
+    if (p <= 0 || p >= 1) {
+      vm.rotation.set(0, 0, 0);
+      if (cyl) { cyl.position.set(0, 0.016, -0.005); cyl.rotation.z = 0; }
+      return;
+    }
+    if (p < 0.24) {
+      const k = p / 0.24;
+      vm.rotation.set(-0.28 * k, -0.2 * k, -0.58 * k);
+      if (cyl) cyl.position.x = -k * 0.044;
+    } else if (p < 0.72) {
+      const k = (p - 0.24) / 0.48;
+      vm.rotation.set(-0.28 + Math.sin(k * Math.PI) * 0.12, -0.2, -0.58);
+      if (cyl) { cyl.position.x = -0.044; cyl.rotation.z = k * Math.PI * 3; }
+    } else {
+      const k = (p - 0.72) / 0.28;
+      const ease = 1 - Math.pow(1 - k, 2.5);
+      vm.rotation.set(-0.28 * (1 - ease), -0.2 * (1 - ease), -0.58 * (1 - ease));
+      if (cyl) { cyl.position.x = -0.044 * (1 - ease); cyl.rotation.z = 0; }
+    }
+    return;
+  }
+
+  // Dedicated reload animation for Ironclad 12G Pump Shotgun (tilt loading port -> feed shells -> rack pump!)
+  if (weaponId === 'ironclad_12g') {
+    const pump = vm.userData.pumpNode as THREE.Mesh | undefined;
+    if (p <= 0 || p >= 1) {
+      vm.rotation.set(0, 0, 0);
+      if (pump) pump.position.z = -0.39;
+      return;
+    }
+    if (p < 0.68) {
+      // Rhythmic shell feeding pulses into bottom loading port
+      const k = p / 0.68;
+      const dip = Math.sin(k * Math.PI * 3) * 0.06;
+      vm.rotation.set(0.32 + dip, -0.18, -0.35);
+      if (pump) pump.position.z = -0.39;
+    } else if (p < 0.9) {
+      // Sharp pump-action rack back and slam forward
+      const k = (p - 0.68) / 0.22;
+      const rack = Math.sin(k * Math.PI);
+      vm.rotation.set(0.18 - rack * 0.1, -0.08 * (1 - k), -0.15 * (1 - k));
+      if (pump) pump.position.z = -0.39 + rack * 0.115;
+    } else {
+      const k = (p - 0.9) / 0.1;
+      vm.rotation.set(0.08 * (1 - k), 0, 0);
+      if (pump) pump.position.z = -0.39;
+    }
+    return;
+  }
+
   if (p <= 0 || p >= 1) {
     vm.rotation.set(0, 0, 0);
     const rig = vm.userData.reloadRig as
@@ -1939,18 +3073,34 @@ export class BallisticsSystem {
     age: number;
     maxAge: number;
     kind: 'puff' | 'stuck_arrow';
+    surface?: ImpactSurface;
     baseRot?: THREE.Euler;
-    specks?: { mesh: THREE.Mesh; vel: THREE.Vector3 }[];
+    scaleMul?: number;
+    flash?: THREE.Mesh;
+    puffs?: { mesh: THREE.Mesh; vel: THREE.Vector3; growRate: number }[];
+    specks?: {
+      mesh: THREE.Mesh;
+      vel: THREE.Vector3;
+      gravity: number;
+      isSpark?: boolean;
+      bounce?: boolean;
+      baseOpacity: number;
+    }[];
     ring?: THREE.Mesh;
   }[] = [];
   private raycaster = new THREE.Raycaster();
   private bulletGeo = createBulletGeometry();
   private speckGeo = new THREE.DodecahedronGeometry(0.055, 0);
-  private ringGeo = new THREE.RingGeometry(0.08, 0.22, 16);
+  private sparkGeo = new THREE.CylinderGeometry(0.011, 0.004, 0.36, 4);
+  private puffGeo = new THREE.SphereGeometry(0.18, 7, 6);
+  private flashGeo = new THREE.SphereGeometry(0.16, 8, 6);
+  private ringGeo = new THREE.RingGeometry(0.08, 0.24, 18);
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
+    this.raycaster.layers.set(1); // Match animal physics-only hitbox layer
     this.ringGeo.rotateX(-Math.PI / 2);
+    this.sparkGeo.rotateX(Math.PI / 2);
   }
 
   public spawnProjectile(
@@ -1964,24 +3114,43 @@ export class BallisticsSystem {
       baseDamage?: number;
       baseBleed?: number;
       penetration?: number;
+      dragRate?: number;
+      isTracker?: boolean;
     }
   ): void {
     const w = WEAPON_DEFS[weaponId];
     const a = AMMO_DEFS[ammoId];
-    const isArrow = weaponId === 'solstice_bow';
+    const isArrow = weaponId === 'solstice_bow' || weaponId === 'phantom_crossbow';
+    const isBolt = weaponId === 'phantom_crossbow';
+    const isTracker = Boolean(statOverride?.isTracker ?? a.isTracker);
+    const thickness = a.grain ? 0.78 + (a.grain - 350) / 360 : 1.0;
 
     let geo: THREE.BufferGeometry;
     if (isArrow) {
-      geo = new THREE.CylinderGeometry(0.015, 0.015, 0.55, 5);
+      geo = new THREE.CylinderGeometry(
+        0.015 * thickness,
+        0.015 * thickness,
+        isBolt ? 0.4 : 0.55,
+        6
+      );
       geo.rotateX(Math.PI / 2);
     } else {
       geo = this.bulletGeo.clone();
     }
 
     const mat = new THREE.MeshBasicMaterial({
-      color: isArrow ? 0x52f2ff : 0xffd269,
+      color: isTracker ? 0x67e8f9 : isArrow ? 0x52f2ff : 0xffd269,
     });
     const mesh = new THREE.Mesh(geo, mat);
+    let beaconMesh: THREE.Mesh | undefined;
+    if (isTracker && isArrow) {
+      beaconMesh = new THREE.Mesh(
+        new THREE.SphereGeometry(0.036, 8, 8),
+        new THREE.MeshBasicMaterial({ color: 0x38ffda })
+      );
+      beaconMesh.position.set(0, 0, isBolt ? -0.21 : -0.28);
+      mesh.add(beaconMesh);
+    }
     mesh.position.copy(origin);
     mesh.lookAt(origin.clone().add(direction));
     this.scene.add(mesh);
@@ -1994,7 +3163,10 @@ export class BallisticsSystem {
       vel: direction.clone().normalize().multiplyScalar(speed),
       initialSpeed: Math.max(1, speed),
       gravityScale: w.gravityScale,
-      windDriftScale: statOverride?.windDriftScale ?? w.windDriftScale,
+      windDriftScale: (statOverride?.windDriftScale ?? w.windDriftScale) * (a.windDriftMul ?? 1.0),
+      dragRate: statOverride?.dragRate ?? a.dragRate ?? 0.08,
+      isTracker,
+      beaconMesh,
       damage: statOverride?.baseDamage ?? w.baseDamage,
       bleed: (statOverride?.baseBleed ?? w.baseBleed) * a.bleedBonus,
       penetration: basePen,
@@ -2006,6 +3178,7 @@ export class BallisticsSystem {
       origin: origin.clone(),
       age: 0,
       hitAnimalIds: new Set<string>(),
+      hitBushIndices: new Set<number>(),
     });
   }
 
@@ -2015,7 +3188,9 @@ export class BallisticsSystem {
     windSpeed: number,
     targets: THREE.Object3D[],
     onHit: (hit: ProjectileHitResult) => void,
-    getSpeciesId?: (animalId: string) => SpeciesId | undefined
+    getSpeciesId?: (animalId: string) => SpeciesId | undefined,
+    worldObstacles?: WorldImpactObstacle[],
+    worldBushes?: WorldBushCluster[]
   ): void {
     const windX = Math.cos(windAngle) * windSpeed;
     const windZ = Math.sin(windAngle) * windSpeed;
@@ -2030,44 +3205,128 @@ export class BallisticsSystem {
         continue;
       }
 
-      // Apply gravity, slight aerodynamic drag over distance, & wind drift
+      // Apply gravity, real grain-based aerodynamic drag (heavier = slower deceleration!), & wind drift
       p.vel.y -= 9.81 * p.gravityScale * dt;
       p.vel.x += windX * p.windDriftScale * dt;
       p.vel.z += windZ * p.windDriftScale * dt;
-      const drag = Math.max(0.86, 1 - 0.08 * dt);
+      const drag = Math.exp(-(p.dragRate ?? 0.08) * dt);
       p.vel.multiplyScalar(drag);
+
+      // Blink tracker arrow/bolt fletching beacon light
+      if (p.beaconMesh) {
+        const blinkOn = Math.sin(p.age * 16) > 0;
+        const bMat = p.beaconMesh.material as THREE.MeshBasicMaterial;
+        bMat.color.setHex(blinkOn ? 0x38ffda : 0xff9f2e);
+        p.beaconMesh.scale.setScalar(blinkOn ? 1.35 : 0.72);
+      }
 
       nextPos.copy(p.pos).addScaledVector(p.vel, dt);
       segDir.copy(nextPos).sub(p.pos);
       const segLen = segDir.length();
-      // Sample terrain along the segment so fast rifle rounds don't pass through hill crests
+      // High-precision interpolated terrain check along projectile segment so fast .338 (1078 m/s) shots never falsely clip slopes
       let terrainHitDist = Infinity;
-      const steps = segLen > 6 ? 3 : 1;
+      const steps = Math.max(4, Math.ceil(segLen / 1.5));
+      let prevAbove = p.pos.y - getTerrainHeight(p.pos.x, p.pos.z);
       for (let s = 1; s <= steps; s++) {
         const t = s / steps;
         const sx = p.pos.x + (nextPos.x - p.pos.x) * t;
         const sy = p.pos.y + (nextPos.y - p.pos.y) * t;
         const sz = p.pos.z + (nextPos.z - p.pos.z) * t;
-        if (sy <= getTerrainHeight(sx, sz)) {
-          terrainHitDist = segLen * t;
+        const curAbove = sy - (getTerrainHeight(sx, sz) - 0.02);
+        if (curAbove <= 0) {
+          const prevT = (s - 1) / steps;
+          const frac = prevAbove > 0 ? prevAbove / (prevAbove - curAbove) : 0;
+          terrainHitDist = segLen * (prevT + (t - prevT) * frac);
           break;
+        }
+        prevAbove = curAbove;
+      }
+
+      // Check solid rock & flora cylinder obstacles along the projectile segment
+      let obstacleHitDist = Infinity;
+      let obstacleHitSurface: ImpactSurface = 'rock';
+      let obstacleHitPoint: THREE.Vector3 | null = null;
+      let obstacleHitNormal: THREE.Vector3 | null = null;
+
+      if (worldObstacles && worldObstacles.length > 0 && segLen > 0.0001) {
+        const minX = Math.min(p.pos.x, nextPos.x);
+        const maxX = Math.max(p.pos.x, nextPos.x);
+        const minZ = Math.min(p.pos.z, nextPos.z);
+        const maxZ = Math.max(p.pos.z, nextPos.z);
+        const dx = nextPos.x - p.pos.x;
+        const dz = nextPos.z - p.pos.z;
+        const lenSqXZ = dx * dx + dz * dz;
+
+        for (let oi = 0; oi < worldObstacles.length; oi++) {
+          const obs = worldObstacles[oi];
+          const r = obs.radius;
+          if (
+            obs.x + r < minX ||
+            obs.x - r > maxX ||
+            obs.z + r < minZ ||
+            obs.z - r > maxZ
+          ) {
+            continue;
+          }
+
+          let hitT = -1;
+          if (lenSqXZ > 0.00001) {
+            const fx = p.pos.x - obs.x;
+            const fz = p.pos.z - obs.z;
+            const b = 2 * (fx * dx + fz * dz);
+            const c = fx * fx + fz * fz - r * r;
+            const disc = b * b - 4 * lenSqXZ * c;
+            if (disc < 0) continue;
+            const sqrtDisc = Math.sqrt(disc);
+            const t0 = (-b - sqrtDisc) / (2 * lenSqXZ);
+            const t1 = (-b + sqrtDisc) / (2 * lenSqXZ);
+            if (t0 >= 0 && t0 <= 1) {
+              hitT = t0;
+            } else if (t0 < 0 && t1 >= 0) {
+              // Inside cylinder already — only count if we started near the rim, skip if player is shooting out of a tree stand
+              continue;
+            } else {
+              continue;
+            }
+          } else {
+            continue;
+          }
+
+          const d = hitT * segLen;
+          if (d >= obstacleHitDist || d >= terrainHitDist) continue;
+
+          const hx = p.pos.x + dx * hitT;
+          const hy = p.pos.y + (nextPos.y - p.pos.y) * hitT;
+          const hz = p.pos.z + dz * hitT;
+          const baseGroundY = getTerrainHeight(obs.x, obs.z);
+          const obsHeight = obs.height ?? (obs.kind === 'rock' ? 2.4 : 8.0);
+          if (hy < baseGroundY - 0.35 || hy > baseGroundY + obsHeight) continue;
+
+          obstacleHitDist = d;
+          obstacleHitSurface = obs.kind === 'flora' ? 'flora' : 'rock';
+          obstacleHitPoint = new THREE.Vector3(hx, hy, hz);
+          const nx = hx - obs.x;
+          const nz = hz - obs.z;
+          const nLen = Math.hypot(nx, nz) || 1;
+          obstacleHitNormal = new THREE.Vector3(nx / nLen, obs.kind === 'rock' ? 0.25 : 0.08, nz / nLen).normalize();
         }
       }
 
+      const envHitDist = Math.min(terrainHitDist, obstacleHitDist);
       let stopped = false;
 
       if (segLen > 0.0001) {
         segDir.divideScalar(segLen);
         this.raycaster.set(p.pos, segDir);
-        this.raycaster.far = Math.min(segLen, terrainHitDist);
+        this.raycaster.far = Math.min(segLen, envHitDist + 0.15);
 
         const intersects = this.raycaster.intersectObjects(targets, false);
-        if (intersects.length > 0 && intersects[0].distance <= terrainHitDist) {
+        if (intersects.length > 0 && intersects[0].distance <= envHitDist) {
           // Group all raycast intersections along this segment by animal, preserving front-to-back order
           const animalOrder: string[] = [];
           const hitsByAnimal = new Map<string, THREE.Intersection[]>();
           for (const hit of intersects) {
-            if (hit.distance > terrainHitDist) break;
+            if (hit.distance > envHitDist) break;
             const animalId = hit.object.userData?.animalId as string | undefined;
             if (!animalId || p.hitAnimalIds.has(animalId)) continue;
             if (!hitsByAnimal.has(animalId)) {
@@ -2078,7 +3337,21 @@ export class BallisticsSystem {
           }
 
           for (const targetAnimalId of animalOrder) {
-            const animalHits = hitsByAnimal.get(targetAnimalId)!;
+            // Re-trace strictly through this animal's full body depth (up to 6m past entry)
+            // so hits near a frame boundary never cut off before checking Heart/Lungs/Stomach!
+            const animalTargets = targets.filter(
+              (t) => t.userData?.animalId === targetAnimalId
+            );
+            this.raycaster.set(p.pos, segDir);
+            this.raycaster.far = Math.min(segLen + 6.0, envHitDist);
+            const fullAnimalHits = this.raycaster.intersectObjects(
+              animalTargets,
+              false
+            );
+            const animalHits =
+              fullAnimalHits.length > 0
+                ? fullAnimalHits
+                : hitsByAnimal.get(targetAnimalId)!;
             const firstHit = animalHits[0];
             p.hitAnimalIds.add(targetAnimalId);
 
@@ -2209,19 +3482,86 @@ export class BallisticsSystem {
         }
       }
 
-      if (terrainHitDist < Infinity && !stopped) {
-        const tHit = segLen > 0.0001 ? Math.min(1, terrainHitDist / segLen) : 0;
-        const hx = p.pos.x + (nextPos.x - p.pos.x) * tHit;
-        const hz = p.pos.z + (nextPos.z - p.pos.z) * tHit;
-        const hy = getTerrainHeight(hx, hz);
-        this.spawnGroundImpact(
-          new THREE.Vector3(hx, hy, hz),
-          p.vel.clone().normalize(),
-          p.isArrow
-        );
+      // Pass-through flora puffs when bullets/arrows cut through hiding bushes
+      if (worldBushes && worldBushes.length > 0 && !stopped && segLen > 0.0001) {
+        const minX = Math.min(p.pos.x, nextPos.x);
+        const maxX = Math.max(p.pos.x, nextPos.x);
+        const minZ = Math.min(p.pos.z, nextPos.z);
+        const maxZ = Math.max(p.pos.z, nextPos.z);
+        const maxDist = Math.min(segLen, envHitDist);
+        for (let bi = 0; bi < worldBushes.length; bi++) {
+          if (p.hitBushIndices.has(bi)) continue;
+          const bush = worldBushes[bi];
+          const br = bush.radius * 0.9;
+          if (
+            bush.x + br < minX ||
+            bush.x - br > maxX ||
+            bush.z + br < minZ ||
+            bush.z - br > maxZ
+          ) {
+            continue;
+          }
+          // Closest point on segment to bush center
+          const bx = bush.x - p.pos.x;
+          const by = bush.y + 1.15 - p.pos.y;
+          const bz = bush.z - p.pos.z;
+          const proj = THREE.MathUtils.clamp(bx * segDir.x + by * segDir.y + bz * segDir.z, 0, maxDist);
+          const cx = p.pos.x + segDir.x * proj;
+          const cy = p.pos.y + segDir.y * proj;
+          const cz = p.pos.z + segDir.z * proj;
+          const distSq = (cx - bush.x) ** 2 + (cy - (bush.y + 1.15)) ** 2 + (cz - bush.z) ** 2;
+          if (distSq <= br * br) {
+            p.hitBushIndices.add(bi);
+            const bushNormal = new THREE.Vector3(cx - bush.x, 0.35, cz - bush.z).normalize();
+            this.spawnSurfaceImpact(
+              new THREE.Vector3(cx, cy, cz),
+              bushNormal,
+              p.vel.clone().normalize(),
+              'flora',
+              p.isArrow,
+              p.origin.distanceTo(new THREE.Vector3(cx, cy, cz)),
+              true
+            );
+          }
+        }
       }
 
-      if (stopped || terrainHitDist < Infinity) {
+      if (envHitDist < Infinity && !stopped) {
+        if (obstacleHitDist < terrainHitDist && obstacleHitPoint && obstacleHitNormal) {
+          this.spawnSurfaceImpact(
+            obstacleHitPoint,
+            obstacleHitNormal,
+            p.vel.clone().normalize(),
+            obstacleHitSurface,
+            p.isArrow,
+            p.origin.distanceTo(obstacleHitPoint),
+            false
+          );
+        } else {
+          const tHit = segLen > 0.0001 ? Math.min(1, terrainHitDist / segLen) : 0;
+          const hx = p.pos.x + (nextPos.x - p.pos.x) * tHit;
+          const hz = p.pos.z + (nextPos.z - p.pos.z) * tHit;
+          const hy = getTerrainHeight(hx, hz);
+          const eps = 0.6;
+          const hL = getTerrainHeight(hx - eps, hz);
+          const hR = getTerrainHeight(hx + eps, hz);
+          const hD = getTerrainHeight(hx, hz - eps);
+          const hU = getTerrainHeight(hx, hz + eps);
+          const groundNormal = new THREE.Vector3(hL - hR, 2 * eps, hD - hU).normalize();
+          const hitPt = new THREE.Vector3(hx, hy, hz);
+          this.spawnSurfaceImpact(
+            hitPt,
+            groundNormal,
+            p.vel.clone().normalize(),
+            'ground',
+            p.isArrow,
+            p.origin.distanceTo(hitPt),
+            false
+          );
+        }
+      }
+
+      if (stopped || envHitDist < Infinity) {
         this.removeProjectile(i);
         continue;
       }
@@ -2234,54 +3574,269 @@ export class BallisticsSystem {
     this.updateImpacts(dt);
   }
 
-  private spawnGroundImpact(point: THREE.Vector3, dir: THREE.Vector3, isArrow: boolean): void {
+  private spawnSurfaceImpact(
+    point: THREE.Vector3,
+    normal: THREE.Vector3,
+    dir: THREE.Vector3,
+    surface: ImpactSurface,
+    isArrow: boolean,
+    distFromOrigin: number,
+    isPassThrough: boolean
+  ): void {
     // Cap active impacts so long sessions stay lightweight
-    if (this.impacts.length > 26) {
+    while (this.impacts.length > 44) {
       this.disposeImpact(0);
     }
 
-    // 1. Expanding dust/spark puff + 5 flying specks
+    // Scale gently upward with distance so players can clearly see where long shots land
+    const distScale = THREE.MathUtils.clamp(0.85 + distFromOrigin / 110, 0.85, 2.35) * (isPassThrough ? 0.72 : 1.0);
     const puffGroup = new THREE.Group();
     puffGroup.position.copy(point);
 
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: isArrow ? 0x67e8f9 : 0xfde68a,
+    // Orient a helper quaternion so +Y aligns with the surface normal
+    const up = new THREE.Vector3(0, 1, 0);
+    const normQuat = new THREE.Quaternion().setFromUnitVectors(up, normal.clone().normalize());
+
+    // 1. Bright brief flash core for instant shot-placement readability
+    const flashColor =
+      isArrow
+        ? 0x7dd3fc
+        : surface === 'rock'
+          ? 0xfff3c4
+          : surface === 'flora'
+            ? 0x5eead4
+            : 0xfde68a;
+    const flashMat = new THREE.MeshBasicMaterial({
+      color: flashColor,
       transparent: true,
-      opacity: 0.72,
+      opacity: isPassThrough ? 0.45 : 0.96,
+      depthWrite: false,
+    });
+    const flash = new THREE.Mesh(this.flashGeo, flashMat);
+    flash.position.copy(normal).multiplyScalar(0.08 * distScale);
+    const flashBaseScale = (surface === 'rock' ? 1.5 : 1.25) * distScale;
+    flash.scale.setScalar(flashBaseScale);
+    puffGroup.add(flash);
+
+    // 2. Expanding shockwave ring aligned to surface normal
+    const ringColor =
+      isArrow
+        ? 0x67e8f9
+        : surface === 'rock'
+          ? 0xffcf70
+          : surface === 'flora'
+            ? 0x38ffda
+            : 0xfde68a;
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: ringColor,
+      transparent: true,
+      opacity: isPassThrough ? 0.45 : 0.82,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
     const ring = new THREE.Mesh(this.ringGeo, ringMat);
-    ring.position.y = 0.06;
+    ring.quaternion.copy(normQuat);
+    ring.position.copy(normal).multiplyScalar(0.06 * distScale);
+    ring.scale.setScalar(0.65 * distScale);
     puffGroup.add(ring);
 
-    const specks: { mesh: THREE.Mesh; vel: THREE.Vector3 }[] = [];
-    const speckColor = isArrow ? 0x7dd3fc : 0xd6d3d1;
-    for (let s = 0; s < 5; s++) {
-      const sm = new THREE.Mesh(
-        this.speckGeo,
-        new THREE.MeshBasicMaterial({
-          color: s === 0 && !isArrow ? 0xfbbf24 : speckColor,
-          transparent: true,
-          opacity: 0.85,
-        })
-      );
-      sm.position.set(0, 0.06, 0);
-      const ang = (s / 5) * Math.PI * 2 + Math.random() * 0.6;
-      const spd = isArrow ? 1.1 + Math.random() * 1.1 : 1.8 + Math.random() * 1.8;
-      puffGroup.add(sm);
-      specks.push({
-        mesh: sm,
-        vel: new THREE.Vector3(Math.cos(ang) * spd, 2.1 + Math.random() * 1.8, Math.sin(ang) * spd),
+    // 3. Billowing dust / spore plume puffs
+    const puffs: { mesh: THREE.Mesh; vel: THREE.Vector3; growRate: number }[] = [];
+    const puffCount = surface === 'ground' ? 3 : surface === 'flora' ? 2 : 1;
+    const puffColor =
+      surface === 'flora'
+        ? isPassThrough
+          ? 0x4be3d2
+          : 0x38bdf8
+        : surface === 'rock'
+          ? 0xcbd5e1
+          : 0x94a3b8;
+    for (let pi = 0; pi < puffCount; pi++) {
+      const pMat = new THREE.MeshBasicMaterial({
+        color: surface === 'ground' && pi === 0 ? 0xd6d3d1 : puffColor,
+        transparent: true,
+        opacity: surface === 'ground' ? 0.58 : 0.48,
+        depthWrite: false,
       });
+      const pm = new THREE.Mesh(this.puffGeo, pMat);
+      pm.position.copy(normal).multiplyScalar(0.1 * distScale);
+      const basePScale = (surface === 'ground' ? 0.85 : 0.65) * distScale;
+      pm.scale.setScalar(basePScale);
+      puffGroup.add(pm);
+      const jitter = new THREE.Vector3(
+        (Math.random() - 0.5) * 1.1,
+        Math.random() * 0.6,
+        (Math.random() - 0.5) * 1.1
+      );
+      const vel = normal
+        .clone()
+        .multiplyScalar((surface === 'ground' ? 2.4 : 1.6) + pi * 0.75)
+        .add(jitter);
+      vel.y += 1.2 + pi * 0.4;
+      puffs.push({ mesh: pm, vel, growRate: (surface === 'ground' ? 2.8 : 2.1) * distScale });
     }
-    this.scene.add(puffGroup);
-    this.impacts.push({ group: puffGroup, age: 0, maxAge: 0.68, kind: 'puff', specks, ring });
 
-    // 2. For arrows, leave the shaft visibly stuck angled into the ground for 12s
-    if (isArrow) {
+    // 4. Surface-specific debris / ricochet sparks / alien spores
+    const specks: {
+      mesh: THREE.Mesh;
+      vel: THREE.Vector3;
+      gravity: number;
+      isSpark?: boolean;
+      bounce?: boolean;
+      baseOpacity: number;
+    }[] = [];
+
+    const refl = dir.clone().reflect(normal).normalize();
+    if (surface === 'rock') {
+      // Bright ricochet spark streaks shooting off the reflected normal + crystal stone chips
+      const sparkCount = isArrow ? 5 : 9;
+      for (let s = 0; s < sparkCount; s++) {
+        const sparkColor = s % 3 === 0 ? 0xffffff : s % 3 === 1 ? 0xffd166 : 0xff9f1c;
+        const sm = new THREE.Mesh(
+          this.sparkGeo,
+          new THREE.MeshBasicMaterial({
+            color: sparkColor,
+            transparent: true,
+            opacity: 0.98,
+            depthWrite: false,
+          })
+        );
+        sm.position.copy(normal).multiplyScalar(0.08);
+        const spread = new THREE.Vector3(
+          (Math.random() - 0.5) * 1.25,
+          (Math.random() - 0.35) * 1.15,
+          (Math.random() - 0.5) * 1.25
+        );
+        const vel = refl
+          .clone()
+          .add(spread)
+          .normalize()
+          .multiplyScalar(5.5 + Math.random() * 7.5);
+        sm.scale.setScalar(distScale * 0.9);
+        sm.lookAt(sm.position.clone().add(vel));
+        puffGroup.add(sm);
+        specks.push({ mesh: sm, vel, gravity: 11.5, isSpark: true, baseOpacity: 0.98 });
+      }
+      // 5 angular stone / alien crystal chips
+      for (let c = 0; c < 5; c++) {
+        const chipColor = c === 0 ? 0x38bdf8 : c === 1 ? 0xc084fc : 0x94a3b8;
+        const cm = new THREE.Mesh(
+          this.speckGeo,
+          new THREE.MeshBasicMaterial({
+            color: chipColor,
+            transparent: true,
+            opacity: 0.9,
+          })
+        );
+        cm.position.copy(normal).multiplyScalar(0.08);
+        cm.scale.setScalar(0.85 * distScale);
+        const vel = normal
+          .clone()
+          .multiplyScalar(2.6 + Math.random() * 2.5)
+          .add(
+            new THREE.Vector3(
+              (Math.random() - 0.5) * 3.8,
+              1.6 + Math.random() * 2.8,
+              (Math.random() - 0.5) * 3.8
+            )
+          );
+        puffGroup.add(cm);
+        specks.push({ mesh: cm, vel, gravity: 12.5, bounce: true, baseOpacity: 0.9 });
+      }
+    } else if (surface === 'flora') {
+      // Glowing bioluminescent spores + drifting bark/leaf flecks
+      const sporeCount = isPassThrough ? 6 : 9;
+      for (let s = 0; s < sporeCount; s++) {
+        const col =
+          s % 4 === 0
+            ? 0x38ffda
+            : s % 4 === 1
+              ? 0x7dd3fc
+              : s % 4 === 2
+                ? 0xc084fc
+                : 0x334155;
+        const sm = new THREE.Mesh(
+          this.speckGeo,
+          new THREE.MeshBasicMaterial({
+            color: col,
+            transparent: true,
+            opacity: 0.92,
+          })
+        );
+        sm.position.copy(normal).multiplyScalar(0.06);
+        const isSpore = s % 4 !== 3;
+        sm.scale.setScalar((isSpore ? 0.72 : 1.05) * distScale);
+        const vel = normal
+          .clone()
+          .multiplyScalar(1.2 + Math.random() * 2.8)
+          .add(
+            new THREE.Vector3(
+              (Math.random() - 0.5) * 3.2,
+              0.8 + Math.random() * 2.4,
+              (Math.random() - 0.5) * 3.2
+            )
+          );
+        puffGroup.add(sm);
+        specks.push({
+          mesh: sm,
+          vel,
+          gravity: isSpore ? 1.8 : 9.0,
+          baseOpacity: 0.92,
+        });
+      }
+    } else {
+      // Ground: flying dirt clods + brief hot amber sparks for bullets
+      const speckCount = isArrow ? 6 : 9;
+      for (let s = 0; s < speckCount; s++) {
+        const isHot = !isArrow && s < 2;
+        const sm = new THREE.Mesh(
+          isHot ? this.sparkGeo : this.speckGeo,
+          new THREE.MeshBasicMaterial({
+            color: isArrow ? 0x7dd3fc : isHot ? 0xffd166 : s % 2 === 0 ? 0xcbd5e1 : 0x64748b,
+            transparent: true,
+            opacity: isHot ? 0.96 : 0.88,
+          })
+        );
+        sm.position.copy(normal).multiplyScalar(0.06);
+        sm.scale.setScalar((isHot ? 0.85 : 0.95) * distScale);
+        const ang = (s / speckCount) * Math.PI * 2 + Math.random() * 0.55;
+        const spd = (isArrow ? 1.3 : 2.1) + Math.random() * (isHot ? 4.2 : 2.4);
+        const vel = new THREE.Vector3(
+          Math.cos(ang) * spd,
+          (isHot ? 3.8 : 2.6) + Math.random() * 2.8,
+          Math.sin(ang) * spd
+        );
+        if (isHot) sm.lookAt(sm.position.clone().add(vel));
+        puffGroup.add(sm);
+        specks.push({
+          mesh: sm,
+          vel,
+          gravity: isHot ? 11.0 : 12.0,
+          isSpark: isHot,
+          bounce: !isHot,
+          baseOpacity: isHot ? 0.96 : 0.88,
+        });
+      }
+    }
+
+    this.scene.add(puffGroup);
+    this.impacts.push({
+      group: puffGroup,
+      age: 0,
+      maxAge: surface === 'flora' ? 0.95 : surface === 'ground' ? 0.82 : 0.58,
+      kind: 'puff',
+      surface,
+      scaleMul: distScale,
+      flash,
+      puffs,
+      specks,
+      ring,
+    });
+
+    // 5. For arrows & bolts hitting solid surfaces, leave the shaft stuck in place for 12s
+    if (isArrow && !isPassThrough) {
       const stuckGroup = new THREE.Group();
-      stuckGroup.position.set(point.x, point.y + 0.02, point.z);
+      stuckGroup.position.copy(point).addScaledVector(normal, 0.02);
       const shaft = new THREE.Mesh(
         new THREE.CylinderGeometry(0.015, 0.015, 0.58, 5),
         new THREE.MeshBasicMaterial({ color: 0x52f2ff, transparent: true, opacity: 0.92 })
@@ -2310,22 +3865,55 @@ export class BallisticsSystem {
         continue;
       }
       const t = imp.age / imp.maxAge;
+      const sm = imp.scaleMul ?? 1.0;
       if (imp.kind === 'puff') {
+        if (imp.flash) {
+          // Ultra-crisp flash fades out in first 22% of impact lifetime
+          const ft = Math.min(1, imp.age / 0.14);
+          const fScale = sm * (1.35 + ft * 1.15);
+          imp.flash.scale.setScalar(fScale);
+          (imp.flash.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.95 * (1 - ft));
+          imp.flash.visible = ft < 1;
+        }
         if (imp.ring) {
-          const sc = 0.6 + t * 3.8;
-          imp.ring.scale.set(sc, 1, sc);
-          (imp.ring.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.72 * (1 - t));
+          const sc = sm * (0.65 + t * 5.2);
+          imp.ring.scale.set(sc, sc, sc);
+          (imp.ring.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.82 * (1 - t));
+        }
+        if (imp.puffs) {
+          for (const pf of imp.puffs) {
+            pf.mesh.position.addScaledVector(pf.vel, dt);
+            pf.vel.multiplyScalar(Math.exp(-2.8 * dt));
+            const s = pf.mesh.scale.x + pf.growRate * dt;
+            pf.mesh.scale.setScalar(s);
+            const fade = imp.surface === 'flora' ? 0.48 : 0.58;
+            (pf.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, fade * (1 - t) ** 1.15);
+          }
         }
         if (imp.specks) {
           for (const sp of imp.specks) {
-            sp.vel.y -= 9.5 * dt;
+            sp.vel.y -= sp.gravity * dt;
+            if (imp.surface === 'flora' && sp.gravity < 3) {
+              sp.vel.multiplyScalar(Math.exp(-1.9 * dt));
+            }
             sp.mesh.position.addScaledVector(sp.vel, dt);
-            if (sp.mesh.position.y < 0.02) sp.mesh.position.y = 0.02;
-            (sp.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.85 * (1 - t));
+            if (sp.bounce && sp.mesh.position.y < 0.02 && imp.surface === 'ground') {
+              sp.mesh.position.y = 0.02;
+              sp.vel.y = Math.abs(sp.vel.y) * 0.28;
+              sp.vel.x *= 0.6;
+              sp.vel.z *= 0.6;
+            }
+            if (sp.isSpark) {
+              sp.mesh.lookAt(sp.mesh.position.clone().add(sp.vel));
+            }
+            (sp.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(
+              0,
+              sp.baseOpacity * (1 - t) ** (sp.isSpark ? 0.9 : 1.1)
+            );
           }
         }
       } else if (imp.kind === 'stuck_arrow' && imp.baseRot) {
-        // Subtle twang vibration right after hitting the dirt
+        // Subtle twang vibration right after hitting the dirt/bark
         if (imp.age < 0.35) {
           const vib = Math.sin(imp.age * 52) * 0.07 * (1 - imp.age / 0.35);
           imp.group.rotation.x = imp.baseRot.x + vib;
@@ -2348,7 +3936,13 @@ export class BallisticsSystem {
     imp.group.traverse((c) => {
       if ((c as THREE.Mesh).isMesh) {
         const m = c as THREE.Mesh;
-        if (m.geometry !== this.speckGeo && m.geometry !== this.ringGeo) {
+        if (
+          m.geometry !== this.speckGeo &&
+          m.geometry !== this.sparkGeo &&
+          m.geometry !== this.puffGeo &&
+          m.geometry !== this.flashGeo &&
+          m.geometry !== this.ringGeo
+        ) {
           m.geometry.dispose();
         }
         (m.material as THREE.Material).dispose();

@@ -4,6 +4,8 @@ export type Stance = 'standing' | 'crouching' | 'prone';
 
 export type ResolutionPreset = 'retro' | 'balanced' | 'native' | 'high';
 
+export type MeasurementSystem = 'metric' | 'imperial';
+
 export type KeybindAction =
   | 'moveForward'
   | 'moveBack'
@@ -27,7 +29,15 @@ export type KeybindAction =
   | 'rest'
   | 'shop'
   | 'perks'
-  | 'settings';
+  | 'settings'
+  | 'digitizer'
+  | 'digitizerGrab'
+  | 'digitizerRotateLeft'
+  | 'digitizerRotateRight'
+  | 'digitizerStore'
+  | 'digitizerInventory'
+  | 'bikeMapZoomIn'
+  | 'bikeMapZoomOut';
 
 export type Keybindings = Record<KeybindAction, string>;
 
@@ -55,10 +65,18 @@ export const DEFAULT_KEYBINDINGS: Keybindings = {
   shop: 'KeyB',
   perks: 'KeyP',
   settings: 'KeyO',
+  digitizer: 'KeyJ',
+  digitizerGrab: 'KeyF',
+  digitizerRotateLeft: 'KeyQ',
+  digitizerRotateRight: 'KeyE',
+  digitizerStore: 'KeyR',
+  digitizerInventory: 'KeyU',
+  bikeMapZoomIn: 'Equal',
+  bikeMapZoomOut: 'Minus',
 };
 
 export const KEYBIND_CATEGORIES: {
-  id: 'movement' | 'hunting' | 'menus';
+  id: 'movement' | 'hunting' | 'tools' | 'menus';
   title: string;
   accent: string;
   actions: { id: KeybindAction; label: string }[];
@@ -83,7 +101,7 @@ export const KEYBIND_CATEGORIES: {
     title: 'Hunting, Stands & Tracking',
     accent: 'text-amber-300',
     actions: [
-      { id: 'interact', label: 'Interact / Harvest / Stand / Camp' },
+      { id: 'interact', label: 'Interact / Harvest / Stand / Bike / Camp' },
       { id: 'pinTrack', label: 'Pin Focused Trail' },
       { id: 'packStand', label: 'Pack Nearby Tree Stand' },
       { id: 'reload', label: 'Reload Weapon' },
@@ -92,6 +110,21 @@ export const KEYBIND_CATEGORIES: {
       { id: 'nextSlot', label: 'Next Weapon / Gear' },
       { id: 'holster', label: 'Holster Weapon' },
       { id: 'binoculars', label: 'Quick Binoculars' },
+    ],
+  },
+  {
+    id: 'tools',
+    title: 'Hover Bike & Digitizer Tool',
+    accent: 'text-sky-300',
+    actions: [
+      { id: 'bikeMapZoomIn', label: 'Hover Bike: Map Zoom In' },
+      { id: 'bikeMapZoomOut', label: 'Hover Bike: Map Zoom Out' },
+      { id: 'digitizer', label: 'Equip / Holster Digitizer' },
+      { id: 'digitizerGrab', label: 'Digitizer: Grab / Place (or LMB)' },
+      { id: 'digitizerRotateLeft', label: 'Digitizer: Rotate Prop Left' },
+      { id: 'digitizerRotateRight', label: 'Digitizer: Rotate Prop Right' },
+      { id: 'digitizerStore', label: 'Digitizer: Store in Inventory' },
+      { id: 'digitizerInventory', label: 'Digitizer: Digital Inventory' },
     ],
   },
   {
@@ -234,6 +267,8 @@ export interface GameSettings {
   gamepadSensitivity: number;
   crosshairStyle: CrosshairStyle;
   scopeReticleStyle: ScopeReticleStyle;
+  measurementSystem?: MeasurementSystem;
+  showFps?: boolean;
   audio: AudioSettings;
   keybindings: Keybindings;
   gamepadBindings: GamepadBindings;
@@ -258,7 +293,8 @@ export type SpeciesId =
   | 'gloomboar'
   | 'sporewalker'
   | 'rimeprowler'
-  | 'miredrake';
+  | 'miredrake'
+  | 'veilwing';
 
 export type VitalOrgan =
   | 'brain'
@@ -302,9 +338,13 @@ export type ZoneType = 'feed' | 'drink' | 'sleep';
 
 export type WeaponId =
   | 'viper7'
+  | 'titan_338'
   | 'solstice_bow'
+  | 'phantom_crossbow'
   | 'thumper_carbine'
   | 'obsidian_magnum'
+  | 'dustwind_revolver'
+  | 'ironclad_12g'
   | 'binoculars';
 
 export type ToolbarItemId = WeaponId | EquipmentId | AmmoTypeId;
@@ -342,7 +382,12 @@ export type AttachmentId =
   | 'gyro_stabilizer'
   | 'ext_mag'
   | 'fast_mag'
-  | 'carbon_quiver';
+  | 'carbon_quiver'
+  | 'choke_improved'
+  | 'choke_modified'
+  | 'choke_full'
+  | 'red_dot_sight'
+  | 'holo_sight_pro';
 
 export interface AttachmentDef {
   id: AttachmentId;
@@ -359,6 +404,7 @@ export interface AttachmentDef {
   soundMul?: number;
   windDriftMul?: number;
   swayMul?: number;
+  spreadMul?: number;
   adsFovOverride?: number;
   adsFovHighOverride?: number;
   zoomLabelLow?: string;
@@ -384,8 +430,16 @@ export type AmmoTypeId =
   | 'soft_point'
   | 'polymer_ap'
   | 'standard_arrow'
+  | 'mid_arrow'
   | 'heavy_broadhead'
-  | 'heavy_slug';
+  | 'tracker_arrow'
+  | 'standard_bolt'
+  | 'mid_bolt'
+  | 'heavy_bolt'
+  | 'tracker_bolt'
+  | 'heavy_slug'
+  | 'buckshot_12g'
+  | 'rifled_slug_12g';
 
 export interface AmmoDef {
   id: AmmoTypeId;
@@ -396,6 +450,10 @@ export interface AmmoDef {
   penetration: number; // multiplier for reaching deep vitals
   bleedBonus: number;
   velocityMul: number;
+  grain?: number; // Arrow/bolt grain weight (higher grain = slower launch, lower drag, better wind resistance, shorter flat travel)
+  dragRate?: number; // Air drag deceleration per second
+  windDriftMul?: number; // Wind drift multiplier (lower = resists wind better)
+  isTracker?: boolean; // Blinks a bright tracking beacon at the fletching end
   description: string;
 }
 
@@ -580,6 +638,14 @@ export interface TreeStandPrompt {
   standHeight: number;
 }
 
+export interface OutpostCampInfo {
+  id: string;
+  name: string;
+  x: number;
+  z: number;
+  discovered: boolean;
+}
+
 export interface HUDState {
   isLocked: boolean;
   playerX: number;
@@ -644,8 +710,11 @@ export interface HUDState {
   } | null;
   tentPrompt: 'open' | 'close' | null;
   chairPrompt: 'sit' | 'stand' | null;
+  bikePrompt?: 'mount' | 'dismount' | null;
+  isRidingBike?: boolean;
   nearOutpost: boolean;
   outpostPos: { x: number; z: number };
+  outpostCamps?: OutpostCampInfo[];
   focusedAnimalId: string | null;
   focusedSpeciesName: string | null;
   minimapTracks: MinimapTrackPoint[];
@@ -653,12 +722,48 @@ export interface HUDState {
   minimapStands: MinimapStandPoint[];
   credits: number;
   xp: number;
+  level?: number;
+  xpToNextLevel?: number;
   perkPoints: number;
   perks: Record<PerkId, number>;
   harvestCount: number;
   discoveredSpecies: SpeciesId[];
   recentBanner: string | null;
   hitMarker: { organ: VitalOrgan; lethality: WoundLethality; time: number } | null;
+  fps?: number;
+  perfInfo?: {
+    gpu: string;
+    drawCalls: number;
+    triangles: number;
+    res: string;
+    topOffender?: string;
+  };
+  digitizer?: DigitizerHUDState;
+  hunterStats?: HunterStats;
+  radialWheel?: {
+    open: boolean;
+    selectedSlot: number | null;
+  };
+}
+
+export interface SpeciesTrophyCounts {
+  bronze: number;
+  silver: number;
+  gold: number;
+}
+
+export interface HunterStats {
+  distanceTraveled: number; // meters
+  harvestsBySpecies: Partial<Record<SpeciesId, SpeciesTrophyCounts>>;
+  furthestHitByWeapon: Partial<Record<WeaponId, number>>; // meters
+}
+
+export interface DigitizerHUDState {
+  equipped: boolean;
+  targetLabel: string | null;
+  holdingLabel: string | null;
+  menuOpen: boolean;
+  storedItems: { id: string; label: string }[];
 }
 
 export interface SaveSummary {
@@ -688,6 +793,7 @@ export interface SaveGameData extends SaveSummary {
   windAngle: number;
   windSpeed: number;
   xp: number;
+  level?: number;
   ownedWeapons: WeaponId[];
   activeWeaponId: WeaponId | null;
   toolbarSlots?: (ToolbarItemId | null)[];
@@ -703,5 +809,11 @@ export interface SaveGameData extends SaveSummary {
   ammoReserve: Record<AmmoTypeId, number>;
   perks: Record<PerkId, number>;
   discoveredZoneIds: string[];
+  discoveredCampIds?: string[];
   discoveredSpecies?: SpeciesId[];
+  hunterStats?: HunterStats;
+  digitizerState?: {
+    storedIds: string[];
+    placements: Record<string, { x: number; y: number; z: number; yaw: number }>;
+  };
 }

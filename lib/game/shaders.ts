@@ -14,8 +14,8 @@ export function createDitherPostMaterial(
     uniforms: {
       tDiffuse: { value: sceneTexture },
       uResolution: { value: new THREE.Vector2(width, height) },
-      uDitherStrength: { value: 0.022 }, // Light dithering (PS2/PS3 feel without harsh noise)
-      uColorSteps: { value: 38.0 }, // ~5.2-bit per channel retro warmth
+      uDitherStrength: { value: 0.008 }, // Subtle micro-dither (preserves crisp PBR gradients without banding)
+      uColorSteps: { value: 96.0 },
       uNightLift: { value: 0.0 },
     },
     vertexShader: /* glsl */ `
@@ -32,6 +32,10 @@ export function createDitherPostMaterial(
       uniform float uColorSteps;
       uniform float uNightLift;
       varying vec2 vUv;
+
+      float luma(vec3 c) {
+        return dot(c, vec3(0.299, 0.587, 0.114));
+      }
 
       float bayer4x4(vec2 pos) {
         int x = int(mod(pos.x, 4.0));
@@ -56,17 +60,56 @@ export function createDitherPostMaterial(
       }
 
       void main() {
-        vec4 col = texture2D(tDiffuse, vUv);
-        // Slight pixel-grid snap feel on 4x4 dither matrix at 0.75x pixel scale
-        vec2 ditherCoord = floor(gl_FragCoord.xy * 0.75);
-        float bayer = bayer4x4(ditherCoord) - 0.5;
+        vec2 texel = 1.0 / max(uResolution, vec2(1.0));
+        vec3 colC = texture2D(tDiffuse, vUv).rgb;
 
-        // Subtle night visibility lift so dark slopes stay readable
-        vec3 lifted = col.rgb + vec3(0.015, 0.025, 0.038) * uNightLift;
+        // Lightweight single-pass FXAA-style edge smoothing for crisp faceted silhouettes
+        vec3 colNW = texture2D(tDiffuse, vUv + vec2(-1.0, -1.0) * texel).rgb;
+        vec3 colNE = texture2D(tDiffuse, vUv + vec2( 1.0, -1.0) * texel).rgb;
+        vec3 colSW = texture2D(tDiffuse, vUv + vec2(-1.0,  1.0) * texel).rgb;
+        vec3 colSE = texture2D(tDiffuse, vUv + vec2( 1.0,  1.0) * texel).rgb;
 
-        vec3 dithered = lifted + bayer * uDitherStrength;
-        vec3 quantized = floor(dithered * uColorSteps + 0.5) / uColorSteps;
-        gl_FragColor = vec4(clamp(quantized, 0.0, 1.0), 1.0);
+        float lC  = luma(colC);
+        float lNW = luma(colNW);
+        float lNE = luma(colNE);
+        float lSW = luma(colSW);
+        float lSE = luma(colSE);
+        float lMin = min(lC, min(min(lNW, lNE), min(lSW, lSE)));
+        float lMax = max(lC, max(max(lNW, lNE), max(lSW, lSE)));
+        float contrast = lMax - lMin;
+
+        vec3 base = colC;
+        if (contrast > 0.08) {
+          vec3 avgDiag = (colNW + colNE + colSW + colSE) * 0.25;
+          base = mix(colC, avgDiag, clamp((contrast - 0.08) * 1.4, 0.0, 0.42));
+        }
+
+        // Subtle single-tap emissive bloom halo on bright lights & bioluminescence
+        vec2 bOff = texel * 2.75;
+        vec3 b1 = max(texture2D(tDiffuse, vUv + vec2( bOff.x, 0.0)).rgb - vec3(0.76), vec3(0.0));
+        vec3 b2 = max(texture2D(tDiffuse, vUv - vec2( bOff.x, 0.0)).rgb - vec3(0.76), vec3(0.0));
+        vec3 b3 = max(texture2D(tDiffuse, vUv + vec2(0.0,  bOff.y)).rgb - vec3(0.76), vec3(0.0));
+        vec3 b4 = max(texture2D(tDiffuse, vUv - vec2(0.0,  bOff.y)).rgb - vec3(0.76), vec3(0.0));
+        vec3 bloom = (b1 + b2 + b3 + b4) * 0.22;
+
+        // Subtle night visibility lift so dark facets stay readable
+        vec3 color = base + bloom + vec3(0.015, 0.024, 0.036) * uNightLift;
+
+        // Gentle filmic contrast & saturation pop matching stylized faceted PBR
+        color = (color - 0.5) * 1.06 + 0.5;
+        float finalL = luma(color);
+        color = mix(vec3(finalL), color, 1.09);
+
+        // Very subtle vignette framing
+        vec2 q = vUv - 0.5;
+        float vig = 1.0 - dot(q, q) * 0.16;
+        color *= vig;
+
+        // Subtle micro-dither to prevent dark gradient banding
+        float bayer = bayer4x4(gl_FragCoord.xy) - 0.5;
+        color += bayer * uDitherStrength;
+        color = floor(color * uColorSteps + 0.5) / uColorSteps;
+        gl_FragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
       }
     `,
     depthTest: false,

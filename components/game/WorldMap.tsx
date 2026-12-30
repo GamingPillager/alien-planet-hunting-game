@@ -8,7 +8,7 @@ import { HUDState } from '@/lib/game/types';
 
 interface WorldMapProps {
   hud: HUDState;
-  onFastTravelCamp?: () => void;
+  onFastTravelCamp?: (campId?: string) => void;
   gamepadBindings?: GamepadBindings;
 }
 
@@ -30,8 +30,13 @@ export function WorldMap({ hud, onFastTravelCamp, gamepadBindings }: WorldMapPro
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [cursorCoords, setCursorCoords] = useState<{ x: number; z: number } | null>(null);
-  const [confirmCampTravel, setConfirmCampTravel] = useState(false);
-  const [padFocus, setPadFocus] = useState<'camp' | 'zoomOut' | 'zoomIn' | 'me' | null>(null);
+  const [confirmCampTravel, setConfirmCampTravel] = useState<{
+    id: string;
+    name: string;
+    x: number;
+    z: number;
+  } | null>(null);
+  const [padFocus, setPadFocus] = useState<string | null>(null);
   const [padCursorActive, setPadCursorActive] = useState(false);
   const [zoom, setZoom] = useState(1);
   // Pan center in normalized world coords (-0.5..0.5)
@@ -173,8 +178,19 @@ export function WorldMap({ hud, onFastTravelCamp, gamepadBindings }: WorldMapPro
   const yawDeg = (-hud.yaw * 180) / Math.PI;
   const windDeg = Math.round(((hud.windAngle * 180) / Math.PI + 360) % 360);
 
+  const allCamps = hud.outpostCamps ?? [
+    {
+      id: 'main',
+      name: 'Base Outpost',
+      x: hud.outpostPos.x,
+      z: hud.outpostPos.z,
+      discovered: true,
+    },
+  ];
+  const discoveredCamps = allCamps.filter((c) => c.discovered);
+
   // Xbox Controller support inside Interactive Map:
-  // D-pad cycles clickable controls (tent, zoom -, zoom +, Me), Interact button activates the same actions as mouse clicks!
+  // D-pad cycles clickable controls (all discovered camps, zoom -, zoom +, Me), Interact activates them!
   const confirmRef = useRef(confirmCampTravel);
   confirmRef.current = confirmCampTravel;
   const focusRef = useRef(padFocus);
@@ -183,17 +199,13 @@ export function WorldMap({ hud, onFastTravelCamp, gamepadBindings }: WorldMapPro
   zoomRef.current = zoom;
   const hudRef = useRef(hud);
   hudRef.current = hud;
+  const discoveredRef = useRef(discoveredCamps);
+  discoveredRef.current = discoveredCamps;
   const fastTravelRef = useRef(onFastTravelCamp);
   fastTravelRef.current = onFastTravelCamp;
 
   useEffect(() => {
     const interactBtn = gamepadBindings?.interact ?? 0;
-    const targets: ('camp' | 'zoomOut' | 'zoomIn' | 'me')[] = [
-      'camp',
-      'zoomOut',
-      'zoomIn',
-      'me',
-    ];
     let prevBtns: boolean[] = [];
     let raf = 0;
 
@@ -203,29 +215,48 @@ export function WorldMap({ hud, onFastTravelCamp, gamepadBindings }: WorldMapPro
       if (pad) {
         const nowBtns = pad.buttons.map((b) => Boolean(b?.pressed));
         const justPressed = (idx: number) => idx >= 0 && nowBtns[idx] && !prevBtns[idx];
+        const camps = discoveredRef.current;
+        const targets = [
+          ...camps.map((c) => `camp:${c.id}`),
+          'zoomOut',
+          'zoomIn',
+          'me',
+        ];
 
         if (justPressed(12) || justPressed(14)) {
           setPadCursorActive(true);
           const cur = focusRef.current;
-          const nextIdx = cur ? (targets.indexOf(cur) - 1 + targets.length) % targets.length : 0;
+          const curIdx = cur ? targets.indexOf(cur) : -1;
+          const nextIdx = curIdx >= 0 ? (curIdx - 1 + targets.length) % targets.length : 0;
           setPadFocus(targets[nextIdx]);
         } else if (justPressed(13) || justPressed(15)) {
           setPadCursorActive(true);
           const cur = focusRef.current;
-          const nextIdx = cur ? (targets.indexOf(cur) + 1) % targets.length : 0;
+          const curIdx = cur ? targets.indexOf(cur) : -1;
+          const nextIdx = curIdx >= 0 ? (curIdx + 1) % targets.length : 0;
           setPadFocus(targets[nextIdx]);
         } else if (justPressed(1) && confirmRef.current) {
-          setConfirmCampTravel(false);
+          setConfirmCampTravel(null);
         } else if (justPressed(interactBtn)) {
           setPadCursorActive(true);
           if (confirmRef.current) {
-            setConfirmCampTravel(false);
-            fastTravelRef.current?.();
+            const targetId = confirmRef.current.id;
+            setConfirmCampTravel(null);
+            fastTravelRef.current?.(targetId);
           } else {
-            const active = focusRef.current ?? 'camp';
+            const active = focusRef.current ?? targets[0];
             setPadFocus(active);
-            if (active === 'camp') {
-              setConfirmCampTravel(true);
+            if (active.startsWith('camp:')) {
+              const cid = active.slice(5);
+              const camp = camps.find((c) => c.id === cid) ?? camps[0];
+              if (camp) {
+                setConfirmCampTravel({
+                  id: camp.id,
+                  name: camp.name,
+                  x: camp.x,
+                  z: camp.z,
+                });
+              }
             } else if (active === 'zoomOut') {
               const nz = Math.max(1, Math.min(MAX_ZOOM, zoomRef.current / 1.5));
               setZoom(nz);
@@ -372,50 +403,78 @@ export function WorldMap({ hud, onFastTravelCamp, gamepadBindings }: WorldMapPro
               );
             })}
 
-            {/* Outpost Camp Tent Marker (Click to Fast Travel) */}
-            <button
-              type="button"
-              title="Outpost Camp — Click to Fast Travel"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                setConfirmCampTravel(true);
-              }}
-              className={`pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 cursor-pointer rounded-md p-0.5 transition hover:scale-125 focus:outline-none focus:ring-2 focus:ring-amber-300 ${
-                padCursorActive && padFocus === 'camp'
-                  ? 'scale-125 bg-amber-400/25 ring-2 ring-amber-300'
-                  : ''
-              }`}
-              style={{ left: `${outpostPct.left}%`, top: `${outpostPct.top}%` }}
-            >
-              <svg
-                width="20"
-                height="20"
-                viewBox="0 0 24 24"
-                className="drop-shadow-[0_0_8px_rgba(251,146,60,0.95)]"
-              >
-                <path
-                  d="M12 4L3 19H21L12 4Z"
-                  fill="#fb923c"
-                  stroke="#fff7ed"
-                  strokeWidth="1.6"
-                  strokeLinejoin="round"
-                />
-                <path
-                  d="M12 11L9 19H15L12 11Z"
-                  fill="#1e1b2e"
-                />
-                <line
-                  x1="12"
-                  y1="2"
-                  x2="12"
-                  y2="4.5"
-                  stroke="#fff7ed"
-                  strokeWidth="1.6"
-                  strokeLinecap="round"
-                />
-              </svg>
-            </button>
+            {/* Outpost Camp Tent Markers (Discovered = Clickable Fast Travel, Undiscovered = Dimmed) */}
+            {allCamps.map((camp) => {
+              const cp = layerPct(camp.x, camp.z);
+              const isFocused = padCursorActive && padFocus === `camp:${camp.id}`;
+              if (!camp.discovered) {
+                return (
+                  <div
+                    key={`camp-${camp.id}`}
+                    title={`${camp.name} — Undiscovered (Explore Nearby to Unlock)`}
+                    className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 opacity-50"
+                    style={{ left: `${cp.left}%`, top: `${cp.top}%` }}
+                  >
+                    <svg width="16" height="16" viewBox="0 0 24 24">
+                      <path
+                        d="M12 4L3 19H21L12 4Z"
+                        fill="#334155"
+                        stroke="#94a3b8"
+                        strokeWidth="1.6"
+                        strokeDasharray="3 2"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </div>
+                );
+              }
+              return (
+                <button
+                  key={`camp-${camp.id}`}
+                  type="button"
+                  title={`${camp.name} — Click to Fast Travel`}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setConfirmCampTravel({
+                      id: camp.id,
+                      name: camp.name,
+                      x: camp.x,
+                      z: camp.z,
+                    });
+                  }}
+                  className={`pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 cursor-pointer rounded-md p-0.5 transition hover:scale-125 focus:outline-none focus:ring-2 focus:ring-amber-300 ${
+                    isFocused ? 'scale-125 bg-amber-400/25 ring-2 ring-amber-300' : ''
+                  }`}
+                  style={{ left: `${cp.left}%`, top: `${cp.top}%` }}
+                >
+                  <svg
+                    width="20"
+                    height="20"
+                    viewBox="0 0 24 24"
+                    className="drop-shadow-[0_0_8px_rgba(251,146,60,0.95)]"
+                  >
+                    <path
+                      d="M12 4L3 19H21L12 4Z"
+                      fill="#fb923c"
+                      stroke="#fff7ed"
+                      strokeWidth="1.6"
+                      strokeLinejoin="round"
+                    />
+                    <path d="M12 11L9 19H15L12 11Z" fill="#1e1b2e" />
+                    <line
+                      x1="12"
+                      y1="2"
+                      x2="12"
+                      y2="4.5"
+                      stroke="#fff7ed"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                </button>
+              );
+            })}
 
             {/* Live Pulsing Player Blip + Heading Chevron */}
             <div
@@ -585,7 +644,7 @@ export function WorldMap({ hud, onFastTravelCamp, gamepadBindings }: WorldMapPro
       {confirmCampTravel && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-[#02070e]/70 p-4 backdrop-blur-[2px]"
-          onClick={() => setConfirmCampTravel(false)}
+          onClick={() => setConfirmCampTravel(null)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -607,16 +666,20 @@ export function WorldMap({ hud, onFastTravelCamp, gamepadBindings }: WorldMapPro
               </h3>
             </div>
             <p className="mb-4 text-xs text-slate-300">
-              Return immediately to <span className="font-semibold text-white">Outpost Camp</span> (
+              Return immediately to{' '}
+              <span className="font-semibold text-white">{confirmCampTravel.name}</span> (
               {Math.round(
-                Math.hypot(hud.playerX - hud.outpostPos.x, hud.playerZ - hud.outpostPos.z)
+                Math.hypot(
+                  hud.playerX - confirmCampTravel.x,
+                  hud.playerZ - confirmCampTravel.z
+                )
               )}{' '}
               m away)?
             </p>
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setConfirmCampTravel(false)}
+                onClick={() => setConfirmCampTravel(null)}
                 className="rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-1.5 font-mono text-[11px] font-bold uppercase text-slate-200 transition hover:bg-slate-700"
               >
                 Cancel
@@ -624,8 +687,9 @@ export function WorldMap({ hud, onFastTravelCamp, gamepadBindings }: WorldMapPro
               <button
                 type="button"
                 onClick={() => {
-                  setConfirmCampTravel(false);
-                  onFastTravelCamp?.();
+                  const id = confirmCampTravel.id;
+                  setConfirmCampTravel(null);
+                  onFastTravelCamp?.(id);
                 }}
                 className="rounded-lg border border-amber-300/70 bg-amber-500 px-4 py-1.5 font-mono text-[11px] font-bold uppercase text-slate-950 transition hover:bg-amber-400"
               >

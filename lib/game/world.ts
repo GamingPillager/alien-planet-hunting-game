@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { buildAlienBambooSampleCluster } from './bamboo';
+import { mergeStaticSubtreeByMaterial } from './meshMerge';
 import {
+  EXTRA_CAMP_SPECS,
   OUTPOST_POS,
   RENDER_FAR_DISTANCE,
   WORLD_SIZE,
@@ -89,7 +92,24 @@ export interface CampSegmentCollider {
   bz: number;
 }
 
+export interface DigitizableProp {
+  id: string;
+  label: string;
+  object: THREE.Object3D;
+  colliderType: 'box' | 'circle';
+  boxCollider?: CampBoxCollider;
+  circleCollider?: { x: number; z: number; radius: number };
+  baseY: number;
+  isChair?: boolean;
+  storeable?: boolean;
+  maxRadius?: number;
+  isTent?: boolean;
+  doorHalfW?: number;
+  doorZ?: number;
+}
+
 export interface AlienWorld {
+  skyScene: THREE.Scene;
   skyMesh: THREE.Mesh;
   sunLight: THREE.DirectionalLight;
   moonLight: THREE.DirectionalLight;
@@ -98,11 +118,13 @@ export interface AlienWorld {
   waterMesh: THREE.Mesh;
   floraUniforms: FloraShaderUniforms;
   bushes: BushCluster[];
-  solidObstacles: { x: number; z: number; radius: number }[];
+  solidObstacles: { x: number; z: number; radius: number; kind?: 'rock' | 'flora'; height?: number }[];
   campBoxColliders: CampBoxCollider[];
   campCircleColliders: { x: number; z: number; radius: number }[];
   campFenceSegments: CampSegmentCollider[];
   campChair: { x: number; z: number; yaw: number; standX: number; standZ: number };
+  digitizableProps: DigitizableProp[];
+  extraCamps: { id: string; name: string; x: number; z: number }[];
   trees: TallTree[];
   treePlacementMeshes: THREE.Object3D[];
   stalkInstanceToTree: TallTree[][];
@@ -535,7 +557,8 @@ export function buildAlienWorld(
 ): AlienWorld {
   const rand = seededRand(42077);
 
-  // 1. Distortion-Free 3D Cosmic Skybox (Seamless Dome + Crisp 3D Starfield + Ringed Gas Giant + Moons + Auroras)
+  // 1. Distortion-Free 3D Cosmic Skybox in a dedicated skyScene rendered behind the world (guaranteed never to clip terrain!)
+  const skyScene = new THREE.Scene();
   const skyTex = createAlienSpaceSkyTexture();
   const skyGeo = new THREE.SphereGeometry(RENDER_FAR_DISTANCE * 0.9, 48, 32);
   const skyMat = new THREE.MeshBasicMaterial({
@@ -547,10 +570,10 @@ export function buildAlienWorld(
   });
   const skyMesh = new THREE.Mesh(skyGeo, skyMat);
   skyMesh.renderOrder = -20;
-  scene.add(skyMesh);
+  skyScene.add(skyMesh);
 
   const skyCelestialGroup = new THREE.Group();
-  scene.add(skyCelestialGroup);
+  skyScene.add(skyCelestialGroup);
 
   // Full-sphere 3D Starfield so stars rise in the East and set in the West with planetary rotation
   const starCount = 3200;
@@ -591,7 +614,7 @@ export function buildAlienWorld(
 
   // Thin, Wavy 3D Curtain Aurora Ribbons in the upper polar atmosphere
   const skyAuroraGroup = new THREE.Group();
-  scene.add(skyAuroraGroup);
+  skyScene.add(skyAuroraGroup);
   const auroraTex = createAuroraTexture();
   const auroraMat = new THREE.MeshBasicMaterial({
     map: auroraTex,
@@ -981,23 +1004,162 @@ export function buildAlienWorld(
   );
   skyCelestialGroup.add(iceArcLine);
 
-  // Guarantee EVERY skybox prop renders strictly in deep space BEHIND terrain, mountains & trees (never clips the map!)
+  // Guarantee EVERY skybox prop renders cleanly inside skyScene (opaque props occlude rings/stars properly, never clip terrain)
   skyCelestialGroup.traverse((obj) => {
     const anyObj = obj as THREE.Mesh;
     if (anyObj.isMesh || (obj as THREE.Sprite).isSprite || (obj as THREE.Line).isLine) {
-      obj.renderOrder = -15;
       const mats = Array.isArray(anyObj.material) ? anyObj.material : [anyObj.material];
+      let hasTransparent = false;
       for (const m of mats) {
         if (!m) continue;
-        m.depthWrite = false;
         m.depthTest = true;
+        if (m.transparent) {
+          m.depthWrite = false;
+          hasTransparent = true;
+        } else {
+          m.depthWrite = true;
+        }
+      }
+      if (obj.renderOrder === 0) {
+        obj.renderOrder = hasTransparent ? -13 : -15;
       }
     }
   });
 
   // Live Orbiting Sun & Moon representing the 24h Day/Night Cycle
   const skyOrbitGroup = new THREE.Group();
-  scene.add(skyOrbitGroup);
+  skyScene.add(skyOrbitGroup);
+
+  const cloudTargetColor = new THREE.Color(0xa5d8ef);
+  const cloudTargetEmissive = new THREE.Color(0x1e3554);
+  let cloudOpacityCur = 0.62;
+  let cloudScaleCur = 1.0;
+  let cloudAltOffsetCur = 0;
+
+  // Stylized Rounded Alien Cloud Deck (smooth billowing puffs matching mushroom caps + living wind-flow shader)
+  const cloudGroup = new THREE.Group();
+  cloudGroup.name = 'Clouds';
+  const cloudPuffMat = new THREE.MeshStandardMaterial({
+    color: 0xa5d8ef,
+    emissive: 0x1e3554,
+    emissiveIntensity: 0.55,
+    roughness: 0.88,
+    metalness: 0.0,
+    flatShading: false,
+    transparent: true,
+    opacity: 0.62,
+    depthWrite: false,
+    fog: false,
+  });
+  const cloudPlayerPosUniform = { value: new THREE.Vector2(0, 0) };
+  cloudPuffMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = floraUniforms.uTime;
+    shader.uniforms.uWindDir = floraUniforms.uWindDir;
+    shader.uniforms.uWindStrength = floraUniforms.uWindStrength;
+    shader.uniforms.uPlayerPosXZ = cloudPlayerPosUniform;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uTime;
+        uniform vec2 uWindDir;
+        uniform float uWindStrength;
+        uniform vec2 uPlayerPosXZ;
+        varying float vCloudFade;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        // Exact mushroom-cap style flowing wave ripple across each rounded cloud puff (supports InstancedMesh!)
+        #ifdef USE_INSTANCING
+          vec4 cwPos = modelMatrix * instanceMatrix * vec4(transformed, 1.0);
+        #else
+          vec4 cwPos = modelMatrix * vec4(transformed, 1.0);
+        #endif
+        float cWave = sin(cwPos.x * 0.025 + uTime * 0.72) * cos(cwPos.z * 0.025 + uTime * 0.58);
+        float cFlutter = sin(transformed.x * 2.4 + transformed.z * 1.9 + uTime * 1.35);
+        transformed.y += cWave * 0.065 + cFlutter * 0.025;
+        transformed.xz += uWindDir * (0.015 + uWindStrength * 0.015) * cFlutter;
+        // Smooth radial LOD fade so distant clouds dissolve gracefully instead of popping at the ±800 wrap edge
+        float cloudDist = length(cwPos.xz - uPlayerPosXZ);
+        vCloudFade = 1.0 - smoothstep(380.0, 760.0, cloudDist);`
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying float vCloudFade;`
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        `diffuseColor.a *= vCloudFade;
+        #include <opaque_fragment>`
+      );
+  };
+  const clouds: {
+    group: THREE.Group;
+    x: number;
+    y: number;
+    z: number;
+    speedMul: number;
+    breathPhase: number;
+  }[] = [];
+  const cloudRand = (seed: number) => {
+    const s = Math.sin(seed * 127.1 + 311.7) * 43758.5453123;
+    return s - Math.floor(s);
+  };
+  const puffGeo = new THREE.SphereGeometry(1, 10, 8);
+  const cloudCount = 28;
+  const maxCloudLobes = cloudCount * 5;
+  const cloudInst = new THREE.InstancedMesh(puffGeo, cloudPuffMat, maxCloudLobes);
+  cloudInst.renderOrder = -12;
+  cloudInst.frustumCulled = false;
+  cloudGroup.add(cloudInst);
+  const cloudLobeLocalMats: THREE.Matrix4[][] = [];
+  const _cloudTmpMat = new THREE.Matrix4();
+  const _cloudGrpMat = new THREE.Matrix4();
+  const _cloudPos = new THREE.Vector3();
+  const _cloudQuat = new THREE.Quaternion();
+  const _cloudScale = new THREE.Vector3();
+  for (let ci = 0; ci < cloudCount; ci++) {
+    const lobes = 3 + (ci % 3);
+    const scaleBase = 24 + cloudRand(ci * 1.7) * 32;
+    const localMats: THREE.Matrix4[] = [];
+    for (let li = 0; li < lobes; li++) {
+      const sx = scaleBase * (0.75 + cloudRand(ci * 3.1 + li) * 0.65);
+      const sy = scaleBase * (0.28 + cloudRand(ci * 5.3 + li) * 0.22);
+      const sz = scaleBase * (0.65 + cloudRand(ci * 7.7 + li) * 0.55);
+      const lm = new THREE.Matrix4().compose(
+        new THREE.Vector3(
+          (li - (lobes - 1) * 0.5) * scaleBase * 0.68,
+          (cloudRand(ci * 9.1 + li) - 0.5) * scaleBase * 0.16,
+          (cloudRand(ci * 11.3 + li) - 0.5) * scaleBase * 0.42
+        ),
+        new THREE.Quaternion().setFromEuler(
+          new THREE.Euler(
+            cloudRand(ci + li) * 0.2,
+            cloudRand(ci * 2 + li) * Math.PI,
+            cloudRand(ci * 3 + li) * 0.2
+          )
+        ),
+        new THREE.Vector3(sx, sy, sz)
+      );
+      localMats.push(lm);
+    }
+    cloudLobeLocalMats.push(localMats);
+    const cx = (cloudRand(ci * 13.7) - 0.5) * 1600;
+    const cy = 225 + cloudRand(ci * 17.3) * 95;
+    const cz = (cloudRand(ci * 19.9) - 0.5) * 1600;
+    clouds.push({
+      group: cloudGroup,
+      x: cx,
+      y: cy,
+      z: cz,
+      speedMul: 0.75 + cloudRand(ci * 23.1) * 0.5,
+      breathPhase: cloudRand(ci * 31.7) * Math.PI * 2,
+    });
+  }
+  scene.add(cloudGroup);
 
   const makeGlowSprite = (innerColor: string, midColor: string): THREE.CanvasTexture => {
     const c = document.createElement('canvas');
@@ -1086,7 +1248,7 @@ export function buildAlienWorld(
     });
     const line = new THREE.Line(geom, mat);
     line.visible = false;
-    scene.add(line);
+    skyScene.add(line);
     shootingStars.push({
       line,
       vel: new THREE.Vector3(),
@@ -1104,7 +1266,11 @@ export function buildAlienWorld(
 
   const sunLight = new THREE.DirectionalLight(0xfff0d6, 1.5);
   sunLight.castShadow = true;
-  sunLight.shadow.mapSize.set(1024, 1024);
+  const isCompactClient =
+    typeof window !== 'undefined' &&
+    (window.innerWidth < 900 || window.innerHeight <= 540);
+  const shadowSize = isCompactClient ? 1024 : 2048;
+  sunLight.shadow.mapSize.set(shadowSize, shadowSize);
   sunLight.shadow.camera.near = 10;
   sunLight.shadow.camera.far = 360;
   const shadowSpan = 95;
@@ -1112,7 +1278,8 @@ export function buildAlienWorld(
   sunLight.shadow.camera.right = shadowSpan;
   sunLight.shadow.camera.top = shadowSpan;
   sunLight.shadow.camera.bottom = -shadowSpan;
-  sunLight.shadow.bias = -0.0007;
+  sunLight.shadow.bias = -0.0005;
+  sunLight.shadow.normalBias = 0.04;
   scene.add(sunLight);
   scene.add(sunLight.target);
 
@@ -1490,6 +1657,7 @@ export function buildAlienWorld(
       islGroup.add(shard);
     }
 
+    mergeStaticSubtreeByMaterial(islGroup);
     scene.add(islGroup);
     floatingIslands.push({ group: islGroup, baseY: islandY, phase: wi * 1.1 });
   }
@@ -1597,6 +1765,7 @@ export function buildAlienWorld(
   srcMist.position.set(0, 3.2, 8);
   srcMist.scale.set(28, 14, 1);
   srcGroup.add(srcMist);
+  mergeStaticSubtreeByMaterial(srcGroup);
   scene.add(srcGroup);
 
   // South Underground Spring Sinkhole (z = +830): Dark basalt cave arch & swirling vortex swallowing the river
@@ -1642,6 +1811,7 @@ export function buildAlienWorld(
   sinkMist.position.set(0, 2.8, 6);
   sinkMist.scale.set(26, 12, 1);
   sinkGroup.add(sinkMist);
+  mergeStaticSubtreeByMaterial(sinkGroup, new Set<THREE.Object3D>([sinkVortex]));
   scene.add(sinkGroup);
 
   // 4d. Waterfall Runoff Streams: each floating island waterfall contacts ground and flows straight into the nearest water body
@@ -1716,6 +1886,7 @@ export function buildAlienWorld(
     const zGroup = new THREE.Group();
     // Natural food/bedding/shore props are always subtly present so players can spot them organically
     zGroup.visible = true;
+    mergeStaticSubtreeByMaterial(zGroup);
     scene.add(zGroup);
     const zoneMats: THREE.MeshStandardMaterial[] = [];
     needZoneHighlightMats.set(zone.id, zoneMats);
@@ -2094,48 +2265,972 @@ export function buildAlienWorld(
   tentFloor.receiveShadow = true;
   campGroup.add(tentFloor);
 
-  // Camp sleeping cot + sleeping bag + pillow (inside left)
+  // Camp tactical folding cot (sci-fi carbon-rail frame, cyan LED strips, quilted mattress & inclined headrest)
   const cotGroup = new THREE.Group();
   cotGroup.position.set(-1.55, 0, -0.85);
   cotGroup.rotation.y = 0.32;
-  const cotFrame = new THREE.Mesh(
-    new THREE.BoxGeometry(0.95, 0.1, 2.05),
-    frameDarkMat
-  );
-  cotFrame.position.y = 0.34;
-  cotGroup.add(cotFrame);
-  for (const cx of [-0.42, 0.42]) {
-    for (const cz of [-0.92, 0.92]) {
-      const leg = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.03, 0.03, 0.34, 6),
-        frameDarkMat
-      );
-      leg.position.set(cx, 0.17, cz);
-      cotGroup.add(leg);
+
+  // Procedural carbon-fiber weave texture for rails & leg struts
+  const cfCanvas = document.createElement('canvas');
+  cfCanvas.width = 64;
+  cfCanvas.height = 64;
+  const cfCtx = cfCanvas.getContext('2d')!;
+  cfCtx.fillStyle = '#1b1e23';
+  cfCtx.fillRect(0, 0, 64, 64);
+  for (let y = 0; y < 64; y += 8) {
+    for (let x = 0; x < 64; x += 8) {
+      cfCtx.fillStyle = ((x + y) / 8) % 2 === 0 ? '#2b3038' : '#16191d';
+      cfCtx.fillRect(x, y, 6, 4);
+      cfCtx.fillStyle = ((x + y) / 8) % 2 === 0 ? '#14171b' : '#252a32';
+      cfCtx.fillRect(x, y + 4, 6, 4);
     }
   }
-  const sleepingBag = new THREE.Mesh(
-    new THREE.BoxGeometry(0.84, 0.12, 1.75),
-    new THREE.MeshStandardMaterial({ color: 0x2e4c5c, roughness: 0.85, flatShading: true })
+  const cfTex = new THREE.CanvasTexture(cfCanvas);
+  cfTex.wrapS = THREE.RepeatWrapping;
+  cfTex.wrapT = THREE.RepeatWrapping;
+  cfTex.repeat.set(6, 1);
+
+  // Procedural quilted tactical perforated mattress texture
+  const matCanvas = document.createElement('canvas');
+  matCanvas.width = 256;
+  matCanvas.height = 256;
+  const matCtx = matCanvas.getContext('2d')!;
+  matCtx.fillStyle = '#25282e';
+  matCtx.fillRect(0, 0, 256, 256);
+  // Subtle micro-perforation dot grid in center panel
+  matCtx.fillStyle = 'rgba(12, 14, 17, 0.55)';
+  for (let y = 10; y < 246; y += 6) {
+    for (let x = 44; x < 212; x += 6) {
+      matCtx.fillRect(x + ((y / 6) % 2) * 3, y, 2, 2);
+    }
+  }
+  // Raised edge bolster shading
+  const lBol = matCtx.createLinearGradient(0, 0, 44, 0);
+  lBol.addColorStop(0, '#1c1f24');
+  lBol.addColorStop(0.5, '#353a42');
+  lBol.addColorStop(1, '#181b1f');
+  matCtx.fillStyle = lBol;
+  matCtx.fillRect(0, 0, 44, 256);
+  const rBol = matCtx.createLinearGradient(212, 0, 256, 0);
+  rBol.addColorStop(0, '#181b1f');
+  rBol.addColorStop(0.5, '#353a42');
+  rBol.addColorStop(1, '#1c1f24');
+  matCtx.fillStyle = rBol;
+  matCtx.fillRect(212, 0, 44, 256);
+  // Stitching seams along bolsters
+  matCtx.strokeStyle = 'rgba(120, 128, 138, 0.35)';
+  matCtx.lineWidth = 2;
+  matCtx.beginPath();
+  matCtx.moveTo(42, 0);
+  matCtx.lineTo(42, 256);
+  matCtx.moveTo(214, 0);
+  matCtx.lineTo(214, 256);
+  matCtx.stroke();
+  const mattressTex = new THREE.CanvasTexture(matCanvas);
+  mattressTex.anisotropy = 4;
+
+  const carbonMat = new THREE.MeshStandardMaterial({
+    map: cfTex,
+    roughness: 0.42,
+    metalness: 0.38,
+  });
+  const titaniumMat = new THREE.MeshStandardMaterial({
+    color: 0x767d87,
+    roughness: 0.34,
+    metalness: 0.78,
+  });
+  const strapMat = new THREE.MeshStandardMaterial({
+    color: 0x16181c,
+    roughness: 0.88,
+    metalness: 0.08,
+  });
+  const mattressMat = new THREE.MeshStandardMaterial({
+    map: mattressTex,
+    roughness: 0.82,
+    metalness: 0.06,
+  });
+  const bolsterMat = new THREE.MeshStandardMaterial({
+    color: 0x262a30,
+    roughness: 0.84,
+    metalness: 0.05,
+  });
+  const cotLedMat = new THREE.MeshBasicMaterial({ color: 0x7be9ff });
+
+  const cotRailY = 0.38;
+  const cotHalfW = 0.46;
+  const cotLen = 2.04;
+
+  // Main left & right carbon-fiber side rails
+  for (const sx of [-cotHalfW, cotHalfW]) {
+    const rail = new THREE.Mesh(
+      new THREE.BoxGeometry(0.055, 0.055, cotLen),
+      carbonMat
+    );
+    rail.position.set(sx, cotRailY, 0);
+    rail.castShadow = true;
+    cotGroup.add(rail);
+
+    const outSign = sx < 0 ? -1 : 1;
+    // Recessed glowing cyan LED light strips on outer rail faces (front & rear sections)
+    for (const lz of [-0.36, 0.4]) {
+      const strip = new THREE.Mesh(
+        new THREE.BoxGeometry(0.012, 0.016, 0.44),
+        cotLedMat
+      );
+      strip.position.set(sx + outSign * 0.026, cotRailY + 0.002, lz);
+      cotGroup.add(strip);
+    }
+
+    // Center folding hinge clamp bracket
+    const hinge = new THREE.Mesh(
+      new THREE.BoxGeometry(0.072, 0.085, 0.14),
+      titaniumMat
+    );
+    hinge.position.set(sx, cotRailY - 0.005, 0.02);
+    cotGroup.add(hinge);
+    const hingeSeam = new THREE.Mesh(
+      new THREE.BoxGeometry(0.078, 0.07, 0.014),
+      strapMat
+    );
+    hingeSeam.position.set(sx, cotRailY - 0.005, 0.02);
+    cotGroup.add(hingeSeam);
+  }
+
+  // Front (foot) & rear (head) crossbars + brushed titanium corner elbow caps
+  for (const ez of [-cotLen * 0.5, cotLen * 0.5]) {
+    const cross = new THREE.Mesh(
+      new THREE.BoxGeometry(cotHalfW * 2 - 0.06, 0.052, 0.055),
+      carbonMat
+    );
+    cross.position.set(0, cotRailY, ez);
+    cotGroup.add(cross);
+
+    for (const sx of [-cotHalfW, cotHalfW]) {
+      const corner = new THREE.Mesh(
+        new THREE.BoxGeometry(0.085, 0.068, 0.085),
+        titaniumMat
+      );
+      corner.position.set(sx, cotRailY, ez);
+      cotGroup.add(corner);
+      // Small cyan corner accent LED at foot corners
+      if (ez > 0) {
+        const cLed = new THREE.Mesh(
+          new THREE.BoxGeometry(0.05, 0.012, 0.012),
+          cotLedMat
+        );
+        cLed.position.set(sx, cotRailY, ez + 0.042);
+        cotGroup.add(cLed);
+      }
+    }
+  }
+
+  // Helper: angled tube between two 3D points inside cotGroup
+  const addCotBar = (
+    p1: [number, number, number],
+    p2: [number, number, number],
+    w: number,
+    mat: THREE.Material
+  ) => {
+    const a = new THREE.Vector3(...p1);
+    const b = new THREE.Vector3(...p2);
+    const dir = new THREE.Vector3().subVectors(b, a);
+    const len = dir.length();
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(w, len, w * 0.85), mat);
+    bar.position.addVectors(a, b).multiplyScalar(0.5);
+    bar.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+    bar.castShadow = true;
+    cotGroup.add(bar);
+  };
+
+  // Three articulated U-shaped folding leg assemblies (head, center, foot)
+  const legZPositions = [-0.74, 0.02, 0.78];
+  for (const lz of legZPositions) {
+    const footSpreadX = cotHalfW + 0.04;
+    const kneeOutZ = lz === 0.02 ? 0.0 : lz > 0 ? 0.09 : -0.09;
+
+    for (const side of [-1, 1]) {
+      const sx = side * cotHalfW;
+      // Brushed titanium upper leg bracket housing
+      const bracket = new THREE.Mesh(
+        new THREE.BoxGeometry(0.078, 0.13, 0.115),
+        titaniumMat
+      );
+      bracket.position.set(sx + side * 0.008, cotRailY - 0.035, lz);
+      cotGroup.add(bracket);
+
+      // Tiny cyan status strip on outer leg bracket face
+      const bLed = new THREE.Mesh(
+        new THREE.BoxGeometry(0.012, 0.014, 0.052),
+        cotLedMat
+      );
+      bLed.position.set(sx + side * 0.047, cotRailY - 0.075, lz + (lz > 0 ? 0.015 : -0.015));
+      cotGroup.add(bLed);
+
+      // Angled carbon-fiber leg strut from bracket down to foot corner
+      addCotBar(
+        [sx + side * 0.01, cotRailY - 0.08, lz],
+        [side * footSpreadX, 0.032, lz + kneeOutZ],
+        0.046,
+        carbonMat
+      );
+
+      // Brushed metal lower foot elbow joint & flat foot pad resting on floor (y = 0)
+      const elbow = new THREE.Mesh(
+        new THREE.BoxGeometry(0.068, 0.064, 0.078),
+        titaniumMat
+      );
+      elbow.position.set(side * footSpreadX, 0.032, lz + kneeOutZ);
+      cotGroup.add(elbow);
+
+      // Angled diagonal brace tying strut back toward rail
+      if (lz !== 0.02) {
+        addCotBar(
+          [sx, cotRailY - 0.02, lz - (lz > 0 ? 0.2 : -0.2)],
+          [sx + side * 0.022, cotRailY - 0.18, lz + kneeOutZ * 0.45],
+          0.024,
+          titaniumMat
+        );
+      }
+    }
+
+    // Dipped lower crossbar connecting left & right feet
+    const cz = lz + kneeOutZ;
+    addCotBar([-footSpreadX, 0.032, cz], [-0.26, 0.085, cz], 0.036, carbonMat);
+    addCotBar([-0.26, 0.085, cz], [0.26, 0.085, cz], 0.036, carbonMat);
+    addCotBar([0.26, 0.085, cz], [footSpreadX, 0.032, cz], 0.036, carbonMat);
+  }
+
+  // Main flat quilted tactical mattress deck (lower legs & torso, z from -0.44 to +0.96)
+  const deckGroup = new THREE.Group();
+  const deckBase = new THREE.Mesh(
+    new THREE.BoxGeometry(0.84, 0.075, 1.44),
+    mattressMat
   );
-  sleepingBag.position.set(0, 0.44, 0.08);
-  cotGroup.add(sleepingBag);
-  const pillow = new THREE.Mesh(
-    new THREE.BoxGeometry(0.6, 0.1, 0.34),
-    new THREE.MeshStandardMaterial({ color: 0xb6bec8, roughness: 0.9 })
+  deckBase.position.set(0, cotRailY + 0.032, 0.26);
+  deckBase.castShadow = true;
+  deckBase.receiveShadow = true;
+  deckGroup.add(deckBase);
+
+  // Raised padded side bolsters along the mattress edges
+  for (const sx of [-0.38, 0.38]) {
+    const bolster = new THREE.Mesh(
+      new THREE.BoxGeometry(0.1, 0.095, 1.42),
+      bolsterMat
+    );
+    bolster.position.set(sx, cotRailY + 0.044, 0.26);
+    deckGroup.add(bolster);
+  }
+
+  // 5 horizontal quilted foam baffle ribs across the torso & leg panel
+  for (let i = 0; i < 5; i++) {
+    const rib = new THREE.Mesh(
+      new THREE.BoxGeometry(0.68, 0.024, 0.21),
+      bolsterMat
+    );
+    rib.position.set(0, cotRailY + 0.068, -0.26 + i * 0.25);
+    deckGroup.add(rib);
+  }
+  cotGroup.add(deckGroup);
+
+  // Inclined upper backrest / headrest section (hinged near z = -0.44, tilts upward toward -Z)
+  const headGroup = new THREE.Group();
+  headGroup.position.set(0, cotRailY + 0.01, -0.44);
+  headGroup.rotation.x = 0.24; // Raises the -Z head end cleanly upward
+
+  const headPad = new THREE.Mesh(
+    new THREE.BoxGeometry(0.84, 0.072, 0.56),
+    mattressMat
   );
-  pillow.position.set(0, 0.46, -0.78);
-  cotGroup.add(pillow);
+  headPad.position.set(0, 0.022, -0.28);
+  headPad.castShadow = true;
+  headGroup.add(headPad);
+
+  for (const sx of [-0.38, 0.38]) {
+    const hBol = new THREE.Mesh(
+      new THREE.BoxGeometry(0.1, 0.092, 0.54),
+      bolsterMat
+    );
+    hBol.position.set(sx, 0.032, -0.28);
+    headGroup.add(hBol);
+    // Support side bar beneath headrest
+    const hRail = new THREE.Mesh(
+      new THREE.BoxGeometry(0.038, 0.032, 0.56),
+      titaniumMat
+    );
+    hRail.position.set(sx * 1.15, -0.012, -0.28);
+    headGroup.add(hRail);
+  }
+
+  // Curved top frame lip behind headrest
+  const headTopBar = new THREE.Mesh(
+    new THREE.BoxGeometry(0.88, 0.034, 0.04),
+    titaniumMat
+  );
+  headTopBar.position.set(0, -0.008, -0.57);
+  headGroup.add(headTopBar);
+
+  // Integrated contoured ergonomic pillow cushion
+  const pillowMain = new THREE.Mesh(
+    new THREE.BoxGeometry(0.66, 0.068, 0.24),
+    new THREE.MeshStandardMaterial({ color: 0x2c3037, roughness: 0.86, metalness: 0.04 })
+  );
+  pillowMain.position.set(0, 0.062, -0.4);
+  headGroup.add(pillowMain);
+  // Subtle status badge/tag on upper-right pillow corner
+  const headTag = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.09, 0.045),
+    new THREE.MeshBasicMaterial({ color: 0x8ea4b8 })
+  );
+  headTag.rotation.x = -Math.PI / 2;
+  headTag.position.set(0.32, 0.066, -0.44);
+  headGroup.add(headTag);
+
+  cotGroup.add(headGroup);
+
+  // Twin rear support struts propping the inclined headrest up from the rear rail
+  for (const sx of [-0.41, 0.41]) {
+    addCotBar([sx, cotRailY + 0.01, -0.96], [sx, cotRailY + 0.145, -0.95], 0.026, titaniumMat);
+  }
+
+  // 4 black nylon buckle straps clamping mattress to side rails (2 foot, 2 head)
+  for (const sz of [-0.66, 0.68]) {
+    for (const side of [-1, 1]) {
+      const strap = new THREE.Mesh(
+        new THREE.BoxGeometry(0.14, 0.022, 0.042),
+        strapMat
+      );
+      strap.position.set(side * 0.42, sz < 0 ? cotRailY + 0.112 : cotRailY + 0.088, sz);
+      strap.rotation.z = side * -0.18;
+      if (sz < 0) strap.rotation.x = 0.24;
+      cotGroup.add(strap);
+
+      const buckle = new THREE.Mesh(
+        new THREE.BoxGeometry(0.044, 0.028, 0.05),
+        titaniumMat
+      );
+      buckle.position.set(side * 0.37, sz < 0 ? cotRailY + 0.122 : cotRailY + 0.096, sz);
+      if (sz < 0) buckle.rotation.x = 0.24;
+      cotGroup.add(buckle);
+    }
+  }
+
   campGroup.add(cotGroup);
 
-  // Interior small field desk & overhead hanging camp lantern
-  const deskBox = new THREE.Mesh(
-    new THREE.BoxGeometry(1.1, 0.66, 0.68),
-    oliveCrateMat
+  // Interior tactical folding field desk (matching carbon-rail & cyan LED camp cot design)
+  const deskGroup = new THREE.Group();
+  deskGroup.position.set(1.42, 0, -1.25);
+  deskGroup.rotation.y = -0.45;
+
+  const deskW = 1.12;
+  const deskD = 0.68;
+  const deskH = 0.64;
+
+  // Procedural segmented tabletop texture (grip pads, panel seams, center bay, cyan accents)
+  const dtCanvas = document.createElement('canvas');
+  dtCanvas.width = 512;
+  dtCanvas.height = 256;
+  const dtCtx = dtCanvas.getContext('2d')!;
+  dtCtx.fillStyle = '#24282e';
+  dtCtx.fillRect(0, 0, 512, 256);
+
+  // Outer perimeter bevel trim
+  dtCtx.strokeStyle = '#3c424c';
+  dtCtx.lineWidth = 10;
+  dtCtx.strokeRect(5, 5, 502, 246);
+
+  // Left & right micro-perforated grip zones
+  dtCtx.fillStyle = '#1e2126';
+  dtCtx.fillRect(22, 28, 136, 200);
+  dtCtx.fillRect(354, 28, 136, 200);
+  dtCtx.fillStyle = 'rgba(8, 10, 13, 0.55)';
+  for (let y = 34; y < 222; y += 6) {
+    for (let x = 28; x < 154; x += 6) {
+      dtCtx.fillRect(x + ((y / 6) % 2) * 2, y, 2, 2);
+    }
+    for (let x = 360; x < 486; x += 6) {
+      dtCtx.fillRect(x + ((y / 6) % 2) * 2, y, 2, 2);
+    }
+  }
+
+  // Smooth recessed center work bay
+  dtCtx.fillStyle = '#2c3138';
+  dtCtx.fillRect(172, 24, 168, 208);
+  dtCtx.strokeStyle = '#121519';
+  dtCtx.lineWidth = 4;
+  dtCtx.strokeRect(172, 24, 168, 208);
+  dtCtx.strokeRect(22, 28, 136, 200);
+  dtCtx.strokeRect(354, 28, 136, 200);
+
+  // Subtle glowing cyan seam accents flanking center bay
+  dtCtx.fillStyle = '#67e8f9';
+  dtCtx.fillRect(169, 98, 3, 60);
+  dtCtx.fillRect(340, 98, 3, 60);
+
+  // Corner rivet highlights
+  dtCtx.fillStyle = '#6e7682';
+  for (const rx of [16, 164, 348, 496]) {
+    for (const ry of [16, 240]) {
+      dtCtx.beginPath();
+      dtCtx.arc(rx, ry, 2.5, 0, Math.PI * 2);
+      dtCtx.fill();
+    }
+  }
+  const deskTopTex = new THREE.CanvasTexture(dtCanvas);
+  deskTopTex.anisotropy = 4;
+
+  // Embedded corner telemetry screen texture
+  const scrCanvas = document.createElement('canvas');
+  scrCanvas.width = 160;
+  scrCanvas.height = 80;
+  const scrCtx = scrCanvas.getContext('2d')!;
+  scrCtx.fillStyle = '#071824';
+  scrCtx.fillRect(0, 0, 160, 80);
+  scrCtx.strokeStyle = '#38bdf8';
+  scrCtx.lineWidth = 2;
+  scrCtx.strokeRect(2, 2, 156, 76);
+  // Telemetry bars & waveform
+  scrCtx.fillStyle = '#67e8f9';
+  scrCtx.fillRect(12, 14, 52, 6);
+  scrCtx.fillStyle = '#38bdf8';
+  scrCtx.fillRect(12, 26, 36, 5);
+  scrCtx.fillRect(12, 36, 60, 5);
+  scrCtx.fillStyle = '#34d399';
+  scrCtx.fillRect(12, 52, 42, 8);
+  scrCtx.strokeStyle = '#67e8f9';
+  scrCtx.lineWidth = 2;
+  scrCtx.beginPath();
+  for (let i = 0; i <= 12; i++) {
+    const px = 86 + i * 5;
+    const py = 42 + Math.sin(i * 1.1) * 16;
+    if (i === 0) scrCtx.moveTo(px, py);
+    else scrCtx.lineTo(px, py);
+  }
+  scrCtx.stroke();
+  const deskScrTex = new THREE.CanvasTexture(scrCanvas);
+
+  // Main carbon-fiber slab tabletop
+  const deskSlab = new THREE.Mesh(
+    new THREE.BoxGeometry(deskW, 0.048, deskD),
+    [
+      carbonMat,
+      carbonMat,
+      new THREE.MeshStandardMaterial({ map: deskTopTex, roughness: 0.62, metalness: 0.34 }),
+      carbonMat,
+      carbonMat,
+      carbonMat,
+    ]
   );
-  deskBox.position.set(1.42, 0.35, -1.25);
-  deskBox.rotation.y = -0.45;
-  campGroup.add(deskBox);
+  deskSlab.position.y = deskH;
+  deskSlab.castShadow = true;
+  deskSlab.receiveShadow = true;
+  deskGroup.add(deskSlab);
+
+  // Recessed glowing cyan control screen flush in rear-right tabletop corner
+  const scrBezel = new THREE.Mesh(
+    new THREE.BoxGeometry(0.24, 0.008, 0.125),
+    titaniumMat
+  );
+  scrBezel.position.set(0.37, deskH + 0.025, -0.2);
+  deskGroup.add(scrBezel);
+  const scrGlow = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.215, 0.105),
+    new THREE.MeshBasicMaterial({ map: deskScrTex })
+  );
+  scrGlow.rotation.x = -Math.PI / 2;
+  scrGlow.position.set(0.37, deskH + 0.031, -0.2);
+  deskGroup.add(scrGlow);
+
+  // Brushed titanium corner elbow caps, front/rear cyan LED rail strips & center folding hinge clamps
+  for (const ez of [-deskD * 0.5, deskD * 0.5]) {
+    const outZ = ez < 0 ? -1 : 1;
+    // Center folding hinge clamp
+    const hinge = new THREE.Mesh(
+      new THREE.BoxGeometry(0.11, 0.066, 0.056),
+      titaniumMat
+    );
+    hinge.position.set(0, deskH - 0.004, ez + outZ * 0.008);
+    deskGroup.add(hinge);
+    const hSeam = new THREE.Mesh(
+      new THREE.BoxGeometry(0.012, 0.058, 0.062),
+      strapMat
+    );
+    hSeam.position.set(0, deskH - 0.004, ez + outZ * 0.008);
+    deskGroup.add(hSeam);
+
+    // Embedded cyan LED light strips flanking the center hinge
+    for (const lx of [-0.26, 0.26]) {
+      const strip = new THREE.Mesh(
+        new THREE.BoxGeometry(0.26, 0.012, 0.012),
+        cotLedMat
+      );
+      strip.position.set(lx, deskH + 0.002, ez + outZ * 0.024);
+      deskGroup.add(strip);
+    }
+
+    // Corner caps + small cyan corner accent strips
+    for (const sx of [-deskW * 0.5, deskW * 0.5]) {
+      const cap = new THREE.Mesh(
+        new THREE.BoxGeometry(0.085, 0.058, 0.085),
+        titaniumMat
+      );
+      cap.position.set(sx, deskH, ez);
+      deskGroup.add(cap);
+      if (ez > 0) {
+        const cLed = new THREE.Mesh(
+          new THREE.BoxGeometry(0.05, 0.01, 0.01),
+          cotLedMat
+        );
+        cLed.position.set(sx, deskH, ez + 0.042);
+        deskGroup.add(cLed);
+      }
+    }
+  }
+
+  // Side recessed carry-handle rails on left & right short ends
+  for (const sx of [-1, 1]) {
+    const hBar = new THREE.Mesh(
+      new THREE.BoxGeometry(0.036, 0.028, 0.26),
+      strapMat
+    );
+    hBar.position.set(sx * (deskW * 0.5 + 0.018), deskH, 0);
+    deskGroup.add(hBar);
+    for (const hz of [-0.14, 0.14]) {
+      const hMount = new THREE.Mesh(
+        new THREE.BoxGeometry(0.048, 0.036, 0.032),
+        titaniumMat
+      );
+      hMount.position.set(sx * (deskW * 0.5 + 0.012), deskH, hz);
+      deskGroup.add(hMount);
+    }
+  }
+
+  // Helper: bar inside deskGroup
+  const addDeskBar = (
+    p1: [number, number, number],
+    p2: [number, number, number],
+    w: number,
+    mat: THREE.Material
+  ) => {
+    const a = new THREE.Vector3(...p1);
+    const b = new THREE.Vector3(...p2);
+    const dir = new THREE.Vector3().subVectors(b, a);
+    const len = dir.length();
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(w, len, w * 0.85), mat);
+    bar.position.addVectors(a, b).multiplyScalar(0.5);
+    bar.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+    bar.castShadow = true;
+    deskGroup.add(bar);
+  };
+
+  // Twin articulated U-shaped folding leg assemblies (left & right ends)
+  for (const side of [-1, 1]) {
+    const topX = side * (deskW * 0.5 - 0.12);
+    const footX = side * (deskW * 0.5 + 0.02);
+
+    for (const fz of [-1, 1]) {
+      const zTop = fz * (deskD * 0.5 - 0.02);
+      const zFoot = fz * (deskD * 0.5 - 0.04);
+
+      // Titanium upper leg bracket housing + tiny cyan LED indicator
+      const br = new THREE.Mesh(
+        new THREE.BoxGeometry(0.115, 0.13, 0.068),
+        titaniumMat
+      );
+      br.position.set(topX, deskH - 0.055, zTop);
+      deskGroup.add(br);
+
+      const bLed = new THREE.Mesh(
+        new THREE.BoxGeometry(0.046, 0.012, 0.012),
+        cotLedMat
+      );
+      bLed.position.set(topX + side * 0.012, deskH - 0.095, zTop + fz * 0.036);
+      deskGroup.add(bLed);
+
+      // Angled carbon-fiber leg strut from bracket down to foot elbow
+      addDeskBar(
+        [topX + side * 0.01, deskH - 0.09, zTop],
+        [footX, 0.045, zFoot],
+        0.044,
+        carbonMat
+      );
+
+      // Brushed titanium foot elbow & wide rubberized leveling pad flush at y = 0
+      const elbow = new THREE.Mesh(
+        new THREE.BoxGeometry(0.068, 0.058, 0.068),
+        titaniumMat
+      );
+      elbow.position.set(footX, 0.042, zFoot);
+      deskGroup.add(elbow);
+      const footPad = new THREE.Mesh(
+        new THREE.BoxGeometry(0.095, 0.022, 0.095),
+        strapMat
+      );
+      footPad.position.set(footX, 0.011, zFoot);
+      deskGroup.add(footPad);
+
+      // Diagonal locking brace tying strut back toward underside of tabletop
+      addDeskBar(
+        [topX - side * 0.16, deskH - 0.03, zTop * 0.92],
+        [topX + side * 0.045, deskH - 0.25, zTop * 0.95],
+        0.022,
+        titaniumMat
+      );
+    }
+
+    // Dipped lower crossbar connecting front & rear feet
+    const cz = deskD * 0.5 - 0.04;
+    addDeskBar([footX, 0.045, -cz], [footX, 0.09, -0.14], 0.034, carbonMat);
+    addDeskBar([footX, 0.09, -0.14], [footX, 0.09, 0.14], 0.034, carbonMat);
+    addDeskBar([footX, 0.09, 0.14], [footX, 0.045, cz], 0.034, carbonMat);
+  }
+
+  const lavaLampTimeUniform = { value: 0 };
+
+  campGroup.add(deskGroup);
+
+  // Sci-Fi Desk Lava Lamp (hex carbon/titanium base, cage struts, rotary dimmer, raymarched metaball wax)
+  const lampGroup = new THREE.Group();
+  lampGroup.position.set(-0.34, deskH + 0.024, -0.14);
+
+  // 1. Hexagonal tapered pedestal base with titanium vertical ribs, rubber feet & cyan LED slots
+  const lampBase = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.068, 0.118, 0.11, 6),
+    carbonMat
+  );
+  lampBase.position.y = 0.055;
+  lampBase.castShadow = true;
+  lampGroup.add(lampBase);
+
+  const lampBaseRim = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.072, 0.072, 0.012, 6),
+    titaniumMat
+  );
+  lampBaseRim.position.y = 0.11;
+  lampGroup.add(lampBaseRim);
+
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const rib = new THREE.Mesh(
+      new THREE.BoxGeometry(0.016, 0.118, 0.02),
+      titaniumMat
+    );
+    rib.position.set(Math.sin(a) * 0.09, 0.058, Math.cos(a) * 0.09);
+    rib.rotation.y = a;
+    rib.rotation.x = -0.39;
+    lampGroup.add(rib);
+
+    const foot = new THREE.Mesh(
+      new THREE.BoxGeometry(0.024, 0.01, 0.028),
+      strapMat
+    );
+    foot.position.set(Math.sin(a) * 0.106, 0.005, Math.cos(a) * 0.106);
+    foot.rotation.y = a;
+    lampGroup.add(foot);
+
+    // Subtle cyan slot LED on every other face
+    if (i % 2 === 0) {
+      const sLed = new THREE.Mesh(
+        new THREE.BoxGeometry(0.022, 0.005, 0.006),
+        cotLedMat
+      );
+      sLed.position.set(Math.sin(a) * 0.088, 0.088, Math.cos(a) * 0.088);
+      sLed.rotation.y = a;
+      lampGroup.add(sLed);
+    }
+  }
+
+  // 2. Waist cyan glow ring & carbon-fiber lower collar with rotary dimmer knob
+  const waistGlow = new THREE.Mesh(
+    new THREE.TorusGeometry(0.058, 0.006, 8, 22),
+    cotLedMat
+  );
+  waistGlow.rotation.x = Math.PI / 2;
+  waistGlow.position.y = 0.122;
+  lampGroup.add(waistGlow);
+
+  const lowerCollar = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.068, 0.056, 0.048, 18),
+    carbonMat
+  );
+  lowerCollar.position.y = 0.146;
+  lampGroup.add(lowerCollar);
+
+  const lowerBezel = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.072, 0.07, 0.022, 18),
+    titaniumMat
+  );
+  lowerBezel.position.y = 0.175;
+  lampGroup.add(lowerBezel);
+
+  // Rotary dimmer dial facing forward (+Z) with glowing cyan ring
+  const dialRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.015, 0.003, 8, 18),
+    cotLedMat
+  );
+  dialRing.position.set(0, 0.146, 0.065);
+  lampGroup.add(dialRing);
+  const dialKnob = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.012, 0.013, 0.016, 12),
+    titaniumMat
+  );
+  dialKnob.rotation.x = Math.PI / 2;
+  dialKnob.position.set(0, 0.146, 0.068);
+  lampGroup.add(dialKnob);
+
+  // Lower bezel cyan LED slits
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2 + Math.PI * 0.25;
+    const slit = new THREE.Mesh(
+      new THREE.BoxGeometry(0.024, 0.005, 0.006),
+      cotLedMat
+    );
+    slit.position.set(Math.sin(a) * 0.072, 0.175, Math.cos(a) * 0.072);
+    slit.rotation.y = a;
+    lampGroup.add(slit);
+  }
+
+  // 3. Upper bezel ring & tapered domed carbon-fiber/titanium top cap
+  const upperBezel = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.07, 0.072, 0.024, 18),
+    titaniumMat
+  );
+  upperBezel.position.y = 0.422;
+  lampGroup.add(upperBezel);
+
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2 + Math.PI * 0.25;
+    const slit = new THREE.Mesh(
+      new THREE.BoxGeometry(0.024, 0.005, 0.006),
+      cotLedMat
+    );
+    slit.position.set(Math.sin(a) * 0.072, 0.422, Math.cos(a) * 0.072);
+    slit.rotation.y = a;
+    lampGroup.add(slit);
+  }
+
+  const topCap = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.044, 0.068, 0.068, 6),
+    carbonMat
+  );
+  topCap.position.y = 0.468;
+  lampGroup.add(topCap);
+
+  const topCrown = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.038, 0.048, 0.014, 12),
+    titaniumMat
+  );
+  topCrown.position.y = 0.506;
+  lampGroup.add(topCrown);
+
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const capRib = new THREE.Mesh(
+      new THREE.BoxGeometry(0.012, 0.072, 0.012),
+      titaniumMat
+    );
+    capRib.position.set(Math.sin(a) * 0.056, 0.468, Math.cos(a) * 0.056);
+    capRib.rotation.y = a;
+    capRib.rotation.x = 0.34;
+    lampGroup.add(capRib);
+  }
+
+  // 4. Four vertical titanium protective cage struts framing the glass cylinder
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2 + Math.PI * 0.25;
+    const sx = Math.sin(a) * 0.072;
+    const sz = Math.cos(a) * 0.072;
+    const strut = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0055, 0.0055, 0.256, 8),
+      titaniumMat
+    );
+    strut.position.set(sx, 0.298, sz);
+    lampGroup.add(strut);
+
+    for (const cy of [0.186, 0.41]) {
+      const clamp = new THREE.Mesh(
+        new THREE.BoxGeometry(0.016, 0.018, 0.016),
+        titaniumMat
+      );
+      clamp.position.set(sx, cy, sz);
+      clamp.rotation.y = a;
+      lampGroup.add(clamp);
+    }
+  }
+
+  // 5. Functional raymarched metaball lava wax chamber (smooth organic rising/falling blobs)
+  const waxShaderMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    uniforms: {
+      uTime: lavaLampTimeUniform,
+    },
+    vertexShader: `
+      varying vec3 vLocalPos;
+      varying vec3 vCamLocal;
+      void main() {
+        vLocalPos = position;
+        // Compute camera position in mesh local space here (modelMatrix is built-in in vertex shader!)
+        vec3 originW = modelMatrix[3].xyz;
+        vec3 axisX = normalize(modelMatrix[0].xyz);
+        vec3 axisY = normalize(modelMatrix[1].xyz);
+        vec3 axisZ = normalize(modelMatrix[2].xyz);
+        vec3 dCam = cameraPosition - originW;
+        vCamLocal = vec3(dot(dCam, axisX), dot(dCam, axisY), dot(dCam, axisZ));
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      varying vec3 vLocalPos;
+      varying vec3 vCamLocal;
+
+      float smin(float a, float b, float k) {
+        float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+        return mix(b, a, h) - k * h * (1.0 - h);
+      }
+
+      float mapLava(vec3 p) {
+        float t = uTime * 0.72;
+        // Heated bottom wax reservoir & cooling top reservoir
+        float basePool = length((p - vec3(0.0, -1.14 + sin(t * 0.9) * 0.1, 0.0)) * vec3(1.12, 0.72, 1.12)) - 0.7;
+        float topPool = length((p - vec3(0.0, 1.2 + cos(t * 0.7) * 0.08, 0.0)) * vec3(1.1, 0.8, 1.1)) - 0.56;
+
+        // 5 independent convection wax blobs rising, stretching, pinching, and falling
+        float b1y = sin(t * 0.75) * 0.9;
+        vec3 b1p = p - vec3(sin(t * 0.52) * 0.24, b1y, cos(t * 0.43) * 0.18);
+        b1p.y *= 0.72;
+        float b1 = length(b1p) - 0.3;
+
+        float b2y = sin(t * 0.56 + 2.1) * 0.94;
+        vec3 b2p = p - vec3(cos(t * 0.41 + 1.2) * 0.26, b2y, sin(t * 0.37) * 0.2);
+        b2p.y *= 0.8;
+        float b2 = length(b2p) - 0.26;
+
+        float b3y = sin(t * 0.68 + 4.0) * 0.86;
+        vec3 b3p = p - vec3(sin(t * 0.6 + 2.6) * 0.22, b3y, cos(t * 0.5 + 1.8) * 0.22);
+        float b3 = length(b3p) - 0.22;
+
+        float b4y = sin(t * 0.5 + 5.2) * 0.96;
+        vec3 b4p = p - vec3(cos(t * 0.33 + 3.1) * 0.18, b4y, sin(t * 0.46 + 0.9) * 0.24);
+        b4p.y *= 0.68;
+        float b4 = length(b4p) - 0.24;
+
+        float b5y = sin(t * 0.86 + 1.0) * 0.78;
+        vec3 b5p = p - vec3(sin(t * 0.75 + 0.4) * 0.3, b5y, sin(t * 0.55 + 2.1) * 0.15);
+        float b5 = length(b5p) - 0.16;
+
+        float d = smin(basePool, topPool, 0.22);
+        d = smin(d, b1, 0.36);
+        d = smin(d, b2, 0.34);
+        d = smin(d, b3, 0.3);
+        d = smin(d, b4, 0.32);
+        d = smin(d, b5, 0.28);
+        return d;
+      }
+
+      vec3 calcNormal(vec3 p) {
+        vec2 e = vec2(0.016, 0.0);
+        return normalize(vec3(
+          mapLava(p + e.xyy) - mapLava(p - e.xyy),
+          mapLava(p + e.yxy) - mapLava(p - e.yxy),
+          mapLava(p + e.yyx) - mapLava(p - e.yyx)
+        ));
+      }
+
+      void main() {
+        vec3 ro = vec3(vCamLocal.x / 0.06, vCamLocal.y / 0.118, vCamLocal.z / 0.06);
+        vec3 hitOnShell = vec3(vLocalPos.x / 0.06, vLocalPos.y / 0.118, vLocalPos.z / 0.06);
+        vec3 rd = normalize(hitOnShell - ro);
+
+        // Raymarch inside cylinder for smooth organic metaball wax
+        float tHit = 0.0;
+        vec3 p = hitOnShell;
+        bool hit = false;
+        for (int i = 0; i < 32; i++) {
+          float d = mapLava(p);
+          if (d < 0.012) {
+            hit = true;
+            break;
+          }
+          tHit += d * 0.8;
+          p = hitOnShell + rd * tHit;
+          if (tHit > 2.4 || length(p.xz) > 1.08 || abs(p.y) > 1.08) break;
+        }
+
+        // Outer glass shell rim highlight
+        vec3 shellN = normalize(vec3(vLocalPos.x, 0.0, vLocalPos.z));
+        float shellFresnel = pow(1.0 - max(0.0, abs(dot(shellN, -rd))), 2.4);
+
+        if (hit) {
+          vec3 n = calcNormal(p);
+          float fres = pow(1.0 - max(0.0, dot(n, -rd)), 1.6);
+          float heat = clamp(1.0 - (p.y * 0.5 + 0.5), 0.0, 1.0);
+          vec3 cyan = vec3(0.2, 0.94, 1.0);
+          vec3 violet = vec3(0.74, 0.36, 1.0);
+          vec3 col = mix(violet, cyan, clamp(heat * 0.55 + (1.0 - fres) * 0.65, 0.0, 1.0));
+          col += cyan * pow(heat, 2.2) * 0.58;
+          float spec = pow(max(0.0, dot(reflect(rd, n), normalize(vec3(0.3, 0.8, 0.4)))), 14.0);
+          col += vec3(0.92, 0.98, 1.0) * spec * 0.48;
+          gl_FragColor = vec4(col, 0.96);
+        } else {
+          // Luminous deep-indigo fluid with gentle vertical swirl & bottom heater glow
+          float ny = vLocalPos.y / 0.118;
+          float heatBg = clamp(1.0 - (ny * 0.5 + 0.5), 0.0, 1.0);
+          float shimmer = 0.5 + 0.5 * sin(ny * 7.0 - uTime * 1.4 + vLocalPos.x * 18.0);
+          vec3 liquid = mix(vec3(0.08, 0.11, 0.28), vec3(0.14, 0.52, 0.78), pow(heatBg, 1.8));
+          liquid += vec3(0.14, 0.22, 0.38) * shimmer * 0.28;
+          liquid += vec3(0.62, 0.88, 1.0) * shellFresnel * 0.52;
+          gl_FragColor = vec4(liquid, 0.48 + shellFresnel * 0.28);
+        }
+      }
+    `,
+  });
+
+  // Glowing bottom heater disc & subtle top cap internal glow disc
+  const heaterDisc = new THREE.Mesh(
+    new THREE.CircleGeometry(0.056, 20),
+    new THREE.MeshBasicMaterial({ color: 0x67e8f9 })
+  );
+  heaterDisc.rotation.x = -Math.PI / 2;
+  heaterDisc.position.y = 0.184;
+  lampGroup.add(heaterDisc);
+
+  const topGlowDisc = new THREE.Mesh(
+    new THREE.CircleGeometry(0.054, 20),
+    new THREE.MeshBasicMaterial({ color: 0x7c6cf0, transparent: true, opacity: 0.65 })
+  );
+  topGlowDisc.rotation.x = Math.PI / 2;
+  topGlowDisc.position.y = 0.412;
+  lampGroup.add(topGlowDisc);
+
+  const waxChamber = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.06, 0.06, 0.236, 24, 1, true),
+    waxShaderMat
+  );
+  waxChamber.position.y = 0.298;
+  lampGroup.add(waxChamber);
+
+  // Subtle clear outer glass sleeve for realistic refraction sheen
+  const glassSleeve = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.063, 0.063, 0.238, 22, 1, true),
+    new THREE.MeshStandardMaterial({
+      color: 0xbfe8ff,
+      transparent: true,
+      opacity: 0.14,
+      roughness: 0.08,
+      metalness: 0.2,
+      depthWrite: false,
+    })
+  );
+  glassSleeve.position.y = 0.298;
+  lampGroup.add(glassSleeve);
+
+  // Local soft cyan-violet glow lighting the desk surface inside the dim tent
+  const lampLight = new THREE.PointLight(0x6bd4ff, 1.45, 3.2, 2);
+  lampLight.position.set(0, 0.28, 0);
+  lampGroup.add(lampLight);
+
+  deskGroup.add(lampGroup);
 
   const lanternCord = new THREE.Mesh(
     new THREE.CylinderGeometry(0.014, 0.014, 0.95, 5),
@@ -2153,6 +3248,14 @@ export function buildAlienWorld(
   const tentInteriorLight = new THREE.PointLight(0xffbe72, 1.5, 8.5, 1.6);
   tentInteriorLight.position.set(0, 2.65, 0);
   campGroup.add(tentInteriorLight);
+
+  // Group all tent structure meshes together so the Digitizer can move the entire tent as one unit
+  const tentGroup = new THREE.Group();
+  for (const child of [...campGroup.children]) {
+    if (child === cotGroup || child === deskGroup) continue;
+    tentGroup.add(child);
+  }
+  campGroup.add(tentGroup);
 
   let tentFlapsOpen = false;
   let tentFlapAnim = 0; // 0 = closed, 1 = open
@@ -2291,8 +3394,8 @@ export function buildAlienWorld(
 
   // C) Holographic Terrain Map Table (front-left)
   const mapTableGroup = new THREE.Group();
-  mapTableGroup.position.set(-4.3, 0, 4.4);
-  mapTableGroup.rotation.y = 0.45;
+  mapTableGroup.position.set(-6.55, 0, 3.95);
+  mapTableGroup.rotation.y = 1.05;
 
   const tableTop = new THREE.Mesh(
     new THREE.BoxGeometry(2.3, 0.14, 1.45),
@@ -2348,49 +3451,398 @@ export function buildAlienWorld(
   mapTableGroup.add(holoBackScreen);
   campGroup.add(mapTableGroup);
 
-  // D) Weapon Rack (Rifle + Compound Bow silhouettes) & Military Supply Crates (front-right)
+  // D) High-Detail Tactical Armory Weapon Rack (Carbon/Titanium frame, 4 rifles, 3 pistols, drawers & cases)
   const rackGroup = new THREE.Group();
-  rackGroup.position.set(4.5, 0, 3.9);
-  rackGroup.rotation.y = -0.55;
+  rackGroup.position.set(6.85, 0, 2.65);
+  rackGroup.rotation.y = -1.18;
 
-  const rackBase = new THREE.Mesh(
-    new THREE.BoxGeometry(1.85, 0.14, 0.65),
-    frameDarkMat
-  );
-  rackBase.position.y = 0.07;
-  rackGroup.add(rackBase);
+  const gunMetalMat = new THREE.MeshStandardMaterial({
+    color: 0x262a31,
+    roughness: 0.44,
+    metalness: 0.72,
+    flatShading: true,
+  });
+  const gunAccentMat = new THREE.MeshStandardMaterial({
+    color: 0x4b5360,
+    roughness: 0.36,
+    metalness: 0.8,
+    flatShading: true,
+  });
 
-  for (const rx of [-0.78, 0.78]) {
-    const upright = new THREE.Mesh(
-      new THREE.BoxGeometry(0.1, 1.35, 0.12),
-      frameDarkMat
+  const rackW = 1.84;
+  const rackHalfW = rackW * 0.5;
+  const rackColZ = -0.1;
+
+  // 1. Flared Base Feet, Twin Side Columns, Vertical Cyan LED Strips & Overhead Handle Frame
+  for (const side of [-1, 1]) {
+    const sx = side * (rackHalfW - 0.08);
+
+    // Wide lower foot pad resting flush on ground (y = 0)
+    const footPad = new THREE.Mesh(
+      new THREE.BoxGeometry(0.16, 0.04, 0.68),
+      strapMat
     );
-    upright.position.set(rx, 0.74, -0.15);
-    rackGroup.add(upright);
+    footPad.position.set(sx, 0.02, 0.0);
+    rackGroup.add(footPad);
+
+    // Angled trapezoidal carbon/titanium lower gusset base
+    const baseBlock = new THREE.Mesh(
+      new THREE.BoxGeometry(0.12, 0.42, 0.54),
+      carbonMat
+    );
+    baseBlock.position.set(sx, 0.24, -0.02);
+    baseBlock.castShadow = true;
+    rackGroup.add(baseBlock);
+
+    for (const fz of [-0.26, 0.22]) {
+      const gusset = new THREE.Mesh(
+        new THREE.BoxGeometry(0.085, 0.38, 0.14),
+        titaniumMat
+      );
+      gusset.position.set(sx, 0.2, fz);
+      gusset.rotation.x = fz > 0 ? -0.45 : 0.45;
+      rackGroup.add(gusset);
+    }
+
+    // Main vertical column
+    const colCore = new THREE.Mesh(
+      new THREE.BoxGeometry(0.1, 1.32, 0.16),
+      carbonMat
+    );
+    colCore.position.set(sx, 1.04, rackColZ);
+    colCore.castShadow = true;
+    rackGroup.add(colCore);
+
+    // Outer & inner brushed titanium column flanges + center clamp collar
+    const colOuter = new THREE.Mesh(
+      new THREE.BoxGeometry(0.12, 1.32, 0.04),
+      titaniumMat
+    );
+    colOuter.position.set(sx, 1.04, rackColZ - 0.075);
+    rackGroup.add(colOuter);
+
+    const colClamp = new THREE.Mesh(
+      new THREE.BoxGeometry(0.132, 0.12, 0.185),
+      titaniumMat
+    );
+    colClamp.position.set(sx, 1.02, rackColZ);
+    rackGroup.add(colClamp);
+
+    // Vertical glowing cyan LED strip down inner front face of each column
+    const vLed = new THREE.Mesh(
+      new THREE.BoxGeometry(0.014, 0.96, 0.012),
+      cotLedMat
+    );
+    vLed.position.set(sx - side * 0.048, 0.98, rackColZ + 0.082);
+    rackGroup.add(vLed);
+
+    // Top angled corner carry-handle cutout loop
+    const topStrut = new THREE.Mesh(
+      new THREE.BoxGeometry(0.12, 0.1, 0.26),
+      titaniumMat
+    );
+    topStrut.position.set(sx, 1.72, rackColZ + 0.04);
+    rackGroup.add(topStrut);
+    const handleBar = new THREE.Mesh(
+      new THREE.BoxGeometry(0.04, 0.18, 0.04),
+      titaniumMat
+    );
+    handleBar.position.set(sx, 1.62, rackColZ + 0.15);
+    handleBar.rotation.x = 0.28;
+    rackGroup.add(handleBar);
   }
-  const rackBar = new THREE.Mesh(
-    new THREE.BoxGeometry(1.7, 0.1, 0.1),
-    frameDarkMat
-  );
-  rackBar.position.set(0, 1.05, -0.15);
-  rackGroup.add(rackBar);
 
-  // Racked Rifle & Racked Compound Bow
-  const rackedRifle = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.035, 0.045, 1.25, 6),
-    oliveCrateMat
+  // Overhead horizontal crossbar with glowing cyan LED strip
+  const rackTopBar = new THREE.Mesh(
+    new THREE.BoxGeometry(rackW - 0.16, 0.085, 0.1),
+    carbonMat
   );
-  rackedRifle.position.set(-0.38, 0.78, 0.02);
-  rackedRifle.rotation.x = -0.16;
-  rackGroup.add(rackedRifle);
+  rackTopBar.position.set(0, 1.72, rackColZ);
+  rackTopBar.castShadow = true;
+  rackGroup.add(rackTopBar);
+  const topTrim = new THREE.Mesh(
+    new THREE.BoxGeometry(rackW - 0.42, 0.042, 0.108),
+    titaniumMat
+  );
+  topTrim.position.set(0, 1.72, rackColZ);
+  rackGroup.add(topTrim);
+  const topLed = new THREE.Mesh(
+    new THREE.BoxGeometry(rackW - 0.56, 0.014, 0.012),
+    cotLedMat
+  );
+  topLed.position.set(0, 1.72, rackColZ + 0.056);
+  rackGroup.add(topLed);
 
-  const rackedBow = new THREE.Mesh(
-    new THREE.TorusGeometry(0.42, 0.025, 6, 12, Math.PI * 1.15),
-    frameDarkMat
+  // 2. Base Deck Tray (slotted rifle-butt rest + cyan edge strip) & Twin Pull-Out Storage Drawers
+  const deckTray = new THREE.Mesh(
+    new THREE.BoxGeometry(rackW - 0.14, 0.06, 0.54),
+    carbonMat
   );
-  rackedBow.position.set(0.32, 0.75, 0.02);
-  rackedBow.rotation.z = -Math.PI * 0.55;
-  rackGroup.add(rackedBow);
+  deckTray.position.set(0, 0.36, 0.02);
+  deckTray.castShadow = true;
+  deckTray.receiveShadow = true;
+  rackGroup.add(deckTray);
+
+  const deckLipLed = new THREE.Mesh(
+    new THREE.BoxGeometry(0.46, 0.012, 0.012),
+    cotLedMat
+  );
+  deckLipLed.position.set(-0.02, 0.36, 0.292);
+  rackGroup.add(deckLipLed);
+
+  // Center vertical divider pillar between the twin drawers
+  const drawerDiv = new THREE.Mesh(
+    new THREE.BoxGeometry(0.05, 0.32, 0.48),
+    titaniumMat
+  );
+  drawerDiv.position.set(0.14, 0.18, 0.02);
+  rackGroup.add(drawerDiv);
+
+  // Back wall closing drawer bay
+  const backWall = new THREE.Mesh(
+    new THREE.BoxGeometry(rackW - 0.18, 0.32, 0.04),
+    carbonMat
+  );
+  backWall.position.set(0, 0.18, -0.22);
+  rackGroup.add(backWall);
+
+  // Slotted divider ribs for the 4 vertical rifle butts on left side of deck
+  for (let i = 0; i < 5; i++) {
+    const ribX = -0.68 + i * 0.21;
+    const rib = new THREE.Mesh(
+      new THREE.BoxGeometry(0.028, 0.055, 0.34),
+      titaniumMat
+    );
+    rib.position.set(ribX, 0.415, 0.06);
+    rackGroup.add(rib);
+  }
+
+  // Helper: small ribbed tactical hard-case ammo box
+  const makeHardCase = (w: number, h: number, d: number) => {
+    const c = new THREE.Group();
+    const box = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), gunMetalMat);
+    box.castShadow = true;
+    c.add(box);
+    const seam = new THREE.Mesh(new THREE.BoxGeometry(w + 0.008, 0.012, d + 0.008), gunAccentMat);
+    seam.position.y = h * 0.12;
+    c.add(seam);
+    for (const lx of [-w * 0.28, w * 0.28]) {
+      const latch = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.042, 0.014), titaniumMat);
+      latch.position.set(lx, h * 0.12, d * 0.5 + 0.006);
+      c.add(latch);
+    }
+    const handle = new THREE.Mesh(new THREE.BoxGeometry(w * 0.34, 0.016, 0.022), strapMat);
+    handle.position.set(0, 0, d * 0.5 + 0.018);
+    c.add(handle);
+    return c;
+  };
+
+  // Left pull-out drawer (slightly extended, holding 2 ammo canisters + 3 standing rifle mags)
+  const lDrawer = new THREE.Group();
+  lDrawer.position.set(-0.34, 0.14, 0.14);
+  const lFront = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.18, 0.04), titaniumMat);
+  lFront.position.set(0, 0, 0.24);
+  lDrawer.add(lFront);
+  const lFrontInset = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.12, 0.046), carbonMat);
+  lFrontInset.position.set(0, 0, 0.24);
+  lDrawer.add(lFrontInset);
+  const lLed = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.01, 0.01), cotLedMat);
+  lLed.position.set(0, 0.03, 0.266);
+  lDrawer.add(lLed);
+  const lFloor = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.03, 0.48), strapMat);
+  lFloor.position.y = -0.075;
+  lDrawer.add(lFloor);
+  for (const cx of [-0.26, -0.08]) {
+    const can = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.13, 0.34), gunMetalMat);
+    can.position.set(cx, 0.01, 0.02);
+    lDrawer.add(can);
+    const cLed = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.012, 0.01), cotLedMat);
+    cLed.position.set(cx, 0.04, 0.194);
+    lDrawer.add(cLed);
+  }
+  for (let mi = 0; mi < 3; mi++) {
+    const mag = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.18, 0.095), gunAccentMat);
+    mag.position.set(0.1 + mi * 0.08, 0.03, 0.08);
+    mag.rotation.x = 0.08;
+    lDrawer.add(mag);
+  }
+  rackGroup.add(lDrawer);
+
+  // Right pull-out drawer (slightly extended, holding tactical ammo case)
+  const rDrawer = new THREE.Group();
+  rDrawer.position.set(0.46, 0.14, 0.12);
+  const rFront = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.18, 0.04), titaniumMat);
+  rFront.position.set(0, 0, 0.24);
+  rDrawer.add(rFront);
+  const rFrontInset = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.12, 0.046), carbonMat);
+  rFrontInset.position.set(0, 0, 0.24);
+  rDrawer.add(rFrontInset);
+  const rLed = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.01, 0.01), cotLedMat);
+  rLed.position.set(0, 0.03, 0.266);
+  rDrawer.add(rLed);
+  const rFloor = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.03, 0.48), strapMat);
+  rFloor.position.y = -0.075;
+  rDrawer.add(rFloor);
+  const dCase = makeHardCase(0.44, 0.16, 0.3);
+  dCase.position.set(0, 0.03, 0.03);
+  rDrawer.add(dCase);
+  rackGroup.add(rDrawer);
+
+  // Stacked hard-case boxes on right side of rifle-butt deck
+  const stackBot = makeHardCase(0.46, 0.16, 0.32);
+  stackBot.position.set(0.5, 0.47, 0.06);
+  rackGroup.add(stackBot);
+  const stackTop = makeHardCase(0.32, 0.09, 0.24);
+  stackTop.position.set(0.48, 0.595, 0.05);
+  rackGroup.add(stackTop);
+
+  // 3. Horizontal Cross-Rails (Barrel Clamp Rail + Upper Pistol Plaque Rail)
+  const clampRail = new THREE.Mesh(
+    new THREE.BoxGeometry(rackW - 0.16, 0.08, 0.07),
+    titaniumMat
+  );
+  clampRail.position.set(0, 1.02, rackColZ);
+  rackGroup.add(clampRail);
+
+  const upperRail = new THREE.Mesh(
+    new THREE.BoxGeometry(rackW - 0.16, 0.075, 0.065),
+    titaniumMat
+  );
+  upperRail.position.set(0, 1.38, rackColZ);
+  rackGroup.add(upperRail);
+
+  // 4. Four Vertical Tactical Rifles (staggered height: 2 compact carbines + 2 long rifles)
+  const rifleSpecs = [
+    { x: -0.575, scaleY: 0.84, glow: false },
+    { x: -0.365, scaleY: 0.82, glow: false },
+    { x: -0.155, scaleY: 1.02, glow: true },
+    { x: 0.055, scaleY: 1.15, glow: true },
+  ];
+  for (const rs of rifleSpecs) {
+    // Glowing cyan barrel clamp cradle on clampRail
+    const clamp = new THREE.Mesh(
+      new THREE.BoxGeometry(0.11, 0.092, 0.14),
+      carbonMat
+    );
+    clamp.position.set(rs.x, 1.02, rackColZ + 0.06);
+    rackGroup.add(clamp);
+    const cLed = new THREE.Mesh(
+      new THREE.BoxGeometry(0.055, 0.016, 0.01),
+      cotLedMat
+    );
+    cLed.position.set(rs.x, 1.02, rackColZ + 0.134);
+    rackGroup.add(cLed);
+
+    const rifle = new THREE.Group();
+    rifle.position.set(rs.x, 0.4, 0.05);
+    rifle.scale.set(1, rs.scaleY, 1);
+
+    // Buttstock + rubber pad
+    const stock = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.22, 0.11), gunMetalMat);
+    stock.position.set(0, 0.11, 0);
+    rifle.add(stock);
+    const butt = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.03, 0.125), strapMat);
+    butt.position.set(0, 0.015, 0);
+    rifle.add(butt);
+
+    // Receiver body & angled grip + curved magazine
+    const recv = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.34, 0.09), gunAccentMat);
+    recv.position.set(0, 0.39, 0.01);
+    recv.castShadow = true;
+    rifle.add(recv);
+    const grip = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.13, 0.052), strapMat);
+    grip.position.set(0, 0.26, 0.095);
+    grip.rotation.x = 0.32;
+    rifle.add(grip);
+    const mag = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.14, 0.075), gunMetalMat);
+    mag.position.set(0, 0.4, 0.085);
+    mag.rotation.x = -0.18;
+    rifle.add(mag);
+
+    // Slotted handguard shroud + barrel + muzzle brake
+    const guard = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.28, 0.068), gunMetalMat);
+    guard.position.set(0, 0.69, 0.01);
+    rifle.add(guard);
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.014, 0.24, 8), gunAccentMat);
+    barrel.position.set(0, 0.94, 0.01);
+    rifle.add(barrel);
+    const brake = new THREE.Mesh(new THREE.CylinderGeometry(0.019, 0.018, 0.045, 8), strapMat);
+    brake.position.set(0, 1.07, 0.01);
+    rifle.add(brake);
+
+    // Compact top rail optic/scope on front face
+    const optic = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.12, 0.058), gunMetalMat);
+    optic.position.set(0, 0.42, -0.058);
+    rifle.add(optic);
+
+    if (rs.glow) {
+      const rLed = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.06, 0.012), cotLedMat);
+      rLed.position.set(0, 0.42, 0.058);
+      rifle.add(rLed);
+    }
+
+    rackGroup.add(rifle);
+  }
+
+  // 5. Three Chamfered Hexagonal Pistol Display Plaques (top-left, top-right, mid-right)
+  const makePistolPlaque = (px: number, py: number) => {
+    const pq = new THREE.Group();
+    pq.position.set(px, py, rackColZ + 0.045);
+
+    const pShape = new THREE.Shape();
+    pShape.moveTo(-0.18, -0.14);
+    pShape.lineTo(0.18, -0.14);
+    pShape.lineTo(0.22, -0.09);
+    pShape.lineTo(0.22, 0.09);
+    pShape.lineTo(0.18, 0.14);
+    pShape.lineTo(-0.18, 0.14);
+    pShape.lineTo(-0.22, 0.09);
+    pShape.lineTo(-0.22, -0.09);
+    pShape.closePath();
+
+    const frame = new THREE.Mesh(
+      new THREE.ExtrudeGeometry(pShape, { depth: 0.024, bevelEnabled: false }),
+      titaniumMat
+    );
+    pq.add(frame);
+
+    const inner = new THREE.Mesh(
+      new THREE.BoxGeometry(0.37, 0.22, 0.028),
+      carbonMat
+    );
+    inner.position.set(0, 0, 0.008);
+    pq.add(inner);
+
+    // Glowing L-shaped cyan magnetic pistol cradle
+    const lVert = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.065, 0.028), cotLedMat);
+    lVert.position.set(0.01, -0.032, 0.032);
+    pq.add(lVert);
+    const lHoriz = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.012, 0.028), cotLedMat);
+    lHoriz.position.set(-0.015, -0.062, 0.032);
+    pq.add(lHoriz);
+
+    // Sleek tactical sidearm pistol resting sideways in cradle
+    const slide = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.048, 0.038), gunAccentMat);
+    slide.position.set(0.01, 0.035, 0.042);
+    pq.add(slide);
+    const barrelTip = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.026, 0.03), strapMat);
+    barrelTip.position.set(0.14, 0.036, 0.042);
+    pq.add(barrelTip);
+    const lowerRail = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.026, 0.032), gunMetalMat);
+    lowerRail.position.set(0.06, 0.0, 0.042);
+    pq.add(lowerRail);
+    const pGrip = new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.135, 0.034), strapMat);
+    pGrip.position.set(-0.075, -0.038, 0.042);
+    pGrip.rotation.z = -0.24;
+    pq.add(pGrip);
+
+    rackGroup.add(pq);
+  };
+
+  makePistolPlaque(-0.46, 1.38); // Top-left
+  makePistolPlaque(0.46, 1.38);  // Top-right
+  makePistolPlaque(0.46, 1.02);  // Mid-right
+
   campGroup.add(rackGroup);
 
   // Stacked Armored Tactical Military Supply Crates (charcoal shell, steel straps, biometric keypad & hazard decals)
@@ -2422,15 +3874,17 @@ export function buildAlienWorld(
   });
 
   const crateSpecs: [number, number, number, number, number, number, number][] = [
-    [-2.05, 0.35, 3.45, 1.35, 0.7, 0.78, 0.35],
-    [-2.0, 0.92, 3.45, 0.95, 0.45, 0.58, 0.22],
-    [-3.1, 0.32, 5.5, 1.1, 0.64, 0.68, 0.32],
-    [5.85, 0.32, 4.85, 1.15, 0.64, 0.72, -0.65],
+    [-4.85, 0.35, 6.25, 1.35, 0.7, 0.78, 0.65],
+    [-4.82, 0.92, 6.23, 0.95, 0.45, 0.58, 0.52],
+    [-2.65, 0.32, 7.45, 1.1, 0.64, 0.68, 0.35],
+    [5.45, 0.32, 5.65, 1.15, 0.64, 0.72, -0.78],
   ];
+  const crateGroups: THREE.Group[] = [];
   for (const [cx, cy, cz, sx, sy, sz, ry] of crateSpecs) {
     const cg = new THREE.Group();
     cg.position.set(cx, cy, cz);
     cg.rotation.y = ry;
+    crateGroups.push(cg);
 
     // Main armored lower body & upper hinged lid separated by recessed seam
     const lowerH = sy * 0.72;
@@ -2805,8 +4259,8 @@ export function buildAlienWorld(
 
   // F) Sci-Fi Tactical Satellite Comms & Tracking Radar Relay Station (left side)
   const radarGroup = new THREE.Group();
-  radarGroup.position.set(-6.15, 0, 1.55);
-  radarGroup.rotation.y = 0.48;
+  radarGroup.position.set(-7.35, 0, 0.25);
+  radarGroup.rotation.y = 1.48;
 
   const radarChassisMat = new THREE.MeshStandardMaterial({
     color: 0x353f4b,
@@ -3051,13 +4505,15 @@ export function buildAlienWorld(
     `,
   });
 
+  const floodTowers: THREE.Group[] = [];
   for (const [fx, fz, yaw] of [
-    [-4.35, 1.95, 0.42],
-    [4.15, 2.05, -0.45],
+    [-6.65, -2.15, 1.15],
+    [6.65, -2.05, -1.15],
   ] as [number, number, number][]) {
     const tower = new THREE.Group();
     tower.position.set(fx, 0, fz);
     tower.rotation.y = yaw;
+    floodTowers.push(tower);
 
     // 1. Heavy Central Tripod Hub
     const hub = new THREE.Mesh(
@@ -3662,7 +5118,137 @@ export function buildAlienWorld(
   const campBeacon = new THREE.PointLight(0xffbe66, 2.5, 32, 1.3);
   campBeacon.position.set(OUTPOST_POS.x, campY + 3.2, OUTPOST_POS.z + 2.2);
   scene.add(campBeacon);
+  campGroup.name = 'CampOutpost';
   scene.add(campGroup);
+
+  // Build 6 Discoverable Field Outpost Camps across the expanded reserve
+  const extraCamps: { id: string; name: string; x: number; z: number }[] = [];
+  const findDrySpot = (sx: number, sz: number): { x: number; z: number; y: number } => {
+    let bestX = sx;
+    let bestZ = sz;
+    let bestY = getTerrainHeight(sx, sz);
+    if (bestY > WATER_LEVEL + 1.2) return { x: bestX, z: bestZ, y: bestY };
+    for (let r = 12; r <= 140; r += 14) {
+      for (let a = 0; a < 12; a++) {
+        const ang = (a / 12) * Math.PI * 2;
+        const tx = THREE.MathUtils.clamp(sx + Math.cos(ang) * r, -790, 790);
+        const tz = THREE.MathUtils.clamp(sz + Math.sin(ang) * r, -790, 790);
+        const ty = getTerrainHeight(tx, tz);
+        if (ty > WATER_LEVEL + 1.2) {
+          bestX = tx;
+          bestZ = tz;
+          bestY = ty;
+          return { x: bestX, z: bestZ, y: bestY };
+        }
+      }
+    }
+    return { x: bestX, z: bestZ, y: Math.max(bestY, WATER_LEVEL + 0.5) };
+  };
+
+  for (const spec of EXTRA_CAMP_SPECS) {
+    const pos = findDrySpot(spec.x, spec.z);
+    extraCamps.push({ id: spec.id, name: spec.name, x: pos.x, z: pos.z });
+
+    const ecGroup = new THREE.Group();
+    ecGroup.name = 'ExtraCamp';
+    ecGroup.position.set(pos.x, pos.y, pos.z);
+
+    // Geodesic dome tent matching base camp silhouette (open doorway facing +Z)
+    const ecDome = new THREE.Mesh(
+      new THREE.SphereGeometry(3.4, 14, 6, 0, Math.PI * 2, 0, Math.PI * 0.52),
+      canvasMat
+    );
+    ecDome.position.y = -0.05;
+    ecDome.castShadow = true;
+    ecDome.receiveShadow = true;
+    ecGroup.add(ecDome);
+
+    const ecDoorFrame = new THREE.Mesh(
+      new THREE.BoxGeometry(1.45, 1.85, 0.25),
+      frameDarkMat
+    );
+    ecDoorFrame.position.set(0, 0.9, 3.22);
+    ecGroup.add(ecDoorFrame);
+
+    const ecLantern = new THREE.Mesh(
+      new THREE.SphereGeometry(0.18, 8, 6),
+      warmLampMat
+    );
+    ecLantern.position.set(0, 2.2, 3.38);
+    ecGroup.add(ecLantern);
+
+    // Stone-ring campfire & warm flame in front of tent
+    const ecFirePos = new THREE.Vector3(2.2, 0, 5.2);
+    for (let si = 0; si < 8; si++) {
+      const ang = (si / 8) * Math.PI * 2;
+      const st = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(0.22, 0),
+        oliveCrateMat
+      );
+      st.position.set(
+        ecFirePos.x + Math.cos(ang) * 0.62,
+        0.08,
+        ecFirePos.z + Math.sin(ang) * 0.62
+      );
+      ecGroup.add(st);
+    }
+    const ecFlame = new THREE.Mesh(
+      new THREE.ConeGeometry(0.28, 0.85, 7),
+      new THREE.MeshBasicMaterial({ color: 0xffa64d })
+    );
+    ecFlame.position.set(ecFirePos.x, 0.42, ecFirePos.z);
+    ecGroup.add(ecFlame);
+
+    // Tall subtle cyan outpost beacon mast so players can spot camps in the distance
+    const mast = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.05, 0.08, 6.4, 6),
+      frameDarkMat
+    );
+    mast.position.set(-3.6, 3.2, 2.8);
+    ecGroup.add(mast);
+
+    const beaconOrb = new THREE.Mesh(
+      new THREE.SphereGeometry(0.24, 10, 8),
+      holoBrightMat
+    );
+    beaconOrb.position.set(-3.6, 6.5, 2.8);
+    ecGroup.add(beaconOrb);
+
+    // Collapse static meshes inside each extra camp by material (~14 calls -> ~5 calls each)
+    ecGroup.updateMatrixWorld(true);
+    const ecBuckets = new Map<
+      string,
+      { mat: THREE.Material; castShadow: boolean; receiveShadow: boolean; geos: THREE.BufferGeometry[] }
+    >();
+    const ecToRemove: THREE.Mesh[] = [];
+    for (const child of ecGroup.children) {
+      const m = child as THREE.Mesh;
+      if (!m.isMesh || Array.isArray(m.material)) continue;
+      const g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
+      g.applyMatrix4(m.matrix);
+      const key = `${m.material.uuid}|${m.castShadow ? 1 : 0}|${m.receiveShadow ? 1 : 0}`;
+      let b = ecBuckets.get(key);
+      if (!b) {
+        b = { mat: m.material, castShadow: m.castShadow, receiveShadow: m.receiveShadow, geos: [] };
+        ecBuckets.set(key, b);
+      }
+      b.geos.push(g);
+      ecToRemove.push(m);
+    }
+    if (ecToRemove.length > 0) {
+      for (const m of ecToRemove) ecGroup.remove(m);
+      for (const b of ecBuckets.values()) {
+        const merged = mergeSimpleGeos(b.geos);
+        b.geos.forEach((g) => g.dispose());
+        const mm = new THREE.Mesh(merged, b.mat);
+        mm.castShadow = b.castShadow;
+        mm.receiveShadow = b.receiveShadow;
+        ecGroup.add(mm);
+      }
+    }
+
+    scene.add(ecGroup);
+  }
 
   // Camp Outpost Prop Colliders (fence pylons, barrier walls, table, crates, weapon rack, radar, firepit, cooler, cot, desk, chair)
   const chairYaw = chairGroup.rotation.y;
@@ -3678,15 +5264,15 @@ export function buildAlienWorld(
 
   const campBoxColliders: CampBoxCollider[] = [
     // Holographic terrain map table
-    { x: OUTPOST_POS.x - 4.3, z: OUTPOST_POS.z + 4.4, halfW: 1.15, halfD: 0.72, yaw: 0.45 },
+    { x: OUTPOST_POS.x - 6.55, z: OUTPOST_POS.z + 3.95, halfW: 1.15, halfD: 0.72, yaw: 1.05 },
     // Weapon rack
-    { x: OUTPOST_POS.x + 4.5, z: OUTPOST_POS.z + 3.9, halfW: 0.94, halfD: 0.34, yaw: -0.55 },
+    { x: OUTPOST_POS.x + 6.85, z: OUTPOST_POS.z + 2.65, halfW: 0.94, halfD: 0.34, yaw: -1.18 },
     // Stacked & perimeter armored military crates
-    { x: OUTPOST_POS.x - 2.05, z: OUTPOST_POS.z + 3.45, halfW: 0.68, halfD: 0.4, yaw: 0.35 },
-    { x: OUTPOST_POS.x - 3.1, z: OUTPOST_POS.z + 5.5, halfW: 0.56, halfD: 0.35, yaw: 0.32 },
-    { x: OUTPOST_POS.x + 5.85, z: OUTPOST_POS.z + 4.85, halfW: 0.58, halfD: 0.37, yaw: -0.65 },
+    { x: OUTPOST_POS.x - 4.85, z: OUTPOST_POS.z + 6.25, halfW: 0.68, halfD: 0.4, yaw: 0.65 },
+    { x: OUTPOST_POS.x - 2.65, z: OUTPOST_POS.z + 7.45, halfW: 0.56, halfD: 0.35, yaw: 0.35 },
+    { x: OUTPOST_POS.x + 5.45, z: OUTPOST_POS.z + 5.65, halfW: 0.58, halfD: 0.37, yaw: -0.78 },
     // Satellite radar comms relay chassis
-    { x: OUTPOST_POS.x - 6.15, z: OUTPOST_POS.z + 1.55, halfW: 0.56, halfD: 0.42, yaw: 0.48 },
+    { x: OUTPOST_POS.x - 7.35, z: OUTPOST_POS.z + 0.25, halfW: 0.56, halfD: 0.42, yaw: 1.48 },
     // Cryogenic -18°C field cooler
     { x: OUTPOST_POS.x + 1.18, z: OUTPOST_POS.z + 8.05, halfW: 0.35, halfD: 0.25, yaw: 2.68 },
     // Interior tent sleeping cot & desk crate
@@ -3700,8 +5286,8 @@ export function buildAlienWorld(
     // Basalt stone-ring campfire pit
     { x: OUTPOST_POS.x + fireX, z: OUTPOST_POS.z + fireZ, radius: 0.84 },
     // Twin floodlight tripod poles
-    { x: OUTPOST_POS.x - 4.35, z: OUTPOST_POS.z + 1.95, radius: 0.22 },
-    { x: OUTPOST_POS.x + 4.15, z: OUTPOST_POS.z + 2.05, radius: 0.22 },
+    { x: OUTPOST_POS.x - 6.65, z: OUTPOST_POS.z - 2.15, radius: 0.22 },
+    { x: OUTPOST_POS.x + 6.65, z: OUTPOST_POS.z - 2.05, radius: 0.22 },
     // Tent doorway arch support posts
     { x: OUTPOST_POS.x - doorHalfW, z: OUTPOST_POS.z + doorZ, radius: 0.14 },
     { x: OUTPOST_POS.x + doorHalfW, z: OUTPOST_POS.z + doorZ, radius: 0.14 },
@@ -3712,6 +5298,45 @@ export function buildAlienWorld(
       radius: 0.28,
     })),
   ];
+
+  // Attach top stacked crate to bottom crate so both move together under the Digitizer
+  if (crateGroups[0] && crateGroups[1]) {
+    crateGroups[0].attach(crateGroups[1]);
+  }
+
+  // Movable camp props registered with the Digitizer relocation & digital storage tool
+  const digitizableProps: DigitizableProp[] = [
+    { id: 'map_table', label: 'Holo Map Table', object: mapTableGroup, colliderType: 'box', boxCollider: campBoxColliders[0], baseY: 0 },
+    { id: 'weapon_rack', label: 'Weapon Rack', object: rackGroup, colliderType: 'box', boxCollider: campBoxColliders[1], baseY: 0 },
+    { id: 'crate_stack', label: 'Crate Stack', object: crateGroups[0], colliderType: 'box', boxCollider: campBoxColliders[2], baseY: 0.35 },
+    { id: 'crate_sw', label: 'Supply Crate (SW)', object: crateGroups[2], colliderType: 'box', boxCollider: campBoxColliders[3], baseY: 0.32 },
+    { id: 'crate_se', label: 'Supply Crate (SE)', object: crateGroups[3], colliderType: 'box', boxCollider: campBoxColliders[4], baseY: 0.32 },
+    { id: 'radar_relay', label: 'Radar Comms Relay', object: radarGroup, colliderType: 'box', boxCollider: campBoxColliders[5], baseY: 0 },
+    { id: 'cooler', label: 'Cryogenic Cooler', object: coolerGroup, colliderType: 'box', boxCollider: campBoxColliders[6], baseY: 0 },
+    { id: 'cot', label: 'Tactical Camp Cot', object: cotGroup, colliderType: 'box', boxCollider: campBoxColliders[7], baseY: 0 },
+    { id: 'desk', label: 'Field Desk & Lamp', object: deskGroup, colliderType: 'box', boxCollider: campBoxColliders[8], baseY: 0 },
+    { id: 'chair', label: 'Tactical Camp Chair', object: chairGroup, colliderType: 'box', boxCollider: campBoxColliders[9], baseY: 0, isChair: true },
+    { id: 'campfire', label: 'Campfire Pit', object: firePitGroup, colliderType: 'circle', circleCollider: campCircleColliders[0], baseY: 0 },
+    { id: 'flood_left', label: 'Floodlight Tower L', object: floodTowers[0], colliderType: 'circle', circleCollider: campCircleColliders[1], baseY: 0 },
+    { id: 'flood_right', label: 'Floodlight Tower R', object: floodTowers[1], colliderType: 'circle', circleCollider: campCircleColliders[2], baseY: 0 },
+    { id: 'tent', label: 'Outpost Tent', object: tentGroup, colliderType: 'circle', baseY: 0, storeable: false, maxRadius: 5.15, isTent: true, doorHalfW, doorZ },
+  ];
+
+  // Collapse ~943 tiny static camp meshes -> minimal batches per Digitizer prop + static camp perimeter!
+  const campAnimSkip = new Set<THREE.Object3D>([
+    curtainMesh,
+    canvasRollHolder,
+    dishSweepGroup,
+    stoveFlame,
+  ]);
+  for (const dp of digitizableProps) {
+    mergeStaticSubtreeByMaterial(dp.object, campAnimSkip);
+  }
+  const campRootSkip = new Set<THREE.Object3D>(campAnimSkip);
+  for (const dp of digitizableProps) {
+    campRootSkip.add(dp.object);
+  }
+  mergeStaticSubtreeByMaterial(campGroup, campRootSkip);
 
   // Solid energy barrier fence spans (skip i === 0 to keep front SE gateway open)
   const campFenceSegments: CampSegmentCollider[] = [];
@@ -3735,7 +5360,7 @@ export function buildAlienWorld(
   };
 
   // Spatial Chunking Helper (5x5 grid) for zero-quality-loss frustum culling & distance-gated shadows
-  const FLORA_GRID = 5;
+  const FLORA_GRID = 3;
   const HALF_WORLD = WORLD_SIZE * 0.5;
   const CHUNK_SIZE = WORLD_SIZE / FLORA_GRID;
   const floraChunks: {
@@ -3817,7 +5442,7 @@ export function buildAlienWorld(
   // A) Tall Bioluminescent Mushroom Trees & Clustered Groves
   const treeCount = 950;
   const trees: TallTree[] = [];
-  const solidObstacles: { x: number; z: number; radius: number }[] = [];
+  const solidObstacles: { x: number; z: number; radius: number; kind?: 'rock' | 'flora'; height?: number }[] = [];
 
   // Flared fibrous stalk profile (rooted bulb -> slender waist -> wide gill flare)
   const stalkProfile = [
@@ -3841,7 +5466,7 @@ export function buildAlienWorld(
     new THREE.Vector2(0.85, 18.92),
     new THREE.Vector2(0.0, 19.05),
   ];
-  const capGeo = new THREE.LatheGeometry(capProfile, 18);
+  const capGeo = new THREE.LatheGeometry(capProfile, 12);
 
   // Glowing radial gill underside connecting stalk flare to cap rim
   const gillProfile = [
@@ -3850,7 +5475,7 @@ export function buildAlienWorld(
     new THREE.Vector2(5.2, 15.05),
     new THREE.Vector2(6.48, 14.65),
   ];
-  const gillGeo = new THREE.LatheGeometry(gillProfile, 18);
+  const gillGeo = new THREE.LatheGeometry(gillProfile, 12);
 
   const gillTex = createMushroomGillTexture();
   const variantVariants: readonly (0 | 1 | 2)[] = [0, 1, 2];
@@ -4061,7 +5686,7 @@ export function buildAlienWorld(
     };
     stalkInstanceToTree[vIdx][vSlot] = treeObj;
     trees.push(treeObj);
-    solidObstacles.push({ x, z, radius: 0.74 * sc });
+    solidObstacles.push({ x, z, radius: 0.74 * sc, kind: 'flora', height: 15 * sc });
     tPlaced++;
     return true;
   };
@@ -4250,6 +5875,35 @@ export function buildAlienWorld(
       g.add(smCap);
     }
 
+    // Horizontal gnarled perch branches for small Veil-Wing gliders to land & sleep on
+    for (let pb = 0; pb < 2; pb++) {
+      const pa = pb * Math.PI + variantIdx * 0.9 + 0.4;
+      const py = 5.4 + pb * 1.35;
+      const pBase = trunkCurve.getPoint(Math.min(0.95, py / 8.2));
+      const pTip = new THREE.Vector3(
+        pBase.x + Math.cos(pa) * 2.15,
+        py + 0.18,
+        pBase.z + Math.sin(pa) * 2.15
+      );
+      const pMid = new THREE.Vector3(
+        pBase.x + Math.cos(pa) * 1.15,
+        py - 0.08,
+        pBase.z + Math.sin(pa) * 1.15
+      );
+      const perchGeo = new THREE.TubeGeometry(
+        new THREE.CatmullRomCurve3([
+          new THREE.Vector3(pBase.x, py, pBase.z),
+          pMid,
+          pTip,
+        ]),
+        5,
+        0.13,
+        4,
+        false
+      );
+      g.add(new THREE.Mesh(perchGeo, barkMat));
+    }
+
     // Spreading forked primary branches + lush canopy of mushroom caps, fronds & hanging tendrils
     const branchCount = 5 + (variantIdx % 2);
     const crownBase = trunkCurve.getPoint(1);
@@ -4269,7 +5923,7 @@ export function buildAlienWorld(
       );
       const brCurve = new THREE.CatmullRomCurve3([crownBase, mid, tip]);
       const brMesh = new THREE.Mesh(
-        new THREE.TubeGeometry(brCurve, 7, 0.28, 6, false),
+        new THREE.TubeGeometry(brCurve, 5, 0.28, 5, false),
         barkMat
       );
       brMesh.castShadow = true;
@@ -4278,7 +5932,7 @@ export function buildAlienWorld(
       // Large glowing mushroom cap perched at branch tip
       const capR = 1.35 + (b % 2) * 0.45;
       const topCap = new THREE.Mesh(
-        new THREE.SphereGeometry(capR, 12, 7, 0, Math.PI * 2, 0, Math.PI * 0.56),
+        new THREE.SphereGeometry(capR, 8, 5, 0, Math.PI * 2, 0, Math.PI * 0.56),
         capMat
       );
       topCap.position.set(tip.x, tip.y + 0.12, tip.z);
@@ -4288,7 +5942,7 @@ export function buildAlienWorld(
 
       // Underside glow rim (uses swaying gillMat so it stays locked to the cap!)
       const gillDisc = new THREE.Mesh(
-        new THREE.CircleGeometry(capR * 0.9, 10),
+        new THREE.CircleGeometry(capR * 0.9, 8),
         gillMat
       );
       gillDisc.rotation.x = Math.PI / 2;
@@ -4490,24 +6144,35 @@ export function buildAlienWorld(
   const _eTmp = new THREE.Euler();
   const _sTmp = new THREE.Vector3();
 
-  for (let attempt = 0; attempt < 18000 && mycoPlaced < canopyTreeCount; attempt++) {
+  // Fast squared-distance checks (avoids tens of millions of slow Math.hypot calls at startup!)
+  const maxMushroomClearSq = maxMushroomClearance * maxMushroomClearance;
+  const mycoClearSq = 15 * 15;
+  for (let attempt = 0; attempt < 9000 && mycoPlaced < canopyTreeCount; attempt++) {
     const x = (rand() - 0.5) * (WORLD_SIZE - 140);
     const z = (rand() - 0.5) * (WORLD_SIZE - 140);
-    if (Math.hypot(x - OUTPOST_POS.x, z - OUTPOST_POS.z) < 34) continue;
+    const odx = x - OUTPOST_POS.x;
+    const odz = z - OUTPOST_POS.z;
+    if (odx * odx + odz * odz < 34 * 34) continue;
     const y = getTerrainHeight(x, z);
     if (y < WATER_LEVEL + 0.65) continue;
 
     // Strictly do NOT place over or too close to any Giant Mushroom
     let tooClose = false;
-    for (const m of trees) {
-      if (Math.hypot(x - m.x, z - m.z) < maxMushroomClearance) {
+    for (let ti = 0; ti < trees.length; ti++) {
+      const m = trees[ti];
+      const dx = x - m.x;
+      const dz = z - m.z;
+      if (dx * dx + dz * dz < maxMushroomClearSq) {
         tooClose = true;
         break;
       }
     }
     if (tooClose) continue;
-    for (const o of mycoTreePositions) {
-      if (Math.hypot(x - o.x, z - o.z) < 15) {
+    for (let oi = 0; oi < mycoTreePositions.length; oi++) {
+      const o = mycoTreePositions[oi];
+      const dx = x - o.x;
+      const dz = z - o.z;
+      if (dx * dx + dz * dz < mycoClearSq) {
         tooClose = true;
         break;
       }
@@ -4526,7 +6191,7 @@ export function buildAlienWorld(
 
     mycoTreePositions.push({ x, z });
     const trunkR = 0.85 * sc;
-    solidObstacles.push({ x, z, radius: trunkR });
+    solidObstacles.push({ x, z, radius: trunkR, kind: 'flora', height: 16 * sc });
     trees.push({
       id: `myco-tree-${mycoPlaced}`,
       x,
@@ -4653,7 +6318,7 @@ export function buildAlienWorld(
     buttressMatricesByVariant[vIdx].push(_mTmp.clone());
 
     buttressPositions.push({ x, z });
-    solidObstacles.push({ x, z, radius: 1.15 * sc });
+    solidObstacles.push({ x, z, radius: 1.15 * sc, kind: 'flora', height: 8 * sc });
     buttressPlaced++;
   }
 
@@ -4662,7 +6327,7 @@ export function buildAlienWorld(
   }
 
   // B) Solid Leafy Alien Hedge Bushes / Shrubs (impassable + fully block animal sightlines!)
-  const bushCount = 3200;
+  const bushCount = 2000;
   const bushes: BushCluster[] = [];
 
   const hedgeFoliageGeos: THREE.BufferGeometry[] = [];
@@ -4678,7 +6343,7 @@ export function buildAlienWorld(
   ];
   for (let l = 0; l < lobeSpecs.length; l++) {
     const [lx, ly, lz, rx, ry, rz] = lobeSpecs[l];
-    const lobe = new THREE.IcosahedronGeometry(0.95, 1);
+    const lobe = new THREE.IcosahedronGeometry(0.95, 0);
     const lPos = lobe.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < lPos.count; i++) {
       const vx = lPos.getX(i);
@@ -4692,10 +6357,10 @@ export function buildAlienWorld(
     hedgeFoliageGeos.push(lobe);
   }
 
-  // 48 outward-splaying diamond leaf sprays all around the shrub for an unmistakable leafy hedge profile
-  for (let k = 0; k < 48; k++) {
+  // 18 outward-splaying diamond leaf sprays all around the shrub for a crisp leafy hedge profile (4x fewer tris)
+  for (let k = 0; k < 18; k++) {
     const tier = k % 4;
-    const ang = (k / 48) * Math.PI * 2 + tier * 0.47;
+    const ang = (k / 18) * Math.PI * 2 + tier * 0.47;
     const rad =
       tier === 0 ? 1.48 : tier === 1 ? 1.32 : tier === 2 ? 1.04 : 0.62;
     const hY =
@@ -4719,8 +6384,8 @@ export function buildAlienWorld(
 
   // Exposed gnarled woody shrub stems at the base and poking cleanly through leaf gaps
   const woodStemGeos: THREE.BufferGeometry[] = [];
-  for (let w = 0; w < 9; w++) {
-    const ang = (w / 9) * Math.PI * 2 + 0.3;
+  for (let w = 0; w < 5; w++) {
+    const ang = (w / 5) * Math.PI * 2 + 0.3;
     const stem = new THREE.CylinderGeometry(0.04, 0.09, 1.25, 5);
     stem.translate(0, 0.55, 0);
     stem.rotateX(0.32 + (w % 3) * 0.14);
@@ -4785,7 +6450,7 @@ export function buildAlienWorld(
     bushInst.setColorAt(bPlaced, bushTint);
 
     // Solid impassable obstacle that blocks player movement & fully blocks animal sightlines!
-    solidObstacles.push({ x, z, radius: 1.72 * sc });
+    solidObstacles.push({ x, z, radius: 1.72 * sc, kind: 'flora', height: 2.3 * sc });
     bPlaced++;
     return true;
   };
@@ -4799,7 +6464,7 @@ export function buildAlienWorld(
     );
   }
 
-  for (let attempt = 0; attempt < 10500 && bPlaced < bushCount; attempt++) {
+  for (let attempt = 0; attempt < 4500 && bPlaced < bushCount; attempt++) {
     const x = (rand() - 0.5) * (WORLD_SIZE - 140);
     const z = (rand() - 0.5) * (WORLD_SIZE - 140);
     tryPlaceBush(x, z);
@@ -4813,7 +6478,7 @@ export function buildAlienWorld(
   addChunkedInstancedMesh(bushWoodInst, false);
 
   // C) Bulbous Lavender-Violet Tendril Bushes (walk-through concealment flora)
-  const sporePodCount = 1850;
+  const sporePodCount = 1000;
   const tendrilStalkGeos: THREE.BufferGeometry[] = [];
   const tendrilBulbGeos: THREE.BufferGeometry[] = [];
 
@@ -4928,7 +6593,7 @@ export function buildAlienWorld(
     );
   }
 
-  for (let attempt = 0; attempt < 6000 && pPlaced < sporePodCount; attempt++) {
+  for (let attempt = 0; attempt < 2600 && pPlaced < sporePodCount; attempt++) {
     const x = (rand() - 0.5) * (WORLD_SIZE - 140);
     const z = (rand() - 0.5) * (WORLD_SIZE - 140);
     tryPlaceBulbBush(x, z);
@@ -4942,11 +6607,11 @@ export function buildAlienWorld(
   addChunkedInstancedMesh(podBulbInst, false);
 
   // D) DRG-style Jagged Basalt, Aquamarine/Amethyst Crystal & Stepped Bismuth Outcrops
-  const rockCount = 980;
+  const rockCount = 620;
 
   // Craggy, fractured dark basalt core sculpted with ridge/pit displacement + stone slabs
   const basaltGeos: THREE.BufferGeometry[] = [];
-  const mainRockCore = new THREE.IcosahedronGeometry(1.78, 2);
+  const mainRockCore = new THREE.IcosahedronGeometry(1.78, 1);
   const mrPos = mainRockCore.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < mrPos.count; i++) {
     const vx = mrPos.getX(i);
@@ -4977,7 +6642,7 @@ export function buildAlienWorld(
     [-0.35, 0.65, -0.45, 0.72, 0.82, 0.68],
   ];
   for (const [bx, by, bz, sx, sy, sz] of buttressOffsets) {
-    const slab = new THREE.DodecahedronGeometry(0.92, 0);
+    const slab = new THREE.IcosahedronGeometry(0.92, 0);
     slab.scale(sx, sy, sz);
     slab.rotateX(bx * 0.7);
     slab.rotateY(bz * 1.1);
@@ -5004,7 +6669,7 @@ export function buildAlienWorld(
   ];
   for (let i = 0; i < cyanPlacements.length; i++) {
     const [cx, cy, cz, cr] = cyanPlacements[i];
-    const gem = new THREE.DodecahedronGeometry(cr, 0);
+    const gem = new THREE.OctahedronGeometry(cr * 1.05, 0);
     gem.rotateX(i * 0.9);
     gem.rotateY(i * 1.3);
     gem.translate(cx, cy, cz);
@@ -5029,10 +6694,7 @@ export function buildAlienWorld(
   ];
   for (let i = 0; i < amethystPlacements.length; i++) {
     const [ax, ay, az, ar] = amethystPlacements[i];
-    const gem =
-      i % 2 === 0
-        ? new THREE.DodecahedronGeometry(ar, 0)
-        : new THREE.OctahedronGeometry(ar * 1.05, 0);
+    const gem = new THREE.OctahedronGeometry(ar * 1.05, 0);
     gem.rotateY(i * 1.1);
     gem.rotateZ(i * 0.7);
     gem.translate(ax, ay, az);
@@ -5126,8 +6788,9 @@ export function buildAlienWorld(
   );
   rockInst.castShadow = true;
   rockInst.receiveShadow = true;
-  rockCyanInst.castShadow = true;
-  rockAmethystInst.castShadow = true;
+  // Solid basalt rock casts shadows; crystal inlay shards sit inside the boulder and don't need duplicate shadow passes
+  rockCyanInst.castShadow = false;
+  rockAmethystInst.castShadow = false;
   let rPlaced = 0;
 
   const tryPlaceRock = (x: number, z: number): boolean => {
@@ -5152,7 +6815,7 @@ export function buildAlienWorld(
     rockBismuthInst.setMatrixAt(rPlaced, dummy.matrix);
 
     // Solid boulder collision + blocks animal sightlines when crouched behind!
-    solidObstacles.push({ x, z, radius: 1.72 * Math.max(sx, sz) });
+    solidObstacles.push({ x, z, radius: 1.72 * Math.max(sx, sz), kind: 'rock', height: 2.4 * sy });
     rPlaced++;
     return true;
   };
@@ -5166,7 +6829,7 @@ export function buildAlienWorld(
     );
   }
 
-  for (let attempt = 0; attempt < 3400 && rPlaced < rockCount; attempt++) {
+  for (let attempt = 0; attempt < 1800 && rPlaced < rockCount; attempt++) {
     const x = (rand() - 0.5) * (WORLD_SIZE - 140);
     const z = (rand() - 0.5) * (WORLD_SIZE - 140);
     tryPlaceRock(x, z);
@@ -5180,12 +6843,12 @@ export function buildAlienWorld(
   rockAmethystInst.instanceMatrix.needsUpdate = true;
   rockBismuthInst.instanceMatrix.needsUpdate = true;
   addChunkedInstancedMesh(rockInst, true);
-  addChunkedInstancedMesh(rockCyanInst, true);
-  addChunkedInstancedMesh(rockAmethystInst, true);
+  addChunkedInstancedMesh(rockCyanInst, false);
+  addChunkedInstancedMesh(rockAmethystInst, false);
   addChunkedInstancedMesh(rockBismuthInst, false);
 
   // E) Low Spiky Cyan/Violet Alien Grass Tufts & Loose Ground Gravel
-  const tuftCount = 6200;
+  const tuftCount = 3200;
   const tuftBladeGeos: THREE.BufferGeometry[] = [];
   for (let b = 0; b < 9; b++) {
     const ang = (b / 9) * Math.PI * 2 + (b % 3) * 0.25;
@@ -5213,7 +6876,7 @@ export function buildAlienWorld(
   const tuftInst = new THREE.InstancedMesh(tuftGeo, tuftMat, tuftCount);
   const tuftColor = new THREE.Color();
   let tuftPlaced = 0;
-  for (let attempt = 0; attempt < 18000 && tuftPlaced < tuftCount; attempt++) {
+  for (let attempt = 0; attempt < 6000 && tuftPlaced < tuftCount; attempt++) {
     const x = (rand() - 0.5) * (WORLD_SIZE - 160);
     const z = (rand() - 0.5) * (WORLD_SIZE - 160);
     if (Math.hypot(x - OUTPOST_POS.x, z - OUTPOST_POS.z) < 9) continue;
@@ -5235,6 +6898,92 @@ export function buildAlienWorld(
   tuftInst.instanceMatrix.needsUpdate = true;
   if (tuftInst.instanceColor) tuftInst.instanceColor.needsUpdate = true;
   addChunkedInstancedMesh(tuftInst, false);
+
+  // Alien Bamboo Groves (tight 6-stalk bioluminescent clusters, instanced into minimal draw calls)
+  const bambooSample = buildAlienBambooSampleCluster(floraUniforms);
+  const bSampleX = OUTPOST_POS.x - 2.6;
+  const bSampleZ = OUTPOST_POS.z + 12.8;
+  bambooSample.position.set(0, 0, 0);
+  bambooSample.rotation.set(0, 0, 0);
+  bambooSample.scale.setScalar(1);
+  bambooSample.updateMatrixWorld(true);
+
+  const bambooClusterTransforms: THREE.Matrix4[] = [];
+  const bambooPlacedPositions: { x: number; z: number }[] = [
+    { x: bSampleX, z: bSampleZ },
+  ];
+  {
+    const m = new THREE.Matrix4().compose(
+      new THREE.Vector3(bSampleX, getTerrainHeight(bSampleX, bSampleZ) - 0.1, bSampleZ),
+      new THREE.Quaternion(),
+      new THREE.Vector3(1, 1, 1)
+    );
+    bambooClusterTransforms.push(m);
+  }
+  solidObstacles.push({ x: bSampleX, z: bSampleZ, radius: 1.0, kind: 'flora', height: 6.5 });
+
+  // Sprinkle 55 more bamboo clusters across dry terrain, avoiding camps & mushroom trunks
+  const bambooTarget = 55;
+  for (let attempt = 0; attempt < 900 && bambooPlacedPositions.length < bambooTarget + 1; attempt++) {
+    const bx = (rand() - 0.5) * (WORLD_SIZE - 160);
+    const bz = (rand() - 0.5) * (WORLD_SIZE - 160);
+    if (Math.hypot(bx - OUTPOST_POS.x, bz - OUTPOST_POS.z) < 28) continue;
+    let tooClose = false;
+    for (const ec of extraCamps) {
+      if (Math.hypot(bx - ec.x, bz - ec.z) < 20) {
+        tooClose = true;
+        break;
+      }
+    }
+    if (tooClose) continue;
+    const by = getTerrainHeight(bx, bz);
+    if (by < WATER_LEVEL + 0.55) continue;
+    for (const tr of trees) {
+      if (Math.hypot(bx - tr.x, bz - tr.z) < 9.5) {
+        tooClose = true;
+        break;
+      }
+    }
+    if (tooClose) continue;
+    for (const bp of bambooPlacedPositions) {
+      if (Math.hypot(bx - bp.x, bz - bp.z) < 22) {
+        tooClose = true;
+        break;
+      }
+    }
+    if (tooClose) continue;
+
+    const sc = 0.8 + rand() * 0.45;
+    const m = new THREE.Matrix4().compose(
+      new THREE.Vector3(bx, by - 0.12, bz),
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(0, rand() * Math.PI * 2, 0)),
+      new THREE.Vector3(sc, sc, sc)
+    );
+    bambooClusterTransforms.push(m);
+    bambooPlacedPositions.push({ x: bx, z: bz });
+    solidObstacles.push({ x: bx, z: bz, radius: 1.0 * sc, kind: 'flora', height: 6.5 * sc });
+  }
+
+  // Collapse all 56 bamboo clusters (~1,008 meshes) into just 1 InstancedMesh per sample child (~18 draw calls total!)
+  const tmpInstMat = new THREE.Matrix4();
+  bambooSample.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const inst = new THREE.InstancedMesh(
+      mesh.geometry,
+      mesh.material,
+      bambooClusterTransforms.length
+    );
+    inst.castShadow = false;
+    inst.receiveShadow = mesh.receiveShadow;
+    inst.frustumCulled = false;
+    for (let i = 0; i < bambooClusterTransforms.length; i++) {
+      tmpInstMat.multiplyMatrices(bambooClusterTransforms[i], mesh.matrixWorld);
+      inst.setMatrixAt(i, tmpInstMat);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    scene.add(inst);
+  });
 
   // 8. Drifting Bioluminescent Mushroom / Dandelion Seed Spores (Pandora atmosphere)
   const sporeCount = 620;
@@ -5312,6 +7061,7 @@ export function buildAlienWorld(
   let starTimer = 1.5;
 
   return {
+    skyScene,
     skyMesh,
     sunLight,
     moonLight,
@@ -5325,6 +7075,8 @@ export function buildAlienWorld(
     campCircleColliders,
     campFenceSegments,
     campChair,
+    digitizableProps,
+    extraCamps,
     trees,
     treePlacementMeshes,
     stalkInstanceToTree,
@@ -5362,6 +7114,7 @@ export function buildAlienWorld(
     ) {
       // Update wind & flora uniforms
       floraUniforms.uTime.value = elapsed;
+      lavaLampTimeUniform.value = elapsed;
       floraUniforms.uWindDir.value.set(Math.cos(windAngle), Math.sin(windAngle));
       const weatherWindBoost =
         weather === 'heavy_rain'
@@ -5410,6 +7163,100 @@ export function buildAlienWorld(
       skyAuroraGroup.rotation.y = Math.sin(elapsed * 0.04) * 0.05;
       skyOrbitGroup.position.copy(playerPos);
       planetMesh.rotation.y = elapsed * 0.004;
+
+      // Update dynamic stylized alien clouds (smoothly morph size, altitude, density, color & opacity with weather)
+      cloudGroup.position.set(playerPos.x, 0, playerPos.z);
+      cloudPlayerPosUniform.value.set(playerPos.x, playerPos.z);
+      const targetScale =
+        weather === 'heavy_rain'
+          ? 1.48
+          : weather === 'rain'
+            ? 1.24
+            : weather === 'mist'
+              ? 1.08
+              : 0.85;
+      const targetAltOff =
+        weather === 'heavy_rain'
+          ? -38
+          : weather === 'rain'
+            ? -18
+            : weather === 'mist'
+              ? -8
+              : 18;
+      const activeCloudCount =
+        weather === 'heavy_rain'
+          ? clouds.length
+          : weather === 'rain'
+            ? 24
+            : weather === 'mist'
+              ? 19
+              : 13;
+      const lerpAmt = Math.min(1, dt * 0.55);
+      cloudScaleCur = THREE.MathUtils.lerp(cloudScaleCur, targetScale, lerpAmt);
+      cloudAltOffsetCur = THREE.MathUtils.lerp(cloudAltOffsetCur, targetAltOff, lerpAmt);
+
+      const cWindDx = Math.cos(windAngle) * windSpeed * (weather === 'heavy_rain' ? 2.4 : 1.6);
+      const cWindDz = Math.sin(windAngle) * windSpeed * (weather === 'heavy_rain' ? 2.4 : 1.6);
+      let cloudInstCursor = 0;
+      for (let ci = 0; ci < clouds.length; ci++) {
+        const cl = clouds[ci];
+        cl.x += cWindDx * cl.speedMul * dt;
+        cl.z += cWindDz * cl.speedMul * dt;
+        if (cl.x > 800) cl.x -= 1600;
+        else if (cl.x < -800) cl.x += 1600;
+        if (cl.z > 800) cl.z -= 1600;
+        else if (cl.z < -800) cl.z += 1600;
+        if (ci >= activeCloudCount) continue;
+        // Gentle living mushroom-cap breathing / billowing pulse per cloud
+        const pulse = Math.sin(elapsed * 0.55 + cl.breathPhase);
+        const breathXZ = 1 + pulse * 0.045;
+        const breathY = 1 - pulse * 0.055;
+        _cloudPos.set(cl.x, cl.y + cloudAltOffsetCur, cl.z);
+        _cloudScale.set(
+          cloudScaleCur * breathXZ,
+          cloudScaleCur * breathY,
+          cloudScaleCur * breathXZ
+        );
+        _cloudGrpMat.compose(_cloudPos, _cloudQuat, _cloudScale);
+        const locals = cloudLobeLocalMats[ci];
+        for (let li = 0; li < locals.length; li++) {
+          _cloudTmpMat.multiplyMatrices(_cloudGrpMat, locals[li]);
+          cloudInst.setMatrixAt(cloudInstCursor++, _cloudTmpMat);
+        }
+      }
+      cloudInst.count = cloudInstCursor;
+      cloudInst.instanceMatrix.needsUpdate = true;
+
+      let targetOpacity = 0.54 + daylight * 0.1;
+      if (weather === 'heavy_rain') {
+        cloudTargetColor.setHex(0x364b5f);
+        cloudTargetEmissive.setHex(0x0b1624);
+        targetOpacity = 0.9;
+      } else if (weather === 'rain') {
+        cloudTargetColor.setHex(0x526e85);
+        cloudTargetEmissive.setHex(0x132438);
+        targetOpacity = 0.78;
+      } else if (weather === 'mist') {
+        cloudTargetColor.setHex(0x7aa4b8);
+        cloudTargetEmissive.setHex(0x1e334a);
+        targetOpacity = 0.68;
+      } else {
+        cloudTargetColor
+          .setHex(0x2a3b63)
+          .lerp(new THREE.Color(0xbce6f7), daylight);
+        if (twilight > 0.1) {
+          cloudTargetColor.lerp(new THREE.Color(0xd19ab8), twilight * 0.55);
+        }
+        cloudTargetEmissive
+          .setHex(0x111c36)
+          .lerp(new THREE.Color(0x284b6e), daylight);
+      }
+
+      // Smooth cross-fade between weather states (no abrupt popping!)
+      cloudPuffMat.color.lerp(cloudTargetColor, lerpAmt);
+      cloudPuffMat.emissive.lerp(cloudTargetEmissive, lerpAmt);
+      cloudOpacityCur = THREE.MathUtils.lerp(cloudOpacityCur, targetOpacity, lerpAmt);
+      cloudPuffMat.opacity = cloudOpacityCur;
 
       // Subtle living motion for the 10 cosmic skybox props (all riding the 2h planetary rotation)
       orbitalStation.rotation.y = elapsed * 0.035;
@@ -5581,26 +7428,32 @@ export function buildAlienWorld(
       dishSweepGroup.rotation.y = Math.sin(elapsed * 0.45) * 0.62;
       whipBeacon.visible = Math.sin(elapsed * 5.2) > 0;
 
-      // Roll curved canvas tent door cleanly along the exact geodesic dome contour
+      // Roll curved canvas tent door smoothly up the geodesic dome contour without twisting/spinning at the top
       const flapTarget = tentFlapsOpen ? 1 : 0;
-      tentFlapAnim += (flapTarget - tentFlapAnim) * Math.min(1, dt * 6.5);
+      if (Math.abs(flapTarget - tentFlapAnim) > 0.002) {
+        tentFlapAnim += (flapTarget - tentFlapAnim) * Math.min(1, dt * 6.5);
+      } else {
+        tentFlapAnim = flapTarget;
+      }
       const curtainRemain = Math.max(0.001, 1 - tentFlapAnim);
       const rollEdgeTheta = THREE.MathUtils.lerp(flapBotTheta, flapTopTheta + 0.01, tentFlapAnim);
 
       // Clamp vertices cleanly up the curved sphere surface as curtain rolls upward
       const posAttr = curtainGeo.attributes.position as THREE.BufferAttribute;
-      for (let i = 0; i < posAttr.count; i++) {
-        const vc = curtainVertCoords[i];
-        const th = Math.min(vc.theta, rollEdgeTheta);
-        posAttr.setXYZ(
-          i,
-          -vc.r * Math.cos(vc.phi) * Math.sin(th),
-          vc.r * Math.cos(th),
-          vc.r * Math.sin(vc.phi) * Math.sin(th)
-        );
+      if (curtainMesh.visible || tentFlapAnim < 0.985) {
+        for (let i = 0; i < posAttr.count; i++) {
+          const vc = curtainVertCoords[i];
+          const th = Math.min(vc.theta, rollEdgeTheta);
+          posAttr.setXYZ(
+            i,
+            -vc.r * Math.cos(vc.phi) * Math.sin(th),
+            vc.r * Math.cos(th),
+            vc.r * Math.sin(vc.phi) * Math.sin(th)
+          );
+        }
+        posAttr.needsUpdate = true;
+        curtainGeo.computeVertexNormals();
       }
-      posAttr.needsUpdate = true;
-      curtainGeo.computeVertexNormals();
       curtainMesh.visible = tentFlapAnim < 0.985;
       zipTrack.visible = tentFlapAnim < 0.14;
 
@@ -5618,7 +7471,10 @@ export function buildAlienWorld(
       );
       const rollRadScale = 0.28 + (1 - curtainRemain) * 0.85;
       rollMesh.scale.set(rollRadScale, rollWidthRatio, rollRadScale);
-      rollMesh.rotation.y = -tentFlapAnim * Math.PI * 5;
+      // Keep cylinder aligned horizontally with zero Y-axis twist at the top!
+      rollMesh.rotation.set(0, 0, Math.PI * 0.5);
+      canvasRollHolder.rotation.x =
+        tentFlapAnim >= 0.995 ? 0 : -tentFlapAnim * Math.PI * 2;
 
       // Drifting mushroom/dandelion spores flutter gently in the wind around player
       const sAttr = spores.geometry.attributes.position as THREE.BufferAttribute;

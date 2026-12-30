@@ -25,6 +25,7 @@ import {
   getFirstConnectedGamepad,
   isGamepadButtonDown,
 } from './gamepad';
+import { buildHoverBikeMesh } from './hoverbike';
 import { createDitherPostMaterial } from './shaders';
 import { createNeedZones, getTerrainHeight, WATER_LEVEL } from './terrain';
 import { TrackManager } from './tracking';
@@ -42,6 +43,7 @@ import {
   GameSettings,
   HarvestReport,
   HUDState,
+  HunterStats,
   KeybindAction,
   Keybindings,
   LETHALITY_DISPLAY_NAMES,
@@ -76,6 +78,7 @@ import {
   AlienWorld,
   buildAlienWorld,
   createTreeStandMesh,
+  DigitizableProp,
   getTreeStalkRadius,
   getTreeStandMetrics,
   TallTree,
@@ -134,6 +137,22 @@ export class HuntingGameEngine {
   private muzzleFlashLight = new THREE.PointLight(0xffb454, 0, 14, 2);
   private muzzleFlashTimer = 0;
 
+  // Tactical Hover Bike (parked outside Base Outpost; 2.5x player sprint speed = 23.0 m/s)
+  private bikeGroup!: THREE.Group;
+  private bikeThrusters: THREE.Mesh[] = [];
+  private bikeUpdateDash: ((x: number, z: number, yaw: number, speedMs: number, camps: { x: number; z: number; discovered: boolean }[], viewRange?: number) => void) | null = null;
+  private bikeDashTimer = 0;
+  private bikeMapZoomIndex = 2; // 0..6 => [60, 110, 180, 280, 420, 620, 900]m range
+  private static readonly BIKE_MAP_RANGES = [60, 110, 180, 280, 420, 620, 900];
+  private bikeX = OUTPOST_POS.x + 8.5;
+  private bikeZ = OUTPOST_POS.z + 11.5;
+  private bikeYaw = -0.35;
+  private bikeSpeed = 0;
+  private bikeBank = 0;
+  private bikePitch = 0;
+  private isRidingBike = false;
+  private weaponBeforeBike: WeaponId | null = null;
+
   // Player state (spawn near the campfire inside the fenced Outpost Camp)
   private playerX = OUTPOST_POS.x + 1.85;
   private playerY = 0;
@@ -179,11 +198,21 @@ export class HuntingGameEngine {
   private shadowFrameCounter = 0;
 
   // Progression & Inventory
+  private readonly maxLevel = 50;
   private credits = 450;
   private xp = 0;
+  private level = 1;
   private perkPoints = 1;
   private harvestCount = 0;
   private discoveredSpecies = new Set<SpeciesId>();
+  private hunterStats: HunterStats = {
+    distanceTraveled: 0,
+    harvestsBySpecies: {},
+    furthestHitByWeapon: {},
+  };
+  private lastTrackedX: number | null = null;
+  private lastTrackedZ: number | null = null;
+  private discoveredCampIds = new Set<string>(['main']);
   private ownedWeapons: WeaponId[] = ['viper7', 'binoculars'];
   private activeWeaponId: WeaponId | null = 'viper7';
   private toolbarSlots: (ToolbarItemId | null)[] = [...DEFAULT_TOOLBAR_SLOTS];
@@ -215,24 +244,40 @@ export class HuntingGameEngine {
   private placementRaycaster = new THREE.Raycaster();
   private activeAmmoByWeapon: Record<WeaponId, AmmoTypeId> = {
     viper7: 'soft_point',
+    titan_338: 'polymer_ap',
     solstice_bow: 'standard_arrow',
+    phantom_crossbow: 'standard_bolt',
     thumper_carbine: 'soft_point',
     obsidian_magnum: 'heavy_slug',
+    dustwind_revolver: 'soft_point',
+    ironclad_12g: 'buckshot_12g',
     binoculars: 'soft_point',
   };
   private magAmmo: Record<WeaponId, number> = {
     viper7: 5,
+    titan_338: 4,
     solstice_bow: 1,
+    phantom_crossbow: 1,
     thumper_carbine: 6,
     obsidian_magnum: 6,
+    dustwind_revolver: 6,
+    ironclad_12g: 5,
     binoculars: 0,
   };
   private ammoReserve: Record<AmmoTypeId, number> = {
     soft_point: 20,
     polymer_ap: 0,
     standard_arrow: 12,
+    mid_arrow: 8,
     heavy_broadhead: 0,
+    tracker_arrow: 8,
+    standard_bolt: 12,
+    mid_bolt: 8,
+    heavy_bolt: 8,
+    tracker_bolt: 8,
     heavy_slug: 12,
+    buckshot_12g: 20,
+    rifled_slug_12g: 16,
   };
   private perks: Record<PerkId, number> = {
     scent_suppressor: 0,
@@ -248,6 +293,22 @@ export class HuntingGameEngine {
   private bannerText: string | null = null;
   private bannerTimer = 0;
   private hitMarker: { organ: VitalOrgan; lethality: WoundLethality; time: number } | null = null;
+
+  // Digitizer camp relocation & digital storage tool state
+  private digitizerEquipped = false;
+  private digitizerMenuOpen = false;
+  private digitizerViewModel!: THREE.Group;
+  private digitizerStoredIds = new Set<string>();
+  private digitizerTargetProp: DigitizableProp | null = null;
+  private digitizerHeldProp: DigitizableProp | null = null;
+  private digitizerHeldYaw = 0;
+  private digitizerHeldOrig: { x: number; y: number; z: number; yaw: number } | null = null;
+  private digitizerHighlightBox!: THREE.LineSegments;
+  private digitizerHighlightMat!: THREE.LineBasicMaterial;
+  private digitizerPlacementValid = true;
+  private digitizerCoilRings: THREE.Mesh[] = [];
+  private radialWheelOpen = false;
+  private radialWheelSelectedSlot: number | null = null;
   private pendingHarvestAnimal: AnimalEntity | null = null;
   private settings: GameSettings = {
     resolutionPreset: 'native',
@@ -271,6 +332,15 @@ export class HuntingGameEngine {
   private rafId = 0;
   private lastFrameMs = 0;
   private hudEmitAccum = 0;
+  private fpsFrames = 0;
+  private fpsAccum = 0;
+  private currentFps = 0;
+  private lastSceneCalls = 0;
+  private lastSceneTris = 0;
+  private lastSceneMs = 0;
+  private gpuNameShort = '';
+  private topPerfOffender = '';
+  private gpuDiagLogged = false;
   private disposed = false;
   private inReserve = false;
   private menuOpen = true;
@@ -296,10 +366,47 @@ export class HuntingGameEngine {
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.shadowMap.needsUpdate = true;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.12;
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
+
+    // Bake lightweight procedural alien PMREM environment map so all metallic facets
+    // (weapons, scopes, floodlights, radar, crates) catch rich cool-teal/amber reflections!
+    {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      const envScene = new THREE.Scene();
+      const envGeo = new THREE.SphereGeometry(20, 16, 12);
+      const envMat = new THREE.ShaderMaterial({
+        side: THREE.BackSide,
+        vertexShader: /* glsl */ `
+          varying vec3 vPos;
+          void main() {
+            vPos = normalize(position);
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          varying vec3 vPos;
+          void main() {
+            float y = vPos.y;
+            vec3 zenith = vec3(0.08, 0.22, 0.42);
+            vec3 horizon = vec3(0.18, 0.48, 0.56);
+            vec3 ground = vec3(0.10, 0.08, 0.14);
+            vec3 warmRim = vec3(0.85, 0.52, 0.22) * pow(max(dot(vPos, normalize(vec3(0.7, 0.25, 0.5))), 0.0), 8.0);
+            vec3 sky = mix(horizon, zenith, smoothstep(0.0, 0.65, y));
+            vec3 col = y >= 0.0 ? sky : mix(horizon * 0.55, ground, smoothstep(0.0, -0.5, y));
+            gl_FragColor = vec4(col + warmRim, 1.0);
+          }
+        `,
+      });
+      envScene.add(new THREE.Mesh(envGeo, envMat));
+      const envRT = pmrem.fromScene(envScene, 0.04);
+      this.scene.environment = envRT.texture;
+      envGeo.dispose();
+      envMat.dispose();
+      pmrem.dispose();
+    }
     this.camera = new THREE.PerspectiveCamera(72, w / h, 0.12, RENDER_FAR_DISTANCE);
     this.camera.rotation.order = 'YXZ';
     this.scene.add(this.camera);
@@ -318,21 +425,268 @@ export class HuntingGameEngine {
 
     this.applyResolution();
 
-    // World, Fauna, Tracking, Ballistics
+    // World, Fauna, Tracking, Ballistics (timed for startup profiling)
+    const t0 = performance.now();
     this.needZones = createNeedZones();
     this.world = buildAlienWorld(this.scene, this.needZones);
+    const tWorld = performance.now();
+
+    // Build Tactical Hover Bike parked outside Base Outpost front perimeter
+    const bike = buildHoverBikeMesh();
+    const tBike = performance.now();
+    this.bikeGroup = bike.root;
+    this.bikeGroup.name = 'HoverBike';
+    this.bikeThrusters = bike.thrusterCones;
+    this.bikeUpdateDash = bike.updateDash;
+    this.bikeGroup.position.set(
+      this.bikeX,
+      Math.max(getTerrainHeight(this.bikeX, this.bikeZ), WATER_LEVEL) + 0.52,
+      this.bikeZ
+    );
+    this.bikeGroup.rotation.y = this.bikeYaw;
+    this.bikeUpdateDash(this.bikeX, this.bikeZ, this.bikeYaw, 0, [
+      { x: OUTPOST_POS.x, z: OUTPOST_POS.z, discovered: true },
+    ]);
+    this.scene.add(this.bikeGroup);
+
+    // Enable crisp anisotropic texture filtering (up to 4x) across world materials
+    const maxAniso = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
+    const seenTex = new Set<THREE.Texture>();
+    this.scene.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) {
+        const sm = m as THREE.MeshStandardMaterial;
+        for (const t of [sm.map, sm.bumpMap, sm.normalMap, sm.roughnessMap, sm.emissiveMap]) {
+          if (t && !seenTex.has(t)) {
+            seenTex.add(t);
+            t.anisotropy = maxAniso;
+          }
+        }
+      }
+    });
     this.fauna = new FaunaManager(this.scene, this.needZones);
+    const tFauna = performance.now();
     this.tracks = new TrackManager(this.scene);
     this.ballistics = new BallisticsSystem(this.scene);
 
     // Weapon viewmodel mount
     this.viewModels = buildWeaponViewModels();
+    console.info(
+      `[Xeno Safari Init] world=${(tWorld - t0).toFixed(0)}ms bike=${(tBike - tWorld).toFixed(0)}ms fauna=${(tFauna - tBike).toFixed(0)}ms weapons=${(performance.now() - tFauna).toFixed(0)}ms`
+    );
     syncWeaponAttachmentVisuals(this.viewModels, this.weaponAttachments);
     this.camera.add(this.weaponMount);
     for (const key of Object.keys(this.viewModels) as WeaponId[]) {
       this.viewModels[key].visible = key === this.activeWeaponId;
       this.weaponMount.add(this.viewModels[key]);
     }
+
+    // High-detail Handheld Sci-Fi Digitizer viewmodel (4-prong claw emitter, plasma coils, holo-screen & knuckle-guard grip)
+    this.digitizerViewModel = new THREE.Group();
+    const dCarbon = new THREE.MeshStandardMaterial({ color: 0x20252c, roughness: 0.52, metalness: 0.42 });
+    const dTitan = new THREE.MeshStandardMaterial({ color: 0x7e8794, roughness: 0.3, metalness: 0.82 });
+    const dDarkMetal = new THREE.MeshStandardMaterial({ color: 0x3b424d, roughness: 0.42, metalness: 0.7 });
+    const dCyan = new THREE.MeshBasicMaterial({ color: 0x7ceaff });
+    const dCyanSoft = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.58,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+
+    // 1. Rear brushed-titanium receiver & carbon-fiber top cowl
+    const dReceiver = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.088, 0.24), dTitan);
+    dReceiver.position.set(0, 0.01, 0.08);
+    this.digitizerViewModel.add(dReceiver);
+    const dTopRail = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.022, 0.21), dCarbon);
+    dTopRail.position.set(0, 0.06, 0.08);
+    this.digitizerViewModel.add(dTopRail);
+
+    // Side rotary dial, twin buttons & subtle cyan status dots on left/right receiver
+    for (const sx of [-1, 1]) {
+      const dial = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.016, 12), dDarkMetal);
+      dial.rotation.z = Math.PI / 2;
+      dial.position.set(sx * 0.048, 0.022, 0.13);
+      this.digitizerViewModel.add(dial);
+      const btn = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.012, 0.018), dDarkMetal);
+      btn.position.set(sx * 0.046, 0.012, 0.08);
+      this.digitizerViewModel.add(btn);
+      const sLed = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.006, 0.008), dCyan);
+      sLed.position.set(sx * 0.046, 0.012, 0.055);
+      this.digitizerViewModel.add(sLed);
+    }
+
+    // 2. Ergonomic angled grip + enclosed front knuckle-guard loop + 3 battery bars on heel
+    const dGrip = new THREE.Mesh(new THREE.BoxGeometry(0.054, 0.165, 0.072), dCarbon);
+    dGrip.position.set(0, -0.095, 0.145);
+    dGrip.rotation.x = 0.28;
+    this.digitizerViewModel.add(dGrip);
+    const dGripBack = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.032, 0.086), dTitan);
+    dGripBack.position.set(0, -0.17, 0.168);
+    dGripBack.rotation.x = 0.28;
+    this.digitizerViewModel.add(dGripBack);
+    for (let bi = -1; bi <= 1; bi++) {
+      const bat = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.016, 0.01), dCyan);
+      bat.position.set(bi * 0.012, -0.168, 0.212);
+      bat.rotation.x = 0.28;
+      this.digitizerViewModel.add(bat);
+    }
+    // Lower knuckle-guard bar connecting bottom of grip forward to mid-chassis
+    const dGuardBot = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.024, 0.16), dTitan);
+    dGuardBot.position.set(0, -0.148, 0.07);
+    this.digitizerViewModel.add(dGuardBot);
+    const dGuardFront = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.14, 0.028), dCarbon);
+    dGuardFront.position.set(0, -0.088, -0.01);
+    dGuardFront.rotation.x = -0.34;
+    this.digitizerViewModel.add(dGuardFront);
+    // Trigger
+    const dTrigger = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.042, 0.02), dDarkMetal);
+    dTrigger.position.set(0, -0.052, 0.08);
+    dTrigger.rotation.x = 0.22;
+    this.digitizerViewModel.add(dTrigger);
+
+    // 3. Recessed mid-barrel plasma capacitor drum + side titanium shrouds & cyan LED slits
+    const dDrum = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.15, 16), dCarbon);
+    dDrum.rotation.x = Math.PI / 2;
+    dDrum.position.set(0, 0.01, -0.095);
+    this.digitizerViewModel.add(dDrum);
+    const dMidTop = new THREE.Mesh(new THREE.BoxGeometry(0.076, 0.032, 0.16), dCarbon);
+    dMidTop.position.set(0, 0.052, -0.095);
+    this.digitizerViewModel.add(dMidTop);
+    const dMidBot = new THREE.Mesh(new THREE.BoxGeometry(0.078, 0.028, 0.16), dTitan);
+    dMidBot.position.set(0, -0.036, -0.095);
+    this.digitizerViewModel.add(dMidBot);
+    for (const sx of [-1, 1]) {
+      const sideLed = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.008, 0.09), dCyan);
+      sideLed.position.set(sx * 0.042, -0.028, -0.095);
+      this.digitizerViewModel.add(sideLed);
+      const topSideLed = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.007, 0.032), dCyan);
+      topSideLed.position.set(sx * 0.044, 0.042, -0.15);
+      this.digitizerViewModel.add(topSideLed);
+    }
+
+    // 4. Front emitter collar ring + 3 floating concentric cyan induction coils + glowing lens core
+    const dMuzzleRing = new THREE.Mesh(new THREE.TorusGeometry(0.052, 0.014, 10, 22), dTitan);
+    dMuzzleRing.position.set(0, 0.01, -0.185);
+    this.digitizerViewModel.add(dMuzzleRing);
+    const dInnerAperture = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.038, 0.04, 18), dDarkMetal);
+    dInnerAperture.rotation.x = Math.PI / 2;
+    dInnerAperture.position.set(0, 0.01, -0.195);
+    this.digitizerViewModel.add(dInnerAperture);
+    const dLensCore = new THREE.Mesh(new THREE.CircleGeometry(0.029, 18), dCyan);
+    dLensCore.rotation.y = Math.PI;
+    dLensCore.position.set(0, 0.01, -0.216);
+    this.digitizerViewModel.add(dLensCore);
+
+    this.digitizerCoilRings = [];
+    for (let ci = 0; ci < 3; ci++) {
+      const coil = new THREE.Mesh(
+        new THREE.TorusGeometry(0.032 - ci * 0.003, 0.0045, 8, 22),
+        ci === 0 ? dCyan : dCyanSoft
+      );
+      coil.position.set(0, 0.01, -0.22 - ci * 0.034);
+      this.digitizerViewModel.add(coil);
+      this.digitizerCoilRings.push(coil);
+    }
+
+    // 5. Iconic 4-prong articulated gravity claws surrounding emitter muzzle (with cyan tips!)
+    for (let i = 0; i < 4; i++) {
+      const ang = (i / 4) * Math.PI * 2;
+      const claw = new THREE.Group();
+      claw.position.set(0, 0.01, -0.185);
+      claw.rotation.z = ang;
+
+      const baseJoint = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.024, 0.028), dTitan);
+      baseJoint.position.set(0, 0.056, -0.01);
+      claw.add(baseJoint);
+
+      const armOuter = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.018, 0.088), dTitan);
+      armOuter.position.set(0, 0.078, -0.048);
+      armOuter.rotation.x = -0.36;
+      claw.add(armOuter);
+
+      const armTip = new THREE.Mesh(new THREE.BoxGeometry(0.015, 0.016, 0.078), dDarkMetal);
+      armTip.position.set(0, 0.068, -0.115);
+      armTip.rotation.x = 0.24;
+      claw.add(armTip);
+
+      const tipLed = new THREE.Mesh(new THREE.BoxGeometry(0.011, 0.007, 0.036), dCyan);
+      tipLed.position.set(0, 0.058, -0.132);
+      tipLed.rotation.x = 0.24;
+      claw.add(tipLed);
+
+      this.digitizerViewModel.add(claw);
+    }
+
+    // 6. Flip-up translucent cyan holographic wireframe display + flush rear touchscreen
+    const hCanvas = document.createElement('canvas');
+    hCanvas.width = 256;
+    hCanvas.height = 128;
+    const hCtx = hCanvas.getContext('2d')!;
+    hCtx.fillStyle = 'rgba(8, 36, 58, 0.55)';
+    hCtx.fillRect(0, 0, 256, 128);
+    hCtx.strokeStyle = 'rgba(125, 211, 252, 0.92)';
+    hCtx.lineWidth = 4;
+    hCtx.strokeRect(4, 4, 248, 120);
+    hCtx.fillStyle = '#7dd3fc';
+    hCtx.font = 'bold 18px monospace';
+    hCtx.fillText('DIGITIZER', 14, 26);
+    // Mini wireframe prop schematic
+    hCtx.strokeStyle = 'rgba(103, 232, 249, 0.9)';
+    hCtx.lineWidth = 2;
+    hCtx.strokeRect(22, 46, 68, 52);
+    hCtx.beginPath();
+    hCtx.moveTo(22, 46); hCtx.lineTo(42, 34); hCtx.lineTo(110, 34); hCtx.lineTo(90, 46);
+    hCtx.moveTo(110, 34); hCtx.lineTo(110, 86); hCtx.lineTo(90, 98);
+    hCtx.stroke();
+    // Telemetry readout bars
+    for (let i = 0; i < 4; i++) {
+      hCtx.fillStyle = i === 0 ? '#34d399' : '#38bdf8';
+      hCtx.fillRect(132, 46 + i * 16, 98 - i * 14, 8);
+    }
+    const hTex = new THREE.CanvasTexture(hCanvas);
+
+    const hinge = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.018, 0.024), dDarkMetal);
+    hinge.position.set(0, 0.068, 0.005);
+    this.digitizerViewModel.add(hinge);
+
+    const holoScreen = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.115, 0.058),
+      new THREE.MeshBasicMaterial({
+        map: hTex,
+        transparent: true,
+        opacity: 0.92,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      })
+    );
+    holoScreen.position.set(0, 0.1, 0.008);
+    holoScreen.rotation.x = -0.18;
+    this.digitizerViewModel.add(holoScreen);
+
+    // Flush rear-top mini touchscreen right behind hinge
+    const touchPad = new THREE.Mesh(new THREE.PlaneGeometry(0.054, 0.068), dCyanSoft);
+    touchPad.rotation.x = -Math.PI / 2;
+    touchPad.position.set(0, 0.072, 0.062);
+    this.digitizerViewModel.add(touchPad);
+
+    this.digitizerViewModel.position.set(0.28, -0.22, -0.44);
+    this.digitizerViewModel.rotation.y = 0.08;
+    this.digitizerViewModel.visible = false;
+    this.weaponMount.add(this.digitizerViewModel);
+
+    // Subtle cyan wireframe highlight box for targeted/held camp props (turns red if outside fence!)
+    this.digitizerHighlightMat = new THREE.LineBasicMaterial({ color: 0x67e8f9, transparent: true, opacity: 0.85 });
+    this.digitizerHighlightBox = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1)),
+      this.digitizerHighlightMat
+    );
+    this.digitizerHighlightBox.visible = false;
+    this.scene.add(this.digitizerHighlightBox);
 
     // Dynamic 3D Muzzle Flash (incandescent core + crossed star flare + forward cone + transient light)
     const flashCoreMat = new THREE.MeshBasicMaterial({
@@ -507,25 +861,45 @@ export class HuntingGameEngine {
     }
   }
 
-  public fastTravelToCamp(): void {
+  public fastTravelToCamp(campId = 'main'): void {
+    if (campId !== 'main' && !this.discoveredCampIds.has(campId)) {
+      this.showBanner('Discover this camp first to unlock fast travel');
+      return;
+    }
     this.activeTreeStandId = null;
     this.isSeatedInChair = false;
+    if (this.isRidingBike) {
+      this.isRidingBike = false;
+      this.bikeSpeed = 0;
+      this.activeWeaponId = this.weaponBeforeBike;
+    }
     this.isSwimming = false;
     this.isAiming = false;
     this.isHoldingBreath = false;
     this.verticalVel = 0;
-    this.playerX = OUTPOST_POS.x;
-    this.playerZ = OUTPOST_POS.z;
-    this.playerY = getTerrainHeight(this.playerX, this.playerZ);
-    // Face directly toward the tent doorway so the player looks straight out
-    const dx = this.world.tentDoorPos.x - OUTPOST_POS.x;
-    const dz = this.world.tentDoorPos.z - OUTPOST_POS.z;
-    this.yaw = Math.atan2(-dx, -dz);
-    this.pitch = 0;
-    this.world.setTentFlapsOpen(true);
+
+    if (campId === 'main') {
+      this.playerX = OUTPOST_POS.x;
+      this.playerZ = OUTPOST_POS.z;
+      this.playerY = getTerrainHeight(this.playerX, this.playerZ);
+      const dx = this.world.tentDoorPos.x - OUTPOST_POS.x;
+      const dz = this.world.tentDoorPos.z - OUTPOST_POS.z;
+      this.yaw = Math.atan2(-dx, -dz);
+      this.pitch = 0;
+      this.world.setTentFlapsOpen(true);
+      this.showBanner('Fast Traveled to Base Outpost', 2.4);
+    } else {
+      const target = this.world.extraCamps.find((c) => c.id === campId);
+      if (!target) return;
+      this.playerX = target.x;
+      this.playerZ = target.z + 5.6;
+      this.playerY = getTerrainHeight(this.playerX, this.playerZ);
+      this.yaw = 0;
+      this.pitch = 0;
+      this.showBanner(`Fast Traveled to ${target.name}`, 2.4);
+    }
     this.isGrounded = true;
     this.audio.playChime(620);
-    this.showBanner('Fast Traveled to Outpost Camp', 2.4);
     this.saveGame(true);
     this.emitHud();
   }
@@ -559,15 +933,20 @@ export class HuntingGameEngine {
       windAngle: this.windAngle,
       windSpeed: this.windSpeed,
       xp: this.xp,
+      level: this.level,
       ownedWeapons: [...this.ownedWeapons],
       activeWeaponId: this.activeWeaponId,
       toolbarSlots: [...this.toolbarSlots],
       ownedAttachments: [...this.ownedAttachments],
       weaponAttachments: {
         viper7: { ...this.weaponAttachments.viper7 },
+        titan_338: { ...this.weaponAttachments.titan_338 },
         solstice_bow: { ...this.weaponAttachments.solstice_bow },
+        phantom_crossbow: { ...this.weaponAttachments.phantom_crossbow },
         thumper_carbine: { ...this.weaponAttachments.thumper_carbine },
         obsidian_magnum: { ...this.weaponAttachments.obsidian_magnum },
+        dustwind_revolver: { ...this.weaponAttachments.dustwind_revolver },
+        ironclad_12g: { ...this.weaponAttachments.ironclad_12g },
         binoculars: { ...this.weaponAttachments.binoculars },
       },
       ownedEquipment: { ...this.ownedEquipment },
@@ -584,6 +963,26 @@ export class HuntingGameEngine {
       ammoReserve: { ...this.ammoReserve },
       perks: { ...this.perks },
       discoveredZoneIds,
+      discoveredCampIds: Array.from(this.discoveredCampIds),
+      hunterStats: {
+        distanceTraveled: this.hunterStats.distanceTraveled,
+        harvestsBySpecies: { ...this.hunterStats.harvestsBySpecies },
+        furthestHitByWeapon: { ...this.hunterStats.furthestHitByWeapon },
+      },
+      digitizerState: {
+        storedIds: Array.from(this.digitizerStoredIds),
+        placements: Object.fromEntries(
+          this.world.digitizableProps.map((p) => [
+            p.id,
+            {
+              x: p.object.position.x,
+              y: p.object.position.y,
+              z: p.object.position.z,
+              yaw: p.object.rotation.y,
+            },
+          ])
+        ),
+      },
       discoveredSpecies: Array.from(this.discoveredSpecies),
     };
 
@@ -607,6 +1006,30 @@ export class HuntingGameEngine {
       return summary;
     } catch {
       return null;
+    }
+  }
+
+  public getSaveDataJson(): string | null {
+    this.saveGame(true);
+    try {
+      return window.localStorage.getItem(SAVE_STORAGE_KEY);
+    } catch {
+      return null;
+    }
+  }
+
+  public applySaveData(data: SaveGameData): boolean {
+    if (!data || data.version !== 1) return false;
+    try {
+      window.localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(data));
+      const ok = this.loadGame(false);
+      if (ok) {
+        this.callbacks.onSaveChanged?.(this.getSaveSummary());
+        this.emitHud();
+      }
+      return ok;
+    } catch {
+      return false;
     }
   }
 
@@ -656,12 +1079,53 @@ export class HuntingGameEngine {
 
       if (typeof d.credits === 'number') this.credits = Math.max(0, d.credits);
       if (typeof d.xp === 'number') this.xp = Math.max(0, d.xp);
+      if (typeof d.level === 'number') {
+        this.level = Math.max(1, Math.min(this.maxLevel, Math.floor(d.level)));
+      } else {
+        this.level = 1;
+      }
       if (typeof d.perkPoints === 'number') this.perkPoints = Math.max(0, d.perkPoints);
       if (typeof d.harvestCount === 'number') this.harvestCount = Math.max(0, d.harvestCount);
       this.discoveredSpecies.clear();
       if (Array.isArray(d.discoveredSpecies)) {
         for (const sp of d.discoveredSpecies) {
           this.discoveredSpecies.add(sp);
+        }
+      }
+      this.discoveredCampIds.clear();
+      this.discoveredCampIds.add('main');
+      if (d.hunterStats) {
+        this.hunterStats = {
+          distanceTraveled:
+            typeof d.hunterStats.distanceTraveled === 'number'
+              ? Math.max(0, d.hunterStats.distanceTraveled)
+              : 0,
+          harvestsBySpecies: { ...(d.hunterStats.harvestsBySpecies || {}) },
+          furthestHitByWeapon: { ...(d.hunterStats.furthestHitByWeapon || {}) },
+        };
+      }
+      this.lastTrackedX = this.playerX;
+      this.lastTrackedZ = this.playerZ;
+      if (Array.isArray(d.discoveredCampIds)) {
+        for (const cid of d.discoveredCampIds) {
+          if (typeof cid === 'string') this.discoveredCampIds.add(cid);
+        }
+      }
+      if (d.digitizerState) {
+        this.digitizerStoredIds = new Set(d.digitizerState.storedIds || []);
+        for (const p of this.world.digitizableProps) {
+          const pl = d.digitizerState.placements?.[p.id];
+          if (pl) {
+            p.object.position.set(pl.x, pl.y, pl.z);
+            p.object.rotation.y = pl.yaw;
+          }
+          if (this.digitizerStoredIds.has(p.id)) {
+            p.object.visible = false;
+            this.parkDigitizerCollider(p);
+          } else {
+            p.object.visible = true;
+            this.syncDigitizerCollider(p, p.object.position.x, p.object.position.z, p.object.rotation.y);
+          }
         }
       }
 
@@ -823,9 +1287,19 @@ export class HuntingGameEngine {
 
     this.credits = 450;
     this.xp = 0;
+    this.level = 1;
     this.perkPoints = 1;
     this.harvestCount = 0;
     this.discoveredSpecies.clear();
+    this.hunterStats = {
+      distanceTraveled: 0,
+      harvestsBySpecies: {},
+      furthestHitByWeapon: {},
+    };
+    this.lastTrackedX = null;
+    this.lastTrackedZ = null;
+    this.discoveredCampIds.clear();
+    this.discoveredCampIds.add('main');
     this.ownedWeapons = ['viper7', 'binoculars'];
     this.toolbarSlots = [...DEFAULT_TOOLBAR_SLOTS];
     this.ownedAttachments = [...DEFAULT_OWNED_ATTACHMENTS];
@@ -842,24 +1316,40 @@ export class HuntingGameEngine {
     this.deployedStands.clear();
     this.activeAmmoByWeapon = {
       viper7: 'soft_point',
+    titan_338: 'polymer_ap',
       solstice_bow: 'standard_arrow',
+    phantom_crossbow: 'standard_bolt',
       thumper_carbine: 'soft_point',
       obsidian_magnum: 'heavy_slug',
+    dustwind_revolver: 'soft_point',
+    ironclad_12g: 'buckshot_12g',
       binoculars: 'soft_point',
     };
     this.magAmmo = {
       viper7: 5,
+    titan_338: 4,
       solstice_bow: 1,
+    phantom_crossbow: 1,
       thumper_carbine: 6,
       obsidian_magnum: 6,
+    dustwind_revolver: 6,
+    ironclad_12g: 5,
       binoculars: 0,
     };
     this.ammoReserve = {
       soft_point: 20,
       polymer_ap: 0,
       standard_arrow: 12,
+      mid_arrow: 8,
       heavy_broadhead: 0,
+      tracker_arrow: 8,
+      standard_bolt: 12,
+      mid_bolt: 8,
+    heavy_bolt: 8,
+    tracker_bolt: 8,
       heavy_slug: 12,
+    buckshot_12g: 20,
+    rifled_slug_12g: 16,
     };
     this.perks = {
       scent_suppressor: 0,
@@ -936,6 +1426,9 @@ export class HuntingGameEngine {
         Number.isFinite(parsed.renderScale)
       ) {
         this.settings.renderScale = THREE.MathUtils.clamp(parsed.renderScale, 0.4, 1.0);
+      }
+      if (typeof parsed.showFps === 'boolean') {
+        this.settings.showFps = parsed.showFps;
       }
       if (
         typeof parsed.cameraSensitivity === 'number' &&
@@ -1043,6 +1536,9 @@ export class HuntingGameEngine {
     ) {
       this.settings.scopeReticleStyle = next.scopeReticleStyle;
     }
+    if (typeof next.showFps === 'boolean') {
+      this.settings.showFps = next.showFps;
+    }
     if (
       typeof next.gamepadSensitivity === 'number' &&
       Number.isFinite(next.gamepadSensitivity)
@@ -1143,6 +1639,14 @@ export class HuntingGameEngine {
 
   private onMouseDown = (e: MouseEvent): void => {
     if (!this.isLocked) return;
+    if (this.digitizerEquipped) {
+      if (e.button === 0) {
+        this.digitizerGrabOrPlace();
+      } else if (e.button === 2) {
+        this.digitizerCancelHold();
+      }
+      return;
+    }
     if (e.button === 2) {
       this.isAiming = true;
     } else if (e.button === 0) {
@@ -1271,10 +1775,10 @@ export class HuntingGameEngine {
     this.gamepadMoveX = applyDeadzone(pad.axes[0] ?? 0, 0.16);
     this.gamepadMoveY = applyDeadzone(pad.axes[1] ?? 0, 0.16);
 
-    // Right stick: smooth camera look
+    // Right stick: smooth camera look (paused while Weapon Radial Wheel is held open)
     const lookX = applyDeadzone(pad.axes[2] ?? 0, 0.16);
     const lookY = applyDeadzone(pad.axes[3] ?? 0, 0.16);
-    if (lookX !== 0 || lookY !== 0) {
+    if (!this.radialWheelOpen && (lookX !== 0 || lookY !== 0)) {
       const sens =
         2.15 *
         this.settings.gamepadSensitivity *
@@ -1355,8 +1859,40 @@ export class HuntingGameEngine {
     if (justPressed(gb.binoculars)) this.selectWeapon('binoculars');
     if (justPressed(gb.pinTrack)) this.handleFocusTrackHotkey();
     if (justPressed(gb.packStand)) this.handlePackStand();
-    if (justPressed(gb.prevSlot)) this.cycleGear(-1);
-    if (justPressed(gb.nextSlot)) this.cycleGear(1);
+    if (justPressed(gb.digitizer ?? 14)) this.toggleDigitizerEquipped();
+    if (this.isRidingBike) {
+      // LB (4) / RB (5) zoom the handlebar holo-map in/out while riding
+      if (justPressed(gb.bikeMapZoomIn ?? 4)) {
+        this.adjustBikeMapZoom(1); // zoom out (larger range)
+      }
+      if (justPressed(gb.bikeMapZoomOut ?? 5)) {
+        this.adjustBikeMapZoom(-1); // zoom in (tighter range)
+      }
+    } else {
+      if (justPressed(gb.prevSlot)) this.cycleGear(-1);
+      // Hold weapon swap button (default D-Pad Right) to open Weapon Radial Wheel
+      const wheelHeld = isGamepadButtonDown(pad, gb.nextSlot);
+      if (wheelHeld) {
+        this.radialWheelOpen = true;
+        // Use Right Stick (preferred) or Left Stick to select a slot around the wheel
+        const rx = Math.hypot(lookX, lookY) > 0.35 ? lookX : this.gamepadMoveX;
+        const ry = Math.hypot(lookX, lookY) > 0.35 ? lookY : this.gamepadMoveY;
+        const mag = Math.hypot(rx, ry);
+        if (mag > 0.35) {
+          // Top (0, -1) = slot 0, clockwise around all 9 slots
+          const ang = (Math.atan2(rx, -ry) + Math.PI * 2) % (Math.PI * 2);
+          const idx = Math.round((ang / (Math.PI * 2)) * TOOLBAR_SLOT_COUNT) % TOOLBAR_SLOT_COUNT;
+          this.radialWheelSelectedSlot = idx;
+        }
+      } else if (this.radialWheelOpen) {
+        const chosen = this.radialWheelSelectedSlot;
+        this.radialWheelOpen = false;
+        this.radialWheelSelectedSlot = null;
+        if (chosen !== null) {
+          this.activateToolbarSlot(chosen);
+        }
+      }
+    }
     if (justPressed(gb.rest) && this.isNearOutpost()) {
       this.releasePointerLock();
       this.callbacks.onOpenMenu('rest');
@@ -1375,8 +1911,8 @@ export class HuntingGameEngine {
 
   private onWheel = (e: WheelEvent): void => {
     if (!this.isLocked) return;
-    // Variable 6x / 10x scope zoom when aiming through a rifle/weapon scope
-    if (this.isAiming && this.activeWeaponId && this.activeWeaponId !== 'binoculars') {
+    // Variable scope / binoculars zoom when aiming through an optic with dual zoom
+    if (this.isAiming && this.activeWeaponId) {
       const eff = getEffectiveWeaponStats(
         this.activeWeaponId,
         this.weaponAttachments[this.activeWeaponId]
@@ -1386,7 +1922,9 @@ export class HuntingGameEngine {
         if (wantHigh !== this.scopeZoomHigh) {
           this.scopeZoomHigh = wantHigh;
           this.showBanner(
-            `Scope Zoom: ${this.scopeZoomHigh ? eff.zoomLabelHigh : eff.zoomLabelLow}`,
+            `${this.activeWeaponId === 'binoculars' ? 'Binocular' : 'Scope'} Zoom: ${
+              this.scopeZoomHigh ? eff.zoomLabelHigh : eff.zoomLabelLow
+            }`,
             1.4
           );
         }
@@ -1431,11 +1969,51 @@ export class HuntingGameEngine {
         }
       } else if (code === kb.settings) {
         this.callbacks.onOpenMenu('settings');
+      } else if (code === (kb.digitizer || 'KeyJ')) {
+        this.toggleDigitizerEquipped();
+      } else if (code === (kb.digitizerInventory || 'KeyU') && this.digitizerEquipped) {
+        this.toggleDigitizerMenu();
       }
       return;
     }
 
     this.keys.add(code);
+
+    // Digitizer camp relocation & storage tool hotkey
+    if (code === (kb.digitizer || 'KeyJ')) {
+      this.toggleDigitizerEquipped();
+      return;
+    }
+    if (this.digitizerEquipped) {
+      if (code === (kb.digitizerGrab || 'KeyF')) {
+        this.digitizerGrabOrPlace();
+        return;
+      }
+      if (code === (kb.digitizerRotateLeft || 'KeyQ') && this.digitizerHeldProp) {
+        this.digitizerHeldYaw -= Math.PI / 12;
+        return;
+      }
+      if (code === (kb.digitizerRotateRight || 'KeyE') && this.digitizerHeldProp) {
+        this.digitizerHeldYaw += Math.PI / 12;
+        return;
+      }
+      if (code === (kb.digitizerStore || 'KeyR')) {
+        this.digitizerStoreProp();
+        return;
+      }
+      if (code === (kb.digitizerInventory || 'KeyU')) {
+        this.toggleDigitizerMenu();
+        return;
+      }
+      if (code.startsWith('Digit')) {
+        const idx = parseInt(code.slice(5), 10) - 1;
+        const storedArr = Array.from(this.digitizerStoredIds);
+        if (idx >= 0 && idx < storedArr.length) {
+          this.deployStoredProp(storedArr[idx]);
+          return;
+        }
+      }
+    }
 
     if (isInventoryKey) {
       if (code === 'Tab') e.preventDefault();
@@ -1446,6 +2024,15 @@ export class HuntingGameEngine {
     if (code === kb.map) {
       this.releasePointerLock();
       this.callbacks.onOpenMenu('field_map');
+      return;
+    }
+
+    if (this.isRidingBike && (code === (kb.bikeMapZoomIn || 'Equal') || code === 'NumpadAdd')) {
+      this.adjustBikeMapZoom(-1); // + zooms in
+      return;
+    }
+    if (this.isRidingBike && (code === (kb.bikeMapZoomOut || 'Minus') || code === 'NumpadSubtract')) {
+      this.adjustBikeMapZoom(1); // - zooms out
       return;
     }
 
@@ -1534,6 +2121,10 @@ export class HuntingGameEngine {
   public assignToolbarSlot(slotIndex: number, itemId: ToolbarItemId | null): void {
     if (slotIndex < 0 || slotIndex >= TOOLBAR_SLOT_COUNT) return;
     if (itemId !== null && !isValidToolbarItemId(itemId)) return;
+    if (itemId === 'ghillie_cloak') {
+      this.showBanner('Clothing items like Ghillie Cloak are toggled in Inventory');
+      return;
+    }
 
     const existingAtTarget = this.toolbarSlots[slotIndex];
     if (itemId !== null) {
@@ -1769,21 +2360,53 @@ export class HuntingGameEngine {
     const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
     const origin = this.camera.position.clone().addScaledVector(dir, 0.55);
 
-    this.ballistics.spawnProjectile(this.activeWeaponId, ammoId, origin, dir, {
-      muzzleVelocity: eff.muzzleVelocity * drawFactor * bowEffMul,
-      windDriftScale: eff.windDriftScale,
-      baseDamage: eff.baseDamage * (0.65 + 0.35 * drawFactor),
-      baseBleed: eff.baseBleed,
-      penetration: eff.penetration * drawFactor * bowEffMul,
-    });
+    const ammoDef = AMMO_DEFS[ammoId];
+    const dragRate = ammoDef?.dragRate ?? 0.08;
+    const isTracker = Boolean(ammoDef?.isTracker);
+
+    if (this.activeWeaponId === 'ironclad_12g' && ammoId === 'buckshot_12g') {
+      // 8-pellet buckshot spread cone scaled by equipped barrel choke attachment
+      const barrelId = this.weaponAttachments.ironclad_12g?.barrel;
+      const spreadMul = barrelId ? (ATTACHMENT_DEFS[barrelId]?.spreadMul ?? 1.0) : 1.0;
+      const baseSpreadRad = 0.068 * spreadMul;
+      const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion);
+      const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion);
+      for (let pi = 0; pi < 8; pi++) {
+        const ang = Math.random() * Math.PI * 2;
+        const rad = Math.sqrt(Math.random()) * baseSpreadRad;
+        const pelletDir = dir
+          .clone()
+          .addScaledVector(right, Math.cos(ang) * rad)
+          .addScaledVector(up, Math.sin(ang) * rad)
+          .normalize();
+        this.ballistics.spawnProjectile(this.activeWeaponId, ammoId, origin, pelletDir, {
+          muzzleVelocity: eff.muzzleVelocity * (0.94 + Math.random() * 0.12),
+          windDriftScale: eff.windDriftScale,
+          baseDamage: eff.baseDamage,
+          baseBleed: eff.baseBleed,
+          penetration: eff.penetration,
+        });
+      }
+    } else {
+      this.ballistics.spawnProjectile(this.activeWeaponId, ammoId, origin, dir, {
+        muzzleVelocity: eff.muzzleVelocity * drawFactor * bowEffMul,
+        windDriftScale: eff.windDriftScale,
+        baseDamage: eff.baseDamage * (0.65 + 0.35 * drawFactor),
+        baseBleed: eff.baseBleed,
+        penetration: eff.penetration * drawFactor * bowEffMul,
+        dragRate,
+        isTracker,
+      });
+    }
     this.audio.playWeaponFire(this.activeWeaponId);
-    if (this.activeWeaponId !== 'solstice_bow') {
+    if (this.activeWeaponId !== 'solstice_bow' && this.activeWeaponId !== 'phantom_crossbow') {
+      const isShotgun = this.activeWeaponId === 'ironclad_12g';
       const isHeavy = this.activeWeaponId === 'thumper_carbine';
-      const isHandgun = this.activeWeaponId === 'obsidian_magnum';
+      const isHandgun = this.activeWeaponId === 'obsidian_magnum' || this.activeWeaponId === 'dustwind_revolver';
       const tipX = 0;
-      const tipY = isHandgun ? 0.042 : 0.027;
-      const tipZ = isHandgun ? -0.42 : isHeavy ? -0.64 : -0.82;
-      const fScale = (isHeavy ? 1.35 : isHandgun ? 0.92 : 1.05) * (0.88 + Math.random() * 0.28);
+      const tipY = isHandgun ? 0.042 : isShotgun ? 0.04 : 0.027;
+      const tipZ = isHandgun ? -0.42 : isShotgun ? -0.78 : isHeavy ? -0.64 : -0.82;
+      const fScale = (isShotgun ? 1.65 : isHeavy ? 1.35 : isHandgun ? 0.92 : 1.05) * (0.88 + Math.random() * 0.28);
       this.muzzleFlashGroup.position.set(tipX, tipY, tipZ);
       this.muzzleFlashGroup.rotation.z = Math.random() * Math.PI * 2;
       this.muzzleFlashGroup.scale.set(fScale, fScale, fScale * (0.9 + Math.random() * 0.35));
@@ -2045,8 +2668,68 @@ export class HuntingGameEngine {
     this.emitHud();
   }
 
+  private adjustBikeMapZoom(deltaRangeIndex: 1 | -1): void {
+    const maxIdx = HuntingGameEngine.BIKE_MAP_RANGES.length - 1;
+    const next = THREE.MathUtils.clamp(this.bikeMapZoomIndex + deltaRangeIndex, 0, maxIdx);
+    if (next === this.bikeMapZoomIndex) return;
+    this.bikeMapZoomIndex = next;
+    const range = HuntingGameEngine.BIKE_MAP_RANGES[next];
+    this.bikeDashTimer = 0; // redraw immediately
+    this.showBanner(`Bike Map Range: ${range}m`, 1.2);
+  }
+
+  private isLookingAtHoverBike(): boolean {
+    if (this.isRidingBike || this.isSeatedInChair || this.activeTreeStandId) return false;
+    const dist = Math.hypot(this.playerX - this.bikeX, this.playerZ - this.bikeZ);
+    if (dist >= 4.0) return false;
+    const bikeY = Math.max(getTerrainHeight(this.bikeX, this.bikeZ), WATER_LEVEL) + 0.9;
+    const toBike = new THREE.Vector3(
+      this.bikeX - this.camera.position.x,
+      bikeY - this.camera.position.y,
+      this.bikeZ - this.camera.position.z
+    ).normalize();
+    const camDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    return camDir.dot(toBike) >= 0.62;
+  }
+
   private handleInteract(): void {
-    // 0. If seated in the camp chair, [E] stands the player back up cleanly in front of chair
+    // 0. If riding the Hover Bike, [E] dismounts cleanly beside the bike
+    if (this.isRidingBike) {
+      this.isRidingBike = false;
+      this.bikeSpeed = 0;
+      const sideX = Math.cos(this.bikeYaw) * 1.45;
+      const sideZ = -Math.sin(this.bikeYaw) * 1.45;
+      this.playerX = THREE.MathUtils.clamp(this.bikeX + sideX, -PLAYABLE_LIMIT, PLAYABLE_LIMIT);
+      this.playerZ = THREE.MathUtils.clamp(this.bikeZ + sideZ, -PLAYABLE_LIMIT, PLAYABLE_LIMIT);
+      this.playerY = getTerrainHeight(this.playerX, this.playerZ);
+      this.activeWeaponId = this.weaponBeforeBike;
+      for (const k of Object.keys(this.viewModels) as WeaponId[]) {
+        this.viewModels[k].visible = k === this.activeWeaponId;
+      }
+      this.audio.playChime(440);
+      this.showBanner('Dismounted Hover Bike');
+      return;
+    }
+
+    // 0.25. If near & looking at the Hover Bike, mount it!
+    if (this.isLookingAtHoverBike()) {
+      this.isRidingBike = true;
+      this.stance = 'standing';
+      this.isAiming = false;
+      this.isHoldingBreath = false;
+      this.weaponBeforeBike = this.activeWeaponId;
+      this.activeWeaponId = null;
+      for (const k of Object.keys(this.viewModels) as WeaponId[]) {
+        this.viewModels[k].visible = false;
+      }
+      this.yaw = this.bikeYaw;
+      this.pitch = -0.06;
+      this.audio.playChime(660);
+      this.showBanner('Hover Bike Online — [W/S] Throttle • [A/D] Steer • [E] Dismount', 3.0);
+      return;
+    }
+
+    // 0.5. If seated in the camp chair, [E] stands the player back up cleanly in front of chair
     if (this.isSeatedInChair) {
       this.isSeatedInChair = false;
       this.playerX = this.world.campChair.standX;
@@ -2287,6 +2970,15 @@ export class HuntingGameEngine {
     this.harvestCount++;
     const newlyUnlocked = !this.discoveredSpecies.has(report.speciesId);
     this.discoveredSpecies.add(report.speciesId);
+    const spCounts = this.hunterStats.harvestsBySpecies[report.speciesId] ?? {
+      bronze: 0,
+      silver: 0,
+      gold: 0,
+    };
+    if (report.medal === 'Gold' || report.medal === 'Diamond') spCounts.gold++;
+    else if (report.medal === 'Silver') spCounts.silver++;
+    else if (report.medal === 'Bronze') spCounts.bronze++;
+    this.hunterStats.harvestsBySpecies[report.speciesId] = spCounts;
     this.checkPerkLevelUp();
 
     // Remove harvested carcass & clear all of its tracks (including focused ones!)
@@ -2310,17 +3002,31 @@ export class HuntingGameEngine {
     return 100 + (this.perks.endurance_reserve || 0) * 10;
   }
 
+  private getXpForNextLevel(level: number): number {
+    if (level >= this.maxLevel) return 0;
+    return 250 + (level - 1) * 90;
+  }
+
   private checkPerkLevelUp(): void {
     let leveledUp = false;
-    let required = Math.max(350, (this.harvestCount + 1) * 280);
-    while (this.xp >= required) {
+    while (this.level < this.maxLevel) {
+      const required = this.getXpForNextLevel(this.level);
+      if (this.xp < required) break;
       this.xp -= required;
+      this.level++;
       this.perkPoints++;
       leveledUp = true;
-      required = Math.max(350, (this.harvestCount + this.perkPoints + 1) * 280);
+    }
+    if (this.level >= this.maxLevel) {
+      this.level = this.maxLevel;
+      this.xp = 0;
     }
     if (leveledUp) {
-      this.showBanner('Level Up! +1 Hunting Perk Point available [P]');
+      this.showBanner(
+        this.level >= this.maxLevel
+          ? `MAX LEVEL ${this.maxLevel} REACHED! +1 Perk Point [P]`
+          : `Level Up! Lv. ${this.level}/${this.maxLevel} — +1 Perk Point [P]`
+      );
     }
   }
 
@@ -2439,6 +3145,13 @@ export class HuntingGameEngine {
     if (totalOwned >= def.maxOwned || this.credits < def.price) return false;
     this.credits -= def.price;
     this.ownedEquipment[id]++;
+    if (def.category === 'stealth') {
+      for (const otherId of Object.keys(EQUIPMENT_DEFS) as EquipmentId[]) {
+        if (otherId !== id && EQUIPMENT_DEFS[otherId].category === 'stealth') {
+          this.equippedEquipment[otherId] = false;
+        }
+      }
+    }
     this.equippedEquipment[id] = true;
     this.audio.playChime(780);
     this.showBanner(`Purchased & Equipped ${def.name}`);
@@ -2449,7 +3162,17 @@ export class HuntingGameEngine {
 
   public toggleEquipEquipment(id: EquipmentId): void {
     if (this.ownedEquipment[id] <= 0) return;
-    this.equippedEquipment[id] = !this.equippedEquipment[id];
+    const def = EQUIPMENT_DEFS[id];
+    const nextActive = !this.equippedEquipment[id];
+    if (nextActive && def.category === 'stealth') {
+      // Only 1 clothing/stealth item (e.g., ghillie cloak) may be active at a time
+      for (const otherId of Object.keys(EQUIPMENT_DEFS) as EquipmentId[]) {
+        if (otherId !== id && EQUIPMENT_DEFS[otherId].category === 'stealth') {
+          this.equippedEquipment[otherId] = false;
+        }
+      }
+    }
+    this.equippedEquipment[id] = nextActive;
     if (id === 'tree_stand') {
       if (this.equippedEquipment[id]) {
         this.selectTreeStandTool();
@@ -2459,6 +3182,11 @@ export class HuntingGameEngine {
         this.treeStandInHand = false;
         this.clearStandPreview();
       }
+    } else if (def.category === 'stealth') {
+      this.showBanner(
+        nextActive ? `Equipped ${def.name}` : `Removed ${def.name}`,
+        1.8
+      );
     }
     this.audio.playChime(this.equippedEquipment[id] ? 700 : 420);
     this.saveGame(true);
@@ -2565,9 +3293,18 @@ export class HuntingGameEngine {
   }
 
   private isNearOutpost(): boolean {
-    return (
-      Math.hypot(this.playerX - OUTPOST_POS.x, this.playerZ - OUTPOST_POS.z) < 11.5
-    );
+    if (Math.hypot(this.playerX - OUTPOST_POS.x, this.playerZ - OUTPOST_POS.z) < 11.5) {
+      return true;
+    }
+    for (const ec of this.world.extraCamps) {
+      if (
+        this.discoveredCampIds.has(ec.id) &&
+        Math.hypot(this.playerX - ec.x, this.playerZ - ec.z) < 12.5
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private computeBushConcealment(): boolean {
@@ -2582,8 +3319,16 @@ export class HuntingGameEngine {
     if (this.disposed) return;
     this.rafId = requestAnimationFrame(this.loop);
 
-    const dt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
+    const rawDt = Math.max(0.0001, (nowMs - this.lastFrameMs) / 1000);
+    const dt = Math.min(0.05, Math.max(0.001, rawDt));
     this.lastFrameMs = nowMs;
+    this.fpsFrames++;
+    this.fpsAccum += rawDt;
+    if (this.fpsAccum >= 0.25) {
+      this.currentFps = Math.round(this.fpsFrames / this.fpsAccum);
+      this.fpsFrames = 0;
+      this.fpsAccum = 0;
+    }
 
     const simulationActive = this.inReserve && !this.menuOpen;
 
@@ -2742,6 +3487,18 @@ export class HuntingGameEngine {
       1.0
     );
 
+    // Discover field outpost camps simply by getting within 32m
+    for (const ec of this.world.extraCamps) {
+      if (!this.discoveredCampIds.has(ec.id)) {
+        if (Math.hypot(this.playerX - ec.x, this.playerZ - ec.z) <= 32) {
+          this.discoveredCampIds.add(ec.id);
+          this.audio.playChime(780);
+          this.showBanner(`Camp Discovered: ${ec.name} — Fast Travel Unlocked!`, 4.0);
+          this.saveGame(true);
+        }
+      }
+    }
+
     // Update world, fauna, tracks, and ballistics
     const nightLift = this.world.updateEnvironment(
       dt,
@@ -2885,6 +3642,16 @@ export class HuntingGameEngine {
 
           const isVital = res.lethality === 'very_lethal' || res.lethality === 'medium';
           this.audio.playVitalHit(isVital);
+          // Track furthest confirmed animal hit per weapon (excluding misses)
+          const hitWeaponId = (Object.keys(WEAPON_DEFS) as WeaponId[]).find(
+            (wid) => WEAPON_DEFS[wid].name === hit.weaponName
+          );
+          if (hitWeaponId && hitWeaponId !== 'binoculars') {
+            const prevBest = this.hunterStats.furthestHitByWeapon[hitWeaponId] ?? 0;
+            if (hit.distance > prevBest) {
+              this.hunterStats.furthestHitByWeapon[hitWeaponId] = hit.distance;
+            }
+          }
           this.hitMarker = { organ: res.organ, lethality: res.lethality, time: this.simTime };
           const organLabel = ORGAN_DISPLAY_NAMES[res.organ];
           const lethLabel = LETHALITY_DISPLAY_NAMES[res.lethality];
@@ -2907,21 +3674,111 @@ export class HuntingGameEngine {
                     : `Hit ${organLabel} (${lethLabel}${penTag}) at ${Math.round(hit.distance)}m — Track blood trail!`
           );
         },
-        (animalId) => this.fauna.getById(animalId)?.speciesId
+        (animalId) => this.fauna.getById(animalId)?.speciesId,
+        this.world.solidObstacles,
+        this.world.bushes
       );
     }
 
-    // Throttle shadow map re-renders to every 2nd frame (sun moves on a 2h cycle)
-    this.shadowFrameCounter++;
-    if ((this.shadowFrameCounter & 1) === 0) {
-      this.renderer.shadowMap.needsUpdate = true;
+    // Throttle shadow map re-renders: skip when paused, update every 12th active frame (sun moves on a 2h cycle)
+    if (simulationActive) {
+      this.shadowFrameCounter++;
+      if (this.shadowFrameCounter % 12 === 0) {
+        this.renderer.shadowMap.needsUpdate = true;
+      }
     }
 
-    // Render 3D scene -> offscreen target -> PS2/PS3 Light Dithering quad -> Screen!
+    // Two-pass render: skyScene (stars, planets, moons, rings, auroras, sun/moon) -> clearDepth -> main 3D world -> dither quad
+    // Guarantees space props are always at infinity and can NEVER clip into terrain, mountains, or flora!
+    const tRenderStart = performance.now();
     this.renderer.setRenderTarget(this.renderTarget);
+    const prevAutoClear = this.renderer.autoClear;
+    this.renderer.autoClear = false;
+    this.renderer.clear(true, true, true);
+    this.renderer.render(this.world.skyScene, this.camera);
+    this.renderer.clearDepth();
     this.renderer.render(this.scene, this.camera);
+    this.lastSceneCalls = this.renderer.info.render.calls;
+    this.lastSceneTris = this.renderer.info.render.triangles;
+    this.renderer.autoClear = prevAutoClear;
     this.renderer.setRenderTarget(null);
     this.renderer.render(this.postScene, this.postCamera);
+    this.lastSceneMs = performance.now() - tRenderStart;
+
+    // One-time GPU & render-cost diagnostic (helps pinpoint top triangle/draw-call culprits)
+    if (!this.gpuDiagLogged && this.fpsFrames >= 1) {
+      this.gpuDiagLogged = true;
+      const gl = this.renderer.getContext();
+      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+      const gpuName = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : 'unknown';
+      this.gpuNameShort = gpuName
+        .replace(/ANGLE\s*\(/i, '')
+        .replace(/Direct3D11.*$/i, '')
+        .replace(/vs_\d.*$/i, '')
+        .replace(/\)\s*$/g, '')
+        .replace(/Intel\(R\)\s*/i, 'Intel ')
+        .replace(/NVIDIA\s*GeForce\s*/i, '')
+        .trim()
+        .slice(0, 34);
+
+      // Count truly VISIBLE layer-0 objects (properly skipping children of invisible Groups!)
+      let totalCalls = 0;
+      const byRoot: { label: string; calls: number; tris: number }[] = [];
+      let singleInstCalls = 0;
+      let singleInstTris = 0;
+      const countVisible = (node: THREE.Object3D, out: { c: number; tr: number }) => {
+        if (!node.visible) return;
+        const m = node as THREE.Mesh;
+        if (
+          (m.isMesh || (node as THREE.Line).isLine || (node as THREE.Points).isPoints) &&
+          m.layers.test(this.camera.layers) &&
+          m.geometry
+        ) {
+          const geo = m.geometry;
+          const triBase = geo.index
+            ? geo.index.count / 3
+            : geo.attributes.position
+              ? geo.attributes.position.count / 3
+              : 0;
+          const inst = m as THREE.InstancedMesh;
+          out.c += 1;
+          out.tr += Math.round(inst.isInstancedMesh ? triBase * inst.count : triBase);
+        }
+        for (const ch of node.children) countVisible(ch, out);
+      };
+      for (const top of this.scene.children) {
+        if (!top.visible) continue;
+        const out = { c: 0, tr: 0 };
+        countVisible(top, out);
+        totalCalls += out.c;
+        if ((top as THREE.InstancedMesh).isInstancedMesh) {
+          singleInstCalls += out.c;
+          singleInstTris += out.tr;
+        } else if (out.c >= 5) {
+          byRoot.push({ label: `${top.name || top.type}`, calls: out.c, tris: out.tr });
+        }
+      }
+      // Group identical top-level labels (e.g. Animal Groups)
+      const grouped = new Map<string, { n: number; c: number; tr: number }>();
+      for (const r of byRoot) {
+        const g = grouped.get(r.label) ?? { n: 0, c: 0, tr: 0 };
+        g.n++;
+        g.c += r.calls;
+        g.tr += r.tris;
+        grouped.set(r.label, g);
+      }
+      const topRoots = Array.from(grouped.entries())
+        .sort((a, b) => b[1].c - a[1].c)
+        .slice(0, 3)
+        .map(([k, v]) => `${v.n > 1 ? `${v.n}x` : ''}${k}:${v.c}c/${Math.round(v.tr / 1000)}k`)
+        .join(' | ');
+      this.topPerfOffender = `Vis=${totalCalls}c | Inst:${singleInstCalls}c/${Math.round(singleInstTris / 1000)}k | ${topRoots}`;
+      const info = this.renderer.info.render;
+      const rt = this.renderTarget;
+      console.info(
+        `[Xeno Safari Perf] GPU="${gpuName}" | Res=${rt.width}x${rt.height} | DrawCalls=${info.calls} | Tris=${info.triangles.toLocaleString()} | ${this.topPerfOffender}`
+      );
+    }
 
     this.hudEmitAccum += dt;
     if (this.hudEmitAccum >= 0.08) {
@@ -2968,7 +3825,125 @@ export class HuntingGameEngine {
       this.stance = 'standing';
     }
 
-    if (this.isSeatedInChair) {
+    if (this.isRidingBike) {
+      // Tactical Hover Bike driving physics: 2.5x player sprint speed (9.2 * 2.5 = 23.0 m/s)
+      const kb = this.settings.keybindings;
+      const throttleIn =
+        (this.keys.has(kb.moveForward) ? 1 : 0) -
+        (this.keys.has(kb.moveBack) ? 1 : 0) +
+        (Math.abs(this.gamepadMoveY) > 0.1 ? this.gamepadMoveY : 0);
+      const steerIn =
+        (this.keys.has(kb.moveLeft) ? 1 : 0) -
+        (this.keys.has(kb.moveRight) ? 1 : 0) -
+        (Math.abs(this.gamepadMoveX) > 0.1 ? this.gamepadMoveX : 0);
+
+      const maxFwd = 23.0;
+      const maxRev = -9.0;
+      const targetSpd =
+        throttleIn > 0.05
+          ? throttleIn * maxFwd
+          : throttleIn < -0.05
+            ? -throttleIn * maxRev
+            : 0;
+      const accel = Math.abs(targetSpd) > Math.abs(this.bikeSpeed) ? 20.0 : 12.0;
+      this.bikeSpeed = THREE.MathUtils.lerp(
+        this.bikeSpeed,
+        THREE.MathUtils.clamp(targetSpd, maxRev, maxFwd),
+        Math.min(1, dt * (accel / 10))
+      );
+      if (Math.abs(throttleIn) < 0.05 && Math.abs(this.bikeSpeed) < 0.25) {
+        this.bikeSpeed = 0;
+      }
+
+      const steerRate = 1.65 * Math.sign(this.bikeSpeed >= -0.2 ? 1 : -1);
+      const turnAmt = steerIn * steerRate * dt;
+      this.bikeYaw += turnAmt;
+      this.yaw += turnAmt;
+
+      let nextX = this.bikeX - Math.sin(this.bikeYaw) * this.bikeSpeed * dt;
+      let nextZ = this.bikeZ - Math.cos(this.bikeYaw) * this.bikeSpeed * dt;
+      nextX = THREE.MathUtils.clamp(nextX, -PLAYABLE_LIMIT, PLAYABLE_LIMIT);
+      nextZ = THREE.MathUtils.clamp(nextZ, -PLAYABLE_LIMIT, PLAYABLE_LIMIT);
+
+      // Collide cleanly against solid trees/rocks
+      for (const obs of this.world.solidObstacles) {
+        const dx = nextX - obs.x;
+        const dz = nextZ - obs.z;
+        const d = Math.hypot(dx, dz);
+        const minD = obs.radius + 0.95;
+        if (d < minD && d > 0.001) {
+          nextX = obs.x + (dx / d) * minD;
+          nextZ = obs.z + (dz / d) * minD;
+          this.bikeSpeed *= 0.45;
+        }
+      }
+
+      this.bikeX = nextX;
+      this.bikeZ = nextZ;
+
+      const hoverSurface = Math.max(getTerrainHeight(this.bikeX, this.bikeZ), WATER_LEVEL);
+      const hoverBob = Math.sin(this.simTime * 3.8) * 0.045;
+      const targetBank = THREE.MathUtils.clamp(steerIn * 0.16, -0.22, 0.22);
+      const targetPitch = THREE.MathUtils.clamp(-throttleIn * 0.06, -0.08, 0.08);
+      this.bikeBank = THREE.MathUtils.lerp(this.bikeBank, targetBank, Math.min(1, dt * 7));
+      this.bikePitch = THREE.MathUtils.lerp(this.bikePitch, targetPitch, Math.min(1, dt * 6));
+
+      this.bikeGroup.position.set(this.bikeX, hoverSurface + 0.56 + hoverBob, this.bikeZ);
+      this.bikeGroup.rotation.set(this.bikePitch, this.bikeYaw, this.bikeBank, 'YXZ');
+
+      // Rider camera sits right behind/above the glowing cyan handlebar holo-display
+      this.playerX = this.bikeX;
+      this.playerZ = this.bikeZ;
+      this.playerY = hoverSurface + 0.42 + hoverBob;
+      this.isSwimming = false;
+      this.isGrounded = true;
+      this.verticalVel = 0;
+
+      // Subtle thruster cone pulse
+      const thrustScale = 0.85 + Math.abs(this.bikeSpeed) / 38 + Math.sin(this.simTime * 22) * 0.08;
+      for (const cone of this.bikeThrusters) {
+        cone.scale.set(1, thrustScale, 1);
+      }
+
+      // Gently spook nearby wildlife when roaring past
+      if (Math.abs(this.bikeSpeed) > 6) {
+        this.fauna.notifyGunshot(this.bikeX, this.bikeZ, 36);
+      }
+
+      // Update live holographic handlebar MAP & digital SPEEDOMETER console (~15Hz)
+      this.bikeDashTimer -= dt;
+      if (this.bikeDashTimer <= 0 && this.bikeUpdateDash) {
+        this.bikeDashTimer = 0.065;
+        this.bikeUpdateDash(
+          this.bikeX,
+          this.bikeZ,
+          this.bikeYaw,
+          this.bikeSpeed,
+          [
+            { x: OUTPOST_POS.x, z: OUTPOST_POS.z, discovered: true },
+            ...this.world.extraCamps.map((ec) => ({
+              x: ec.x,
+              z: ec.z,
+              discovered: this.discoveredCampIds.has(ec.id),
+            })),
+          ],
+          HuntingGameEngine.BIKE_MAP_RANGES[this.bikeMapZoomIndex]
+        );
+      }
+    } else {
+      // Keep parked Hover Bike gently bobbing in place above ground
+      const parkedSurface = Math.max(getTerrainHeight(this.bikeX, this.bikeZ), WATER_LEVEL);
+      const parkedBob = Math.sin(this.simTime * 2.4) * 0.03;
+      this.bikeGroup.position.set(this.bikeX, parkedSurface + 0.52 + parkedBob, this.bikeZ);
+      this.bikeGroup.rotation.set(0, this.bikeYaw, 0, 'YXZ');
+      for (const cone of this.bikeThrusters) {
+        cone.scale.set(0.85, 0.72 + Math.sin(this.simTime * 14) * 0.05, 0.85);
+      }
+    }
+
+    if (this.isRidingBike) {
+      // Skip walking/terrain collision when riding
+    } else if (this.isSeatedInChair) {
       // Locked to camp chair seat position; mouse panning remains completely free
       this.playerX = this.world.campChair.x;
       this.playerZ = this.world.campChair.z;
@@ -3081,8 +4056,10 @@ export class HuntingGameEngine {
         }
       }
 
-      // Solid perimeter holographic barrier fence segments (open only at front SE gateway)
-      for (const seg of this.world.campFenceSegments) {
+      // Perimeter holographic barrier fence segments (solid when walking, vaultable when jumping over!)
+      const playerClearance = this.playerY - getTerrainHeight(nextX, nextZ);
+      if (playerClearance <= 0.52) {
+        for (const seg of this.world.campFenceSegments) {
         const abx = seg.bx - seg.ax;
         const abz = seg.bz - seg.az;
         const lenSq = abx * abx + abz * abz;
@@ -3102,6 +4079,7 @@ export class HuntingGameEngine {
           const d = Math.sqrt(dSq);
           nextX = cx + (dx / d) * minFenceD;
           nextZ = cz + (dz / d) * minFenceD;
+        }
         }
       }
 
@@ -3178,7 +4156,7 @@ export class HuntingGameEngine {
 
     // Footstep / swim stroke sound & subtle headbob
     let bobY = 0;
-    if (this.isSeatedInChair) {
+    if (this.isRidingBike || this.isSeatedInChair) {
       bobY = 0;
     } else if (this.isSwimming) {
       bobY = Math.sin(this.simTime * (moving ? 5.5 : 2.2)) * (moving ? 0.055 : 0.025);
@@ -3218,6 +4196,22 @@ export class HuntingGameEngine {
     } else {
       this.isHoldingBreath = false;
     }
+
+    // Update Digitizer target detection, held prop placement preview & cyan wireframe box
+    this.updateDigitizer();
+
+    // Track real player distance traveled (ignore teleport/fast-travel jumps > 25m per frame)
+    if (this.lastTrackedX !== null && this.lastTrackedZ !== null) {
+      const stepDist = Math.hypot(
+        this.playerX - this.lastTrackedX,
+        this.playerZ - this.lastTrackedZ
+      );
+      if (stepDist > 0.001 && stepDist < 25) {
+        this.hunterStats.distanceTraveled += stepDist;
+      }
+    }
+    this.lastTrackedX = this.playerX;
+    this.lastTrackedZ = this.playerZ;
 
     // Optic sway (doubled base 0.0144) reduced by stance, Hold Breath (-50%), Steady Breath perk & attachments
     const activeEffSway = this.activeWeaponId
@@ -3302,7 +4296,15 @@ export class HuntingGameEngine {
       this.magAmmo.solstice_bow > 0 && !this.isReloading,
       this.activeWeaponId === 'solstice_bow' && this.isReloading ? reloadProgress : 0
     );
-    for (const wId of ['viper7', 'thumper_carbine', 'obsidian_magnum'] as WeaponId[]) {
+    for (const wId of [
+      'viper7',
+      'titan_338',
+      'phantom_crossbow',
+      'thumper_carbine',
+      'obsidian_magnum',
+      'dustwind_revolver',
+      'ironclad_12g',
+    ] as WeaponId[]) {
       updateWeaponReloadAnimation(
         wId,
         this.viewModels[wId],
@@ -3339,7 +4341,6 @@ export class HuntingGameEngine {
     const targetFov =
       this.isAiming && eff
         ? eff.hasScopeOverlay &&
-          this.activeWeaponId !== 'binoculars' &&
           eff.adsFovHigh !== null &&
           this.scopeZoomHigh
           ? eff.adsFovHigh
@@ -3352,19 +4353,49 @@ export class HuntingGameEngine {
 
     const hideViewmodel =
       !this.activeWeaponId ||
+      this.isRidingBike ||
       this.isSwimming ||
       (this.isAiming && !!eff?.hasScopeOverlay);
     this.weaponMount.visible = !hideViewmodel;
 
     const isBowAds = this.activeWeaponId === 'solstice_bow' && this.isAiming;
+    // Per-weapon exact vertical eye-line offset so each gun's iron sights align 1:1 with the center crosshair (y = 0)
+    const IRON_SIGHT_Y: Partial<Record<WeaponId, number>> = {
+      viper7: -0.072,
+      titan_338: -0.078,
+      thumper_carbine: -0.076,
+      obsidian_magnum: -0.076,
+      dustwind_revolver: -0.074,
+      ironclad_12g: -0.078,
+      phantom_crossbow: -0.102,
+    };
+    const adsY =
+      this.activeWeaponId && IRON_SIGHT_Y[this.activeWeaponId] !== undefined
+        ? IRON_SIGHT_Y[this.activeWeaponId]!
+        : -0.076;
     // Shift bow riser right (+0.088) so the frame stays clear of center POV while the offset sight (x=-0.088, y=0.08) aligns dead-center
     const targetX = isBowAds ? 0.088 : this.isAiming ? 0.0 : 0.23;
-    const targetY = isBowAds ? -0.08 : this.isAiming ? -0.11 : -0.2;
+    const targetY = isBowAds ? -0.08 : this.isAiming ? adsY : -0.2;
+    const adsZ =
+      this.activeWeaponId === 'ironclad_12g' ||
+      this.activeWeaponId === 'titan_338' ||
+      this.activeWeaponId === 'phantom_crossbow'
+        ? -0.52
+        : this.activeWeaponId === 'dustwind_revolver' ||
+            this.activeWeaponId === 'obsidian_magnum'
+          ? -0.35
+          : -0.24;
     const targetZ =
-      (isBowAds ? -0.26 : this.isAiming ? -0.24 : -0.34) +
+      (isBowAds ? -0.26 : this.isAiming ? adsZ : -0.34) +
       this.recoilKick -
       (this.activeWeaponId === 'solstice_bow' ? this.bowDrawProgress * 0.03 : 0);
     this.weaponMount.position.lerp(new THREE.Vector3(targetX, targetY, targetZ), Math.min(1, dt * 14));
+    if (this.isAiming) {
+      // Lock weapon & bow rotation straight down the bore line so sights stay 1:1 with the center crosshair
+      this.weaponMount.rotation.x = THREE.MathUtils.lerp(this.weaponMount.rotation.x, this.recoilRotX, Math.min(1, dt * 18));
+      this.weaponMount.rotation.y = THREE.MathUtils.lerp(this.weaponMount.rotation.y, 0, Math.min(1, dt * 18));
+      this.weaponMount.rotation.z = THREE.MathUtils.lerp(this.weaponMount.rotation.z, 0, Math.min(1, dt * 18));
+    }
   }
 
   private findSpottedAnimal(): HUDState['spotTarget'] {
@@ -3482,9 +4513,13 @@ export class HuntingGameEngine {
       ownedAttachments: [...this.ownedAttachments],
       weaponAttachments: {
         viper7: { ...this.weaponAttachments.viper7 },
+        titan_338: { ...this.weaponAttachments.titan_338 },
         solstice_bow: { ...this.weaponAttachments.solstice_bow },
+        phantom_crossbow: { ...this.weaponAttachments.phantom_crossbow },
         thumper_carbine: { ...this.weaponAttachments.thumper_carbine },
         obsidian_magnum: { ...this.weaponAttachments.obsidian_magnum },
+        dustwind_revolver: { ...this.weaponAttachments.dustwind_revolver },
+        ironclad_12g: { ...this.weaponAttachments.ironclad_12g },
         binoculars: { ...this.weaponAttachments.binoculars },
       },
       ownedEquipment: { ...this.ownedEquipment },
@@ -3523,6 +4558,12 @@ export class HuntingGameEngine {
             ? 'close'
             : 'open'
           : null,
+      bikePrompt: this.isRidingBike
+        ? 'dismount'
+        : this.isLookingAtHoverBike()
+          ? 'mount'
+          : null,
+      isRidingBike: this.isRidingBike,
       chairPrompt: this.isSeatedInChair
         ? 'stand'
         : !this.isSwimming &&
@@ -3532,6 +4573,22 @@ export class HuntingGameEngine {
           : null,
       nearOutpost: this.isNearOutpost(),
       outpostPos: OUTPOST_POS,
+      outpostCamps: [
+        {
+          id: 'main',
+          name: 'Base Outpost',
+          x: OUTPOST_POS.x,
+          z: OUTPOST_POS.z,
+          discovered: true,
+        },
+        ...this.world.extraCamps.map((ec) => ({
+          id: ec.id,
+          name: ec.name,
+          x: ec.x,
+          z: ec.z,
+          discovered: this.discoveredCampIds.has(ec.id),
+        })),
+      ],
       focusedAnimalId: this.tracks.getFocusedAnimalId(),
       focusedSpeciesName: this.tracks.getFocusedSpeciesName(),
       minimapTracks: this.tracks.getMinimapTracks(this.playerX, this.playerZ),
@@ -3548,12 +4605,331 @@ export class HuntingGameEngine {
       })),
       credits: this.credits,
       xp: this.xp,
+      level: this.level,
+      xpToNextLevel: this.getXpForNextLevel(this.level),
       perkPoints: this.perkPoints,
       perks: { ...this.perks },
       harvestCount: this.harvestCount,
       discoveredSpecies: Array.from(this.discoveredSpecies),
+      hunterStats: {
+        distanceTraveled: this.hunterStats.distanceTraveled,
+        harvestsBySpecies: { ...this.hunterStats.harvestsBySpecies },
+        furthestHitByWeapon: { ...this.hunterStats.furthestHitByWeapon },
+      },
       recentBanner: this.bannerText,
       hitMarker: this.hitMarker,
+      fps: this.currentFps,
+      perfInfo: {
+        gpu: this.gpuNameShort || 'Detecting GPU...',
+        drawCalls: this.lastSceneCalls,
+        triangles: this.lastSceneTris,
+        res: `${this.renderTarget.width}x${this.renderTarget.height} (${this.lastSceneMs.toFixed(1)}ms)`,
+        topOffender: this.topPerfOffender,
+      },
+      radialWheel: {
+        open: this.radialWheelOpen,
+        selectedSlot: this.radialWheelSelectedSlot,
+      },
+      digitizer: {
+        equipped: this.digitizerEquipped,
+        targetLabel: this.digitizerTargetProp ? this.digitizerTargetProp.label : null,
+        holdingLabel: this.digitizerHeldProp ? this.digitizerHeldProp.label : null,
+        menuOpen: this.digitizerMenuOpen,
+        storedItems: Array.from(this.digitizerStoredIds)
+          .map((id) => {
+            const p = this.world.digitizableProps.find((x) => x.id === id);
+            return p ? { id: p.id, label: p.label } : null;
+          })
+          .filter((x): x is { id: string; label: string } => x !== null),
+      },
     });
+  }
+
+  public toggleDigitizerEquipped(): void {
+    if (this.isRidingBike || this.isSeatedInChair) {
+      this.showBanner('Stand up / dismount to use the Digitizer');
+      return;
+    }
+    this.digitizerEquipped = !this.digitizerEquipped;
+    if (this.digitizerEquipped) {
+      this.isAiming = false;
+      this.isDrawingBow = false;
+      this.digitizerViewModel.visible = true;
+      for (const k of Object.keys(this.viewModels) as WeaponId[]) {
+        this.viewModels[k].visible = false;
+      }
+      this.showBanner('Digitizer Equipped — [LMB/F] Grab/Place • [Q/E] Rotate • [R] Store • [U] Inventory');
+    } else {
+      this.digitizerCancelHold();
+      this.digitizerMenuOpen = false;
+      this.digitizerTargetProp = null;
+      this.digitizerHighlightBox.visible = false;
+      this.digitizerViewModel.visible = false;
+      for (const k of Object.keys(this.viewModels) as WeaponId[]) {
+        this.viewModels[k].visible = k === this.activeWeaponId;
+      }
+      this.showBanner('Digitizer Holstered');
+    }
+  }
+
+  public toggleDigitizerMenu(): void {
+    if (!this.digitizerEquipped) return;
+    this.digitizerMenuOpen = !this.digitizerMenuOpen;
+    if (this.digitizerMenuOpen) {
+      this.releasePointerLock();
+    } else if (this.inReserve && !this.menuOpen) {
+      this.requestPointerLock();
+    }
+  }
+
+  public closeDigitizerMenu(): void {
+    if (!this.digitizerMenuOpen) return;
+    this.digitizerMenuOpen = false;
+    if (this.inReserve && !this.menuOpen) {
+      this.requestPointerLock();
+    }
+  }
+
+  public deployStoredProp(id: string): void {
+    const prop = this.world.digitizableProps.find((p) => p.id === id);
+    if (!prop || !this.digitizerStoredIds.has(id)) return;
+    if (this.digitizerHeldProp) this.digitizerCancelHold();
+    this.digitizerStoredIds.delete(id);
+    prop.object.visible = true;
+    this.digitizerHeldProp = prop;
+    this.digitizerHeldYaw = prop.object.rotation.y;
+    this.digitizerHeldOrig = null;
+    this.parkDigitizerCollider(prop);
+    this.digitizerMenuOpen = false;
+    if (!this.isLocked && this.inReserve && !this.menuOpen) {
+      this.requestPointerLock();
+    }
+    this.showBanner(`Deploying ${prop.label} — [LMB] Place • [Q/E] Rotate • [R] Return`);
+  }
+
+  private digitizerCancelHold(): void {
+    const p = this.digitizerHeldProp;
+    if (!p) return;
+    if (this.digitizerHeldOrig) {
+      p.object.position.set(
+        this.digitizerHeldOrig.x,
+        this.digitizerHeldOrig.y,
+        this.digitizerHeldOrig.z
+      );
+      p.object.rotation.y = this.digitizerHeldOrig.yaw;
+      this.syncDigitizerCollider(p, p.object.position.x, p.object.position.z, p.object.rotation.y);
+      this.showBanner(`Cancelled moving ${p.label}`);
+    } else {
+      p.object.visible = false;
+      this.digitizerStoredIds.add(p.id);
+      this.parkDigitizerCollider(p);
+      this.showBanner(`${p.label} returned to Digital Inventory`);
+    }
+    this.digitizerHeldProp = null;
+    this.digitizerHeldOrig = null;
+  }
+
+  private digitizerGrabOrPlace(): void {
+    if (this.digitizerHeldProp) {
+      const p = this.digitizerHeldProp;
+      const distFromCamp = Math.hypot(p.object.position.x, p.object.position.z);
+      const maxR = p.maxRadius ?? 8.35;
+      if (distFromCamp > maxR) {
+        if (this.digitizerHeldOrig) {
+          p.object.position.set(
+            this.digitizerHeldOrig.x,
+            this.digitizerHeldOrig.y,
+            this.digitizerHeldOrig.z
+          );
+          p.object.rotation.y = this.digitizerHeldOrig.yaw;
+          this.syncDigitizerCollider(p, p.object.position.x, p.object.position.z, p.object.rotation.y);
+          this.showBanner(`Invalid spot — ${p.label} must stay inside the camp fence!`);
+        } else {
+          p.object.visible = false;
+          this.digitizerStoredIds.add(p.id);
+          this.parkDigitizerCollider(p);
+          this.showBanner(`Invalid spot — ${p.label} returned to Digital Inventory`);
+        }
+        this.digitizerHeldProp = null;
+        this.digitizerHeldOrig = null;
+        return;
+      }
+      p.object.rotation.y = this.digitizerHeldYaw;
+      this.syncDigitizerCollider(p, p.object.position.x, p.object.position.z, this.digitizerHeldYaw);
+      this.showBanner(`Placed ${p.label}`);
+      this.digitizerHeldProp = null;
+      this.digitizerHeldOrig = null;
+      return;
+    }
+    if (!this.digitizerTargetProp) {
+      this.showBanner('Aim closer at a camp prop to grab or store');
+      return;
+    }
+    const p = this.digitizerTargetProp;
+    this.digitizerHeldProp = p;
+    this.digitizerHeldYaw = p.object.rotation.y;
+    this.digitizerHeldOrig = {
+      x: p.object.position.x,
+      y: p.object.position.y,
+      z: p.object.position.z,
+      yaw: p.object.rotation.y,
+    };
+    this.parkDigitizerCollider(p);
+    this.showBanner(`Holding ${p.label} — [LMB/F] Place • [Q/E] Rotate • [R] Store`);
+  }
+
+  private digitizerStoreProp(): void {
+    const p = this.digitizerHeldProp || this.digitizerTargetProp;
+    if (!p) {
+      this.showBanner('No camp prop targeted to store');
+      return;
+    }
+    if (p.storeable === false) {
+      this.showBanner(`${p.label} cannot be stored in Digital Inventory`);
+      return;
+    }
+    p.object.visible = false;
+    this.digitizerStoredIds.add(p.id);
+    this.parkDigitizerCollider(p);
+    if (this.digitizerHeldProp === p) {
+      this.digitizerHeldProp = null;
+      this.digitizerHeldOrig = null;
+    }
+    if (this.digitizerTargetProp === p) this.digitizerTargetProp = null;
+    this.showBanner(`Digitized ${p.label} into Digital Inventory (${this.digitizerStoredIds.size})`);
+  }
+
+  private parkDigitizerCollider(prop: DigitizableProp): void {
+    if (prop.colliderType === 'box' && prop.boxCollider) {
+      prop.boxCollider.x = -99999;
+      prop.boxCollider.z = -99999;
+    } else if (prop.colliderType === 'circle' && prop.circleCollider) {
+      prop.circleCollider.x = -99999;
+      prop.circleCollider.z = -99999;
+    }
+  }
+
+  private syncDigitizerCollider(
+    prop: DigitizableProp,
+    localX: number,
+    localZ: number,
+    yaw: number
+  ): void {
+    const wx = OUTPOST_POS.x + localX;
+    const wz = OUTPOST_POS.z + localZ;
+    if (prop.colliderType === 'box' && prop.boxCollider) {
+      prop.boxCollider.x = wx;
+      prop.boxCollider.z = wz;
+      prop.boxCollider.yaw = yaw;
+    } else if (prop.colliderType === 'circle' && prop.circleCollider) {
+      prop.circleCollider.x = wx;
+      prop.circleCollider.z = wz;
+    }
+    if (prop.isChair) {
+      this.world.campChair.x = wx;
+      this.world.campChair.z = wz;
+      this.world.campChair.yaw = yaw;
+      this.world.campChair.standX = wx + Math.sin(yaw) * 0.85;
+      this.world.campChair.standZ = wz + Math.cos(yaw) * 0.85;
+    }
+    if (prop.isTent && prop.doorHalfW !== undefined && prop.doorZ !== undefined) {
+      const cosY = Math.cos(yaw);
+      const sinY = Math.sin(yaw);
+      this.world.tentDoorPos.x = wx + prop.doorZ * sinY;
+      this.world.tentDoorPos.z = wz + prop.doorZ * cosY;
+      // Update doorway arch support post circle colliders (indices 3 and 4)
+      const leftPost = this.world.campCircleColliders[3];
+      const rightPost = this.world.campCircleColliders[4];
+      if (leftPost) {
+        leftPost.x = wx - prop.doorHalfW * cosY + prop.doorZ * sinY;
+        leftPost.z = wz + prop.doorHalfW * sinY + prop.doorZ * cosY;
+      }
+      if (rightPost) {
+        rightPost.x = wx + prop.doorHalfW * cosY + prop.doorZ * sinY;
+        rightPost.z = wz - prop.doorHalfW * sinY + prop.doorZ * cosY;
+      }
+    }
+  }
+
+  private updateDigitizer(): void {
+    if (!this.digitizerEquipped) {
+      this.digitizerHighlightBox.visible = false;
+      this.digitizerTargetProp = null;
+      return;
+    }
+
+    // Subtle animated plasma induction coil pulse inside the Digitizer muzzle
+    const coilSpeed = this.digitizerHeldProp ? 7.5 : 2.6;
+    for (let i = 0; i < this.digitizerCoilRings.length; i++) {
+      const r = this.digitizerCoilRings[i];
+      const pulse = 1 + Math.sin(this.simTime * coilSpeed + i * 1.3) * (this.digitizerHeldProp ? 0.14 : 0.05);
+      r.scale.set(pulse, pulse, 1);
+    }
+
+    const fwd = new THREE.Vector3();
+    this.camera.getWorldDirection(fwd);
+    const outpostGroundY = getTerrainHeight(OUTPOST_POS.x, OUTPOST_POS.z);
+
+    if (this.digitizerHeldProp) {
+      const p = this.digitizerHeldProp;
+      const dist = p.isTent ? 5.2 : 3.8;
+      const wx = this.playerX + fwd.x * dist;
+      const wz = this.playerZ + fwd.z * dist;
+      const groundY = getTerrainHeight(wx, wz);
+      const lx = wx - OUTPOST_POS.x;
+      const lz = wz - OUTPOST_POS.z;
+      p.object.position.set(
+        lx,
+        groundY - outpostGroundY + p.baseY,
+        lz
+      );
+      p.object.rotation.y = this.digitizerHeldYaw;
+      this.digitizerPlacementValid = Math.hypot(lx, lz) <= (p.maxRadius ?? 8.35);
+      this.digitizerTargetProp = p;
+    } else {
+      this.digitizerPlacementValid = true;
+      let best: DigitizableProp | null = null;
+      let bestScore = -1;
+      const tmpPos = new THREE.Vector3();
+      for (const p of this.world.digitizableProps) {
+        if (this.digitizerStoredIds.has(p.id) || !p.object.visible) continue;
+        p.object.getWorldPosition(tmpPos);
+        tmpPos.y += 0.45;
+        const toObj = tmpPos.sub(this.camera.position);
+        const dist = toObj.length();
+        if (dist > 11.5 || dist < 0.3) continue;
+        toObj.divideScalar(dist);
+        const dot = fwd.dot(toObj);
+        if (dot > 0.91 && dot - dist * 0.008 > bestScore) {
+          bestScore = dot - dist * 0.008;
+          best = p;
+        }
+      }
+      this.digitizerTargetProp = best;
+    }
+
+    if (this.digitizerTargetProp) {
+      const box = new THREE.Box3().setFromObject(this.digitizerTargetProp.object);
+      const size = new THREE.Vector3();
+      const center = new THREE.Vector3();
+      box.getSize(size);
+      box.getCenter(center);
+      this.digitizerHighlightBox.position.copy(center);
+      this.digitizerHighlightBox.scale.set(
+        Math.max(0.25, size.x + 0.08),
+        Math.max(0.25, size.y + 0.08),
+        Math.max(0.25, size.z + 0.08)
+      );
+      this.digitizerHighlightMat.color.setHex(
+        this.digitizerHeldProp
+          ? this.digitizerPlacementValid
+            ? 0x34d399
+            : 0xfb7185
+          : 0x67e8f9
+      );
+      this.digitizerHighlightBox.visible = true;
+    } else {
+      this.digitizerHighlightBox.visible = false;
+    }
   }
 }

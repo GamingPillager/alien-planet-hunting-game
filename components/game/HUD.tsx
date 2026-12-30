@@ -18,6 +18,9 @@ interface HUDProps {
   hud: HUDState;
   crosshairStyle?: CrosshairStyle;
   scopeReticleStyle?: ScopeReticleStyle;
+  showFps?: boolean;
+  onDeployDigitizerItem?: (id: string) => void;
+  onCloseDigitizerMenu?: () => void;
 }
 
 function formatClock(hours: number): { clock: string; phase: string } {
@@ -107,6 +110,9 @@ export function HUD({
   hud,
   crosshairStyle = 'retro_cross',
   scopeReticleStyle = 'ballistic_grid',
+  showFps = false,
+  onDeployDigitizerItem,
+  onCloseDigitizerMenu,
 }: HUDProps) {
   const [isCompact, setIsCompact] = useState(false);
 
@@ -138,24 +144,112 @@ export function HUD({
           Rotate Landscape • Xbox Controller
         </div>
       </div>
-      {/* Optic / Binoculars Scope Overlay */}
-      {showScopeOverlay && weapon && (
+      {/* Optic Scope / Sci-Fi Binocular Recon HUD Overlay */}
+      {showScopeOverlay && weapon && weapon.id === 'binoculars' && (
+        <div
+          className="pointer-events-none fixed inset-0 flex items-center justify-center"
+          style={{
+            background:
+              'radial-gradient(ellipse 68% 58% at 50% 50%, transparent 56%, rgba(2,8,18,0.86) 86%, rgba(2,6,14,0.96) 100%)',
+          }}
+        >
+          {/* Wide Panoramic Sci-Fi Recon Frame (NO crosshair) */}
+          <div className="relative h-[74vmin] w-[88vmin] max-w-[92vw]">
+            {/* Scanlines inside visor */}
+            <div
+              className="absolute inset-0 rounded-[28px] opacity-25"
+              style={SCANLINE_STYLE}
+            />
+            {/* Outer glowing corner brackets */}
+            <CornerBrackets color="border-cyan-300/80" size="h-7 w-7" />
+
+            {/* Subtle left & right curved range arcs */}
+            <div className="absolute top-1/2 left-6 h-[56%] w-10 -translate-y-1/2 rounded-l-full border-l-2 border-cyan-400/45" />
+            <div className="absolute top-1/2 right-6 h-[56%] w-10 -translate-y-1/2 rounded-r-full border-r-2 border-cyan-400/45" />
+
+            {/* Left telemetry scale (Elevation / Opt Mode) */}
+            <div className="absolute top-1/2 left-10 hidden -translate-y-1/2 flex-col gap-3 font-mono text-[9px] text-cyan-300/70 sm:flex">
+              <span>+15</span>
+              <span className="h-px w-3 bg-cyan-400/50" />
+              <span>+05</span>
+              <span className="h-px w-5 bg-cyan-300/80" />
+              <span>00</span>
+              <span className="h-px w-5 bg-cyan-300/80" />
+              <span>-05</span>
+              <span className="h-px w-3 bg-cyan-400/50" />
+              <span>-15</span>
+            </div>
+
+            {/* Right telemetry scale (Signal / Weather) */}
+            <div className="absolute top-1/2 right-10 hidden -translate-y-1/2 flex-col items-end gap-2 font-mono text-[9px] uppercase text-cyan-300/75 sm:flex">
+              <span>OPTIC: SYNC</span>
+              <span className="text-emerald-300">
+                {hud.weather === 'heavy_rain'
+                  ? 'HVY RAIN'
+                  : hud.weather === 'rain'
+                    ? 'RAIN'
+                    : hud.weather}
+              </span>
+              <span className="text-sky-200">{hud.windSpeed.toFixed(1)} M/S</span>
+              <span className="mt-1 text-amber-200">
+                {hud.spotTarget ? 'LOCKED' : 'SCAN...'}
+              </span>
+            </div>
+
+            {/* Center open target framing brackets (clean open middle, zero crosshair) */}
+            <div className="absolute top-1/2 left-1/2 h-24 w-32 -translate-x-1/2 -translate-y-1/2">
+              <span
+                className={`absolute top-0 left-0 h-4 w-4 border-t-2 border-l-2 transition-colors ${
+                  hud.spotTarget ? 'border-emerald-300' : 'border-cyan-300/50'
+                }`}
+              />
+              <span
+                className={`absolute top-0 right-0 h-4 w-4 border-t-2 border-r-2 transition-colors ${
+                  hud.spotTarget ? 'border-emerald-300' : 'border-cyan-300/50'
+                }`}
+              />
+              <span
+                className={`absolute bottom-0 left-0 h-4 w-4 border-b-2 border-l-2 transition-colors ${
+                  hud.spotTarget ? 'border-emerald-300' : 'border-cyan-300/50'
+                }`}
+              />
+              <span
+                className={`absolute bottom-0 right-0 h-4 w-4 border-b-2 border-r-2 transition-colors ${
+                  hud.spotTarget ? 'border-emerald-300' : 'border-cyan-300/50'
+                }`}
+              />
+            </div>
+
+            {/* Top HUD Header */}
+            <div className="absolute top-3 left-1/2 -translate-x-1/2 flex items-center gap-3 border border-cyan-400/45 bg-[#040d18]/85 px-4 py-1 font-mono text-[10px] tracking-[0.2em] text-cyan-200">
+              <span>{compass.dir} {compass.deg}°</span>
+              <span className="text-cyan-400/35">|</span>
+              <span className="font-bold text-white">
+                {hud.scopeZoomHigh ? '16X' : '8X'} RECON
+              </span>
+              <span className="text-cyan-400/35">|</span>
+              <span className="text-cyan-300/75">[SCROLL]</span>
+            </div>
+
+            {/* Bottom Rangefinder Bar */}
+            <div className="absolute bottom-4 left-1/2 -translate-x-1/2 border border-cyan-400/35 bg-[#040d18]/82 px-3.5 py-0.5 font-mono text-[10px] uppercase tracking-[0.16em] text-cyan-200/90">
+              {hud.spotTarget
+                ? `RNG ${hud.spotTarget.distance}M // ${hud.spotTarget.speciesName}`
+                : 'RNG ---M // SCANNING BIO-SIGNATURES'}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showScopeOverlay && weapon && weapon.id !== 'binoculars' && (
         <div className="pointer-events-none fixed inset-0 flex items-center justify-center">
           <div className="relative h-[78vmin] w-[78vmin] rounded-full border-2 border-cyan-300/65 shadow-[0_0_0_9999px_rgba(2,6,14,0.9),inset_0_0_48px_rgba(34,211,238,0.16)]">
             <div className="absolute inset-4 rounded-full border border-cyan-400/25" />
-            {weapon.id === 'binoculars' && (
-              <>
-                <div className="absolute inset-10 rounded-full border border-dashed border-cyan-400/40" />
-                <div className="absolute inset-24 rounded-full border border-cyan-300/20" />
-              </>
-            )}
             <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-full">
               <ScopeReticleSvg styleId={scopeReticleStyle} />
             </div>
             <div className="absolute top-5 left-1/2 -translate-x-1/2 border border-cyan-400/40 bg-[#040d18]/85 px-3 py-0.5 font-mono text-[10px] tracking-[0.2em] text-cyan-200">
-              {weapon.id === 'binoculars'
-                ? '8X RECON RANGEFINDER'
-                : `${hud.scopeZoomLabel ?? `${hud.scopeZoomHigh ? '10X' : '6X'} BALLISTIC • [SCROLL]`} // ${weapon.caliberLabel.toUpperCase()}`}
+              {`${hud.scopeZoomLabel ?? `${hud.scopeZoomHigh ? '10X' : '6X'} BALLISTIC • [SCROLL]`} // ${weapon.caliberLabel.toUpperCase()}`}
             </div>
           </div>
         </div>
@@ -164,48 +258,81 @@ export function HUD({
       {/* Top Row: Unified Telemetry Strip | Compass | Tactical Radar */}
       <div className="flex items-start justify-between gap-2">
         {/* Top-Left: Unified Sci-Fi Chrono & Atmosphere Strip */}
-        {isCompact ? (
-          <div className="flex items-center gap-1.5 border border-cyan-400/30 bg-[#040d18]/78 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.06em] backdrop-blur-sm">
-            <span className="font-bold text-cyan-300">D{hud.dayCount}</span>
-            <span className="tabular-nums text-white">{clock}</span>
-            <span className="text-cyan-400/35">•</span>
-            <span className="text-emerald-300">
-              {hud.weather === 'heavy_rain'
-                ? 'HVY RAIN'
-                : hud.weather === 'rain'
-                  ? 'RAIN'
-                  : hud.weather}
-            </span>
-          </div>
-        ) : (
-          <div
-            className="relative flex flex-col border border-cyan-400/30 bg-[#040d18]/78 px-3 py-1.5 shadow-[0_0_20px_rgba(34,211,238,0.1)] backdrop-blur-sm"
-            style={SCANLINE_STYLE}
-          >
-            <CornerBrackets color="border-cyan-300/70" size="h-1.5 w-1.5" />
-            <div className="flex items-center gap-2 font-mono text-[11px] uppercase tracking-[0.1em]">
-              <span className="font-bold text-cyan-300">D{String(hud.dayCount).padStart(2, '0')}</span>
-              <span className="text-cyan-400/35">|</span>
-              <span className="text-xs font-bold tabular-nums text-white">{clock}</span>
-              <span className="border border-indigo-400/40 bg-indigo-950/70 px-1.5 py-px text-[9px] tracking-[0.14em] text-indigo-200">
-                {phase}
-              </span>
-            </div>
-            <div className="mt-1 flex items-center gap-2 border-t border-cyan-400/15 pt-1 font-mono text-[9.5px] uppercase tracking-[0.1em]">
+        <div className="flex flex-col items-start gap-1">
+          {isCompact ? (
+            <div className="flex items-center gap-1.5 border border-cyan-400/30 bg-[#040d18]/78 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.06em] backdrop-blur-sm">
+              <span className="font-bold text-cyan-300">D{hud.dayCount}</span>
+              <span className="tabular-nums text-white">{clock}</span>
+              <span className="text-cyan-400/35">•</span>
               <span className="text-emerald-300">
                 {hud.weather === 'heavy_rain'
-                  ? 'HEAVY RAIN'
+                  ? 'HVY RAIN'
                   : hud.weather === 'rain'
-                    ? 'LIGHT RAIN'
+                    ? 'RAIN'
                     : hud.weather}
               </span>
-              <span className="text-cyan-400/30">//</span>
-              <span className="tabular-nums text-sky-200/90">
-                WIND {hud.windSpeed.toFixed(1)} M/S • {windDeg}°
-              </span>
             </div>
-          </div>
-        )}
+          ) : (
+            <div
+              className="relative flex flex-col border border-cyan-400/30 bg-[#040d18]/78 px-3 py-1.5 shadow-[0_0_20px_rgba(34,211,238,0.1)] backdrop-blur-sm"
+              style={SCANLINE_STYLE}
+            >
+              <CornerBrackets color="border-cyan-300/70" size="h-1.5 w-1.5" />
+              <div className="flex items-center gap-2 font-mono text-[11px] uppercase tracking-[0.1em]">
+                <span className="font-bold text-cyan-300">D{String(hud.dayCount).padStart(2, '0')}</span>
+                <span className="text-cyan-400/35">|</span>
+                <span className="text-xs font-bold tabular-nums text-white">{clock}</span>
+                <span className="border border-indigo-400/40 bg-indigo-950/70 px-1.5 py-px text-[9px] tracking-[0.14em] text-indigo-200">
+                  {phase}
+                </span>
+              </div>
+              <div className="mt-1 flex items-center gap-2 border-t border-cyan-400/15 pt-1 font-mono text-[9.5px] uppercase tracking-[0.1em]">
+                <span className="text-emerald-300">
+                  {hud.weather === 'heavy_rain'
+                    ? 'HEAVY RAIN'
+                    : hud.weather === 'rain'
+                      ? 'LIGHT RAIN'
+                      : hud.weather}
+                </span>
+                <span className="text-cyan-400/30">//</span>
+                <span className="tabular-nums text-sky-200/90">
+                  WIND {hud.windSpeed.toFixed(1)} M/S • {windDeg}°
+                </span>
+              </div>
+            </div>
+          )}
+          {showFps && (
+            <div className="flex flex-col gap-0.5 border border-cyan-400/30 bg-[#040d18]/85 px-2.5 py-1 font-mono tabular-nums backdrop-blur-sm">
+              <div
+                className={`font-bold tracking-[0.12em] ${
+                  isCompact ? 'text-[9px]' : 'text-[10.5px]'
+                } ${
+                  (hud.fps ?? 0) >= 50
+                    ? 'text-emerald-300'
+                    : (hud.fps ?? 0) >= 30
+                      ? 'text-amber-300'
+                      : 'text-rose-400'
+                }`}
+              >
+                {hud.fps ?? 0} FPS
+              </div>
+              {hud.perfInfo && !isCompact && (
+                <div className="flex flex-col gap-px text-[8.5px] leading-tight text-cyan-200/80">
+                  <span>{hud.perfInfo.gpu}</span>
+                  <span>
+                    {hud.perfInfo.res} • {hud.perfInfo.drawCalls} calls •{' '}
+                    {Math.round(hud.perfInfo.triangles / 1000)}k tris
+                  </span>
+                  {hud.perfInfo.topOffender && (
+                    <span className="text-[7.5px] text-amber-200/80">
+                      {hud.perfInfo.topOffender}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
 
         {/* Top-Center: Minimal Heading Tape & Notification Banner */}
         <div className="flex flex-col items-center gap-1">
@@ -491,6 +618,15 @@ export function HUD({
           </div>
         )}
 
+        {!hud.isAiming && hud.bikePrompt && (
+          <div className="relative border border-emerald-400/65 bg-[#041410]/90 px-4 py-1.5 font-mono text-[11px] font-bold uppercase tracking-[0.08em] text-emerald-100 shadow-lg">
+            <CornerBrackets color="border-emerald-300" size="h-1.5 w-1.5" />
+            {hud.bikePrompt === 'mount'
+              ? '[E] Ride Hover Bike'
+              : 'Hover Bike — [E] Dismount'}
+          </div>
+        )}
+
         {!hud.isAiming && hud.chairPrompt && (
           <div className="relative border border-sky-400/60 bg-[#04101c]/90 px-4 py-1.5 font-mono text-[11px] font-bold uppercase tracking-[0.08em] text-sky-100 shadow-lg">
             <CornerBrackets color="border-sky-300" size="h-1.5 w-1.5" />
@@ -760,6 +896,144 @@ export function HUD({
           </div>
         </div>
       </div>
+      )}
+
+      {/* Digitizer subtle hotkey badge when near camp & not equipped */}
+      {hud.nearOutpost && !hud.digitizer?.equipped && !hud.isRidingBike && (
+        <div className="pointer-events-none fixed right-4 bottom-24 z-20 flex items-center gap-1.5 border border-cyan-400/35 bg-slate-950/75 px-2.5 py-1 text-[10px] font-bold tracking-wider text-cyan-200 uppercase backdrop-blur-sm">
+          <span className="border border-cyan-300/60 bg-cyan-500/20 px-1 py-0.5 text-[9px] text-cyan-100">J</span>
+          <span>Digitizer</span>
+        </div>
+      )}
+
+      {/* Active Digitizer Tool Bar */}
+      {hud.digitizer?.equipped && (
+        <div className="pointer-events-none fixed bottom-24 left-1/2 z-30 -translate-x-1/2">
+          <div className="relative border border-cyan-300/65 bg-slate-950/88 px-4 py-2 text-center shadow-[0_0_24px_rgba(34,211,238,0.22)] backdrop-blur-md">
+            <CornerBrackets color="border-cyan-300" />
+            <div className="mb-1 flex items-center justify-center gap-2 text-[10px] font-black tracking-[0.18em] text-cyan-300 uppercase">
+              <span>DIGITIZER</span>
+              <span className="text-slate-500">•</span>
+              <span className={hud.digitizer.holdingLabel ? 'text-amber-300' : hud.digitizer.targetLabel ? 'text-emerald-300' : 'text-slate-400'}>
+                {hud.digitizer.holdingLabel
+                  ? `HOLDING: ${hud.digitizer.holdingLabel}`
+                  : hud.digitizer.targetLabel
+                    ? `TARGET: ${hud.digitizer.targetLabel}`
+                    : 'AIM AT CAMP PROP'}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2 text-[9.5px] font-bold text-slate-200">
+              <span><kbd className="border border-cyan-400/50 bg-slate-900 px-1 text-cyan-200">LMB/F</kbd> {hud.digitizer.holdingLabel ? 'PLACE' : 'GRAB'}</span>
+              <span><kbd className="border border-cyan-400/50 bg-slate-900 px-1 text-cyan-200">Q/E</kbd> ROTATE</span>
+              <span><kbd className="border border-cyan-400/50 bg-slate-900 px-1 text-cyan-200">R</kbd> STORE</span>
+              <span><kbd className="border border-cyan-400/50 bg-slate-900 px-1 text-cyan-200">U</kbd> INVENTORY ({hud.digitizer.storedItems.length})</span>
+              {hud.digitizer.holdingLabel && (
+                <span><kbd className="border border-rose-400/50 bg-slate-900 px-1 text-rose-200">RMB</kbd> CANCEL</span>
+              )}
+              <span><kbd className="border border-slate-500/60 bg-slate-900 px-1 text-slate-300">J</kbd> HOLSTER</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Digitizer Digital Inventory Popup */}
+      {hud.digitizer?.equipped && hud.digitizer.menuOpen && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/45 backdrop-blur-[2px]">
+          <div className="relative w-full max-w-md border border-cyan-300/60 bg-slate-950/95 p-4 text-slate-100 shadow-[0_0_40px_rgba(34,211,238,0.2)]">
+            <CornerBrackets color="border-cyan-300" />
+            <div className="mb-3 flex items-center justify-between border-b border-cyan-400/25 pb-2">
+              <div>
+                <h3 className="text-sm font-black tracking-[0.18em] text-cyan-300 uppercase">Digital Inventory</h3>
+                <p className="text-[10px] text-slate-400">Select a stored camp prop to deploy (or press 1–9 while equipped)</p>
+              </div>
+              <button
+                type="button"
+                onClick={onCloseDigitizerMenu}
+                className="cursor-pointer border border-slate-600/70 bg-slate-900 px-2.5 py-1 text-[10px] font-bold text-slate-200 hover:border-cyan-400 hover:text-cyan-200"
+              >
+                CLOSE [U]
+              </button>
+            </div>
+            {hud.digitizer.storedItems.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-400">
+                No camp props digitized yet.<br />
+                Aim at any camp prop and press <span className="font-bold text-cyan-300">[R]</span> to store it.
+              </div>
+            ) : (
+              <div className="grid max-h-64 grid-cols-1 gap-2 overflow-y-auto pr-1">
+                {hud.digitizer.storedItems.map((item, idx) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onDeployDigitizerItem?.(item.id)}
+                    className="flex cursor-pointer items-center justify-between border border-cyan-400/30 bg-slate-900/80 px-3 py-2 text-left text-xs font-bold text-cyan-100 transition hover:border-cyan-300 hover:bg-cyan-950/60"
+                  >
+                    <span className="flex items-center gap-2">
+                      <span className="border border-cyan-400/50 bg-cyan-500/15 px-1.5 py-0.5 text-[10px] text-cyan-300">{idx + 1}</span>
+                      <span>{item.label}</span>
+                    </span>
+                    <span className="text-[10px] tracking-wider text-emerald-300 uppercase">Deploy →</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Controller Press-and-Hold Weapon Radial Wheel (D-Pad →) */}
+      {hud.radialWheel?.open && (
+        <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-slate-950/35 backdrop-blur-[2px]">
+          <div className="relative flex h-72 w-72 items-center justify-center rounded-full border border-cyan-400/50 bg-slate-950/80 shadow-[0_0_50px_rgba(34,211,238,0.28)]">
+            <div className="flex h-20 w-20 flex-col items-center justify-center rounded-full border border-cyan-300/60 bg-slate-900/90 text-center">
+              <span className="text-[9px] font-black tracking-[0.16em] text-cyan-300 uppercase">Wheel</span>
+              <span className="mt-0.5 text-[8.5px] font-bold text-slate-300">
+                {hud.radialWheel.selectedSlot !== null
+                  ? (() => {
+                      const it = hud.toolbarSlots[hud.radialWheel.selectedSlot];
+                      return it ? TOOLBAR_ITEM_META[it].shortLabel : 'Empty';
+                    })()
+                  : 'Aim Stick'}
+              </span>
+            </div>
+            {hud.toolbarSlots.map((itemId, idx) => {
+              const total = hud.toolbarSlots.length;
+              const ang = (idx / total) * Math.PI * 2 - Math.PI / 2;
+              const radius = 104;
+              const x = Math.cos(ang) * radius;
+              const y = Math.sin(ang) * radius;
+              const isSelected = hud.radialWheel?.selectedSlot === idx;
+              const label = itemId ? TOOLBAR_ITEM_META[itemId].shortLabel : '—';
+              const available =
+                !itemId
+                  ? false
+                  : TOOLBAR_ITEM_META[itemId].kind === 'weapon'
+                    ? hud.ownedWeapons.includes(itemId as WeaponId)
+                    : itemId === 'tree_stand'
+                      ? (hud.ownedEquipment.tree_stand || 0) > 0
+                      : itemId === 'ghillie_cloak'
+                        ? (hud.ownedEquipment.ghillie_cloak || 0) > 0
+                        : (hud.ammoReserve[itemId as AmmoTypeId] || 0) > 0;
+
+              return (
+                <div
+                  key={idx}
+                  style={{ transform: `translate(${x}px, ${y}px)` }}
+                  className={`absolute flex h-12 w-14 flex-col items-center justify-center rounded-lg border text-center leading-tight transition-transform ${
+                    isSelected
+                      ? 'scale-110 border-cyan-200 bg-cyan-400 text-slate-950 shadow-[0_0_18px_rgba(34,211,238,0.65)]'
+                      : available
+                        ? 'border-cyan-400/35 bg-slate-900/90 text-cyan-100'
+                        : 'border-slate-700/60 bg-slate-950/75 text-slate-500'
+                  }`}
+                >
+                  <span className="text-[8px] font-bold opacity-75">{idx + 1}</span>
+                  <span className="truncate px-1 text-[9px] font-extrabold uppercase">{label}</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
       )}
     </div>
   );

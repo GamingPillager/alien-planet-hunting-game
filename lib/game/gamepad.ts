@@ -22,7 +22,10 @@ export type GamepadAction =
   | 'inventory'
   | 'map'
   | 'rest'
-  | 'pause';
+  | 'pause'
+  | 'digitizer'
+  | 'bikeMapZoomIn'
+  | 'bikeMapZoomOut';
 
 export type GamepadBindings = Record<GamepadAction, number>;
 
@@ -39,13 +42,16 @@ export const DEFAULT_GAMEPAD_BINDINGS: GamepadBindings = {
   prone: 11, // RS Click
   packStand: 12, // D-Pad Up
   rest: 13, // D-Pad Down
-  prevSlot: 14, // D-Pad Left
+  prevSlot: -1, // Freed so D-Pad Left toggles Digitizer by default
   nextSlot: 15, // D-Pad Right
   inventory: 8, // View / Back
   pause: 9, // Menu / Start
   map: 8, // Shares View (can be remapped separately)
   reload: 2, // X (press while not interacting, or remap)
   holster: 3, // Y (remap as desired)
+  digitizer: 14, // D-Pad Left
+  bikeMapZoomIn: 4, // LB while riding bike
+  bikeMapZoomOut: 5, // RB while riding bike
 };
 
 // Clean non-conflicting default bindings for gameplay out of the box
@@ -62,13 +68,16 @@ export const CLEAN_DEFAULT_GAMEPAD_BINDINGS: GamepadBindings = {
   prone: 11, // RS Click
   swapAmmo: 12, // D-Pad Up
   packStand: 13, // D-Pad Down
-  prevSlot: 14, // D-Pad Left
+  prevSlot: -1, // Freed so D-Pad Left toggles Digitizer by default
   nextSlot: 15, // D-Pad Right
   inventory: 8, // View / Back
   pause: 9, // Menu / Start
   map: -1, // Unbound by default (accessible via [View] Inventory & Map tab, or remap)
   holster: -1, // Unbound by default (remap as desired)
   rest: -1, // Unbound by default (remap as desired)
+  digitizer: 14, // D-Pad Left
+  bikeMapZoomIn: 4, // LB while riding bike
+  bikeMapZoomOut: 5, // RB while riding bike
 };
 
 export const XBOX_BUTTON_LABELS: Record<number, string> = {
@@ -97,7 +106,7 @@ export function formatXboxButton(index: number): string {
 }
 
 export const GAMEPAD_ACTION_CATEGORIES: {
-  id: 'combat' | 'movement' | 'menus';
+  id: 'combat' | 'movement' | 'tools' | 'menus';
   title: string;
   accent: string;
   actions: { id: GamepadAction; label: string }[];
@@ -114,7 +123,7 @@ export const GAMEPAD_ACTION_CATEGORIES: {
       { id: 'binoculars', label: 'Quick Binoculars' },
       { id: 'holster', label: 'Holster Weapon' },
       { id: 'prevSlot', label: 'Previous Slot' },
-      { id: 'nextSlot', label: 'Next Slot' },
+      { id: 'nextSlot', label: 'Weapon Wheel (Hold D-Pad →)' },
     ],
   },
   {
@@ -126,9 +135,19 @@ export const GAMEPAD_ACTION_CATEGORIES: {
       { id: 'sprint', label: 'Sprint' },
       { id: 'crouch', label: 'Toggle Crouch' },
       { id: 'prone', label: 'Toggle Prone' },
-      { id: 'interact', label: 'Interact / Harvest / Stand' },
+      { id: 'interact', label: 'Interact / Harvest / Stand / Bike' },
       { id: 'pinTrack', label: 'Pin Focused Trail' },
       { id: 'packStand', label: 'Pack Nearby Stand' },
+    ],
+  },
+  {
+    id: 'tools',
+    title: 'Hover Bike & Digitizer',
+    accent: 'text-sky-300',
+    actions: [
+      { id: 'bikeMapZoomIn', label: 'Hover Bike: Map Zoom In (LB)' },
+      { id: 'bikeMapZoomOut', label: 'Hover Bike: Map Zoom Out (RB)' },
+      { id: 'digitizer', label: 'Equip / Holster Digitizer (D-Pad ←)' },
     ],
   },
   {

@@ -1,16 +1,21 @@
 'use client';
 
 import React, { useState } from 'react';
-import { SPECIES_CONFIGS } from '@/lib/game/config';
+import { SPECIES_CONFIGS, WEAPON_DEFS } from '@/lib/game/config';
+import { formatDistance, formatDistancePrecise, formatMuzzleVelocity } from '@/lib/game/units';
 import {
+  HunterStats,
+  MeasurementSystem,
   ORGAN_DISPLAY_NAMES,
   SpeciesId,
   VitalOrgan,
+  WeaponId,
 } from '@/lib/game/types';
 import { HarvestXray3D } from './HarvestXray3D';
 
 const ALL_SPECIES: SpeciesId[] = [
   'voidhare',
+  'veilwing',
   'gloomboar',
   'sporewalker',
   'rimeprowler',
@@ -237,18 +242,178 @@ export function AnatomyDiagramSvg({
 
 export function AnimalGlossary({
   discoveredSpecies,
+  hunterStats,
+  measurementSystem = 'metric',
 }: {
   discoveredSpecies: SpeciesId[];
+  hunterStats?: HunterStats;
+  measurementSystem?: MeasurementSystem;
 }) {
   const discoveredSet = new Set(discoveredSpecies);
   const firstUnlocked = ALL_SPECIES.find((id) => discoveredSet.has(id)) ?? ALL_SPECIES[0];
   const [selectedId, setSelectedId] = useState<SpeciesId>(firstUnlocked);
+  const [glossaryTab, setGlossaryTab] = useState<'codex' | 'stats'>('codex');
 
   const isUnlocked = discoveredSet.has(selectedId);
   const cfg = SPECIES_CONFIGS[selectedId];
 
+  const distM = hunterStats?.distanceTraveled ?? 0;
+  const distDisplay = formatDistance(distM, measurementSystem);
+  const weaponIds = (Object.keys(WEAPON_DEFS) as WeaponId[]).filter(
+    (w) => w !== 'binoculars'
+  );
+
   return (
-    <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+    <div className="space-y-4">
+      <div className="flex items-center gap-2 border-b border-cyan-400/20 pb-3">
+        <button
+          type="button"
+          onClick={() => setGlossaryTab('codex')}
+          className={`rounded-lg border px-4 py-1.5 text-xs font-extrabold uppercase tracking-wider transition ${
+            glossaryTab === 'codex'
+              ? 'border-cyan-300 bg-cyan-500/25 text-white shadow-[0_0_12px_rgba(34,211,238,0.25)]'
+              : 'border-slate-700 bg-slate-900/60 text-slate-400 hover:border-slate-500 hover:text-slate-200'
+          }`}
+        >
+          Field Codex ({discoveredSpecies.length}/{ALL_SPECIES.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setGlossaryTab('stats')}
+          className={`rounded-lg border px-4 py-1.5 text-xs font-extrabold uppercase tracking-wider transition ${
+            glossaryTab === 'stats'
+              ? 'border-amber-300 bg-amber-500/25 text-amber-100 shadow-[0_0_12px_rgba(251,191,36,0.22)]'
+              : 'border-slate-700 bg-slate-900/60 text-slate-400 hover:border-slate-500 hover:text-slate-200'
+          }`}
+        >
+          Hunter Records &amp; Stats
+        </button>
+      </div>
+
+      {glossaryTab === 'stats' ? (
+        <div className="space-y-4">
+          {/* Distance Traveled Hero Card */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="rounded-xl border border-cyan-400/40 bg-slate-950/75 p-4">
+              <div className="text-[10px] font-bold uppercase tracking-widest text-cyan-300">
+                Distance Traveled
+              </div>
+              <div className="mt-1 font-mono text-2xl font-black text-white">
+                {distDisplay}
+              </div>
+              <div className="mt-0.5 text-[10px] text-slate-400">
+                On foot, swimming &amp; hover bike
+              </div>
+            </div>
+            <div className="rounded-xl border border-amber-400/40 bg-slate-950/75 p-4">
+              <div className="text-[10px] font-bold uppercase tracking-widest text-amber-300">
+                Total Harvests
+              </div>
+              <div className="mt-1 font-mono text-2xl font-black text-white">
+                {ALL_SPECIES.reduce((acc, sid) => {
+                  const c = hunterStats?.harvestsBySpecies[sid];
+                  return acc + (c ? c.bronze + c.silver + c.gold : 0);
+                }, 0)}
+              </div>
+              <div className="mt-0.5 text-[10px] text-slate-400">
+                Across all 5 native species
+              </div>
+            </div>
+            <div className="rounded-xl border border-emerald-400/40 bg-slate-950/75 p-4">
+              <div className="text-[10px] font-bold uppercase tracking-widest text-emerald-300">
+                Furthest Confirmed Hit
+              </div>
+              <div className="mt-1 font-mono text-2xl font-black text-white">
+                {(() => {
+                  const best = Math.max(
+                    0,
+                    ...weaponIds.map((w) => hunterStats?.furthestHitByWeapon[w] ?? 0)
+                  );
+                  return best > 0 ? formatDistance(best, measurementSystem) : '—';
+                })()}
+              </div>
+              <div className="mt-0.5 text-[10px] text-slate-400">
+                Best single-shot animal hit
+              </div>
+            </div>
+          </div>
+
+          {/* Per-Species Trophy Breakdown */}
+          <div className="rounded-xl border border-slate-700/80 bg-slate-950/75 p-4">
+            <h3 className="mb-3 font-mono text-xs font-extrabold uppercase tracking-wider text-cyan-300">
+              Harvests by Species &amp; Trophy Medal
+            </h3>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              {ALL_SPECIES.map((sid) => {
+                const s = SPECIES_CONFIGS[sid];
+                const counts = hunterStats?.harvestsBySpecies[sid] ?? {
+                  bronze: 0,
+                  silver: 0,
+                  gold: 0,
+                };
+                const total = counts.bronze + counts.silver + counts.gold;
+                return (
+                  <div
+                    key={sid}
+                    className="rounded-lg border border-slate-700/70 bg-slate-900/70 p-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-white">{s.name}</span>
+                      <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] font-bold text-cyan-200">
+                        {total} Total
+                      </span>
+                    </div>
+                    <div className="mt-2.5 grid grid-cols-3 gap-1.5 text-center font-mono text-[10px]">
+                      <div className="rounded border border-amber-700/60 bg-amber-950/40 py-1 text-amber-400">
+                        <div className="text-[8.5px] uppercase opacity-80">Bronze</div>
+                        <div className="text-xs font-black">{counts.bronze}</div>
+                      </div>
+                      <div className="rounded border border-slate-400/50 bg-slate-800/60 py-1 text-slate-200">
+                        <div className="text-[8.5px] uppercase opacity-80">Silver</div>
+                        <div className="text-xs font-black">{counts.silver}</div>
+                      </div>
+                      <div className="rounded border border-yellow-400/60 bg-yellow-950/40 py-1 text-yellow-300">
+                        <div className="text-[8.5px] uppercase opacity-80">Gold</div>
+                        <div className="text-xs font-black">{counts.gold}</div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Furthest Confirmed Hit Per Weapon */}
+          <div className="rounded-xl border border-slate-700/80 bg-slate-950/75 p-4">
+            <h3 className="mb-3 font-mono text-xs font-extrabold uppercase tracking-wider text-amber-300">
+              Furthest Confirmed Animal Hit by Weapon
+            </h3>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {weaponIds.map((wid) => {
+                const w = WEAPON_DEFS[wid];
+                const best = hunterStats?.furthestHitByWeapon[wid] ?? 0;
+                return (
+                  <div
+                    key={wid}
+                    className="flex items-center justify-between rounded-lg border border-slate-700/70 bg-slate-900/70 px-3.5 py-2.5"
+                  >
+                    <div>
+                      <div className="text-xs font-bold text-white">{w.name}</div>
+                      <div className="text-[10px] uppercase text-slate-400">
+                        {w.category} • {formatMuzzleVelocity(w.muzzleVelocity, measurementSystem)}
+                      </div>
+                    </div>
+                    <div className={`font-mono text-sm font-black ${best > 0 ? 'text-emerald-300' : 'text-slate-500'}`}>
+                      {best > 0 ? formatDistancePrecise(best, measurementSystem) : 'No Hits'}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
       {/* Species List */}
       <div className="space-y-2">
         <div className="mb-2 flex items-center justify-between text-xs">
@@ -413,6 +578,8 @@ export function AnimalGlossary({
           </div>
         )}
       </div>
+        </div>
+      )}
     </div>
   );
 }

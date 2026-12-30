@@ -20,6 +20,7 @@ import {
   WeaponId,
 } from '@/lib/game/types';
 import { AnimalGlossary } from './AnimalGlossary';
+import { SaveCodeModal } from './SaveCodeModal';
 import {
   HarvestModal,
   InventoryModal,
@@ -31,7 +32,7 @@ import {
 import { HUD } from './HUD';
 import { WorldMap } from './WorldMap';
 
-type MenuTab = 'maps' | 'glossary' | 'shop' | 'perks' | 'inventory' | 'settings' | 'exit';
+type MenuTab = 'maps' | 'glossary' | 'shop' | 'perks' | 'inventory' | 'settings' | 'howto' | 'exit';
 
 function MenuTabIcon({ id }: { id: MenuTab }) {
   if (id === 'glossary') {
@@ -82,6 +83,15 @@ function MenuTabIcon({ id }: { id: MenuTab }) {
       <svg viewBox="0 0 20 20" className="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.6">
         <circle cx="10" cy="10" r="2.7" />
         <path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4" />
+      </svg>
+    );
+  }
+  if (id === 'howto') {
+    return (
+      <svg viewBox="0 0 20 20" className="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.6">
+        <circle cx="10" cy="10" r="7.2" />
+        <path d="M7.8 7.6a2.3 2.3 0 0 1 4.4.8c0 1.4-2.2 1.8-2.2 3.2" />
+        <circle cx="10" cy="14.2" r="0.7" fill="currentColor" />
       </svg>
     );
   }
@@ -205,6 +215,7 @@ export function HuntingGame() {
     gamepadSensitivity: 1.0,
     crosshairStyle: 'retro_cross',
     scopeReticleStyle: 'ballistic_grid',
+    measurementSystem: 'metric',
     audio: { ...DEFAULT_AUDIO_SETTINGS },
     keybindings: { ...DEFAULT_KEYBINDINGS },
     gamepadBindings: { ...CLEAN_DEFAULT_GAMEPAD_BINDINGS },
@@ -213,6 +224,10 @@ export function HuntingGame() {
   const [saveSummary, setSaveSummary] = useState<SaveSummary | null>(null);
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
   const [confirmResetSave, setConfirmResetSave] = useState(false);
+  const [saveCodeModal, setSaveCodeModal] = useState<{ open: boolean; tab: 'export' | 'import' }>({
+    open: false,
+    tab: 'export',
+  });
 
   useEffect(() => {
     if (exitedGame) return;
@@ -471,6 +486,7 @@ export function HuntingGame() {
         ]
       : []),
     { id: 'settings', label: 'Settings' },
+    { id: 'howto', label: 'How to Play' },
     { id: 'exit', label: 'Exit Game' },
   ];
 
@@ -488,6 +504,9 @@ export function HuntingGame() {
           hud={hud}
           crosshairStyle={settings.crosshairStyle}
           scopeReticleStyle={settings.scopeReticleStyle}
+          showFps={settings.showFps}
+          onDeployDigitizerItem={(id) => engineRef.current?.deployStoredProp(id)}
+          onCloseDigitizerMenu={() => engineRef.current?.closeDigitizerMenu()}
         />
       )}
 
@@ -531,6 +550,12 @@ export function HuntingGame() {
                 Load Save
               </button>
             </div>
+            <button
+              onClick={() => setSaveCodeModal({ open: true, tab: 'export' })}
+              className="rounded-lg border border-cyan-400/55 bg-cyan-950/45 px-4 py-1.5 text-left text-xs font-semibold text-cyan-100 transition hover:bg-cyan-900/65"
+            >
+              Save Code (Sync / Transfer)
+            </button>
             <button
               onClick={() => {
                 setEscPaused(false);
@@ -707,8 +732,8 @@ export function HuntingGame() {
                 <WorldMap
                   hud={hud}
                   gamepadBindings={settings.gamepadBindings}
-                  onFastTravelCamp={() => {
-                    engineRef.current?.fastTravelToCamp();
+                  onFastTravelCamp={(campId?: string) => {
+                    engineRef.current?.fastTravelToCamp(campId);
                     enterOrResumeMap();
                   }}
                 />
@@ -742,6 +767,9 @@ export function HuntingGame() {
               <div className="flex flex-wrap items-center gap-2.5">
                 {hud && (
                   <>
+                    <span className="rounded-full border border-cyan-400/65 bg-cyan-950/40 px-4 py-1 text-xs font-bold text-cyan-200 shadow-[0_0_14px_rgba(34,211,238,0.16)]">
+                      Lv. {hud.level ?? 1} / 50{(hud.level ?? 1) >= 50 ? ' MAX' : ''}
+                    </span>
                     <span className="rounded-full border border-amber-400/75 bg-amber-950/35 px-4 py-1 text-xs font-bold text-amber-200 shadow-[0_0_14px_rgba(251,191,36,0.18)]">
                       {hud.credits} ₡
                     </span>
@@ -926,6 +954,12 @@ export function HuntingGame() {
                         Load Save
                       </button>
                       <button
+                        onClick={() => setSaveCodeModal({ open: true, tab: saveSummary ? 'export' : 'import' })}
+                        className="rounded-lg border border-cyan-400/65 bg-cyan-950/50 px-3.5 py-2 text-xs font-bold text-cyan-100 transition hover:bg-cyan-800/60"
+                      >
+                        Save Code
+                      </button>
+                      <button
                         onClick={handleResetSave}
                         onMouseLeave={() => setConfirmResetSave(false)}
                         className={`rounded-lg border px-3.5 py-2 text-xs font-bold transition ${
@@ -942,7 +976,11 @@ export function HuntingGame() {
               )}
 
               {currentTab === 'glossary' && (
-                <AnimalGlossary discoveredSpecies={hud?.discoveredSpecies ?? []} />
+                <AnimalGlossary
+                  discoveredSpecies={hud?.discoveredSpecies ?? []}
+                  hunterStats={hud?.hunterStats}
+                  measurementSystem={settings.measurementSystem ?? 'metric'}
+                />
               )}
 
               {currentTab === 'shop' && hud && (
@@ -1019,6 +1057,139 @@ export function HuntingGame() {
                 />
               )}
 
+              {currentTab === 'howto' && (
+                <div className="space-y-5 text-slate-200">
+                  <div className="rounded-xl border border-cyan-400/35 bg-gradient-to-r from-cyan-950/50 via-slate-950/70 to-indigo-950/40 p-5">
+                    <h2 className="text-lg font-black uppercase tracking-wider text-cyan-200">
+                      Field Guide — How to Play Xeno Safari
+                    </h2>
+                    <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
+                      Welcome to <strong className="text-white">Luminous Canopy Valley</strong>, a bioluminescent alien hunting reserve.
+                      Explore the reserve, track 5 native species, land clean ethical shots on vital organs, discover all 6 hidden field camps,
+                      customize your Base Outpost with the <strong className="text-cyan-300">Digitizer</strong>, and ride the <strong className="text-cyan-300">Hover Bike</strong> across the terrain.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                    {/* Hunting, Weapons & Ballistics */}
+                    <div className="rounded-xl border border-amber-400/30 bg-slate-950/70 p-4 space-y-2.5">
+                      <h3 className="text-sm font-extrabold uppercase tracking-wider text-amber-300">
+                        Weapons, Optics &amp; Ballistics
+                      </h3>
+                      <ul className="space-y-1.5 text-xs leading-relaxed text-slate-300">
+                        <li><strong className="text-white">Firearms &amp; Bow:</strong> Viper-7 Bolt Rifle (864 m/s), Thumper Carbine (562 m/s), Obsidian Magnum (389 m/s), and Solstice Compound Bow (120 m/s). Every weapon has caliber-scaled recoil and realistic bullet drop.</li>
+                        <li><strong className="text-white">Scopes &amp; Sights:</strong> Variable scopes zoom with the <kbd className="rounded bg-slate-800 px-1 text-cyan-200">Mouse Wheel</kbd> (6x–10x, 12x–16x rifles, 4x sidearm, and attachable 3x/4x/5x/Pro bow sights).</li>
+                        <li><strong className="text-white">Recon Binoculars (V):</strong> Sci-Fi HUD visor with dual <strong>8X / 16X</strong> zoom for scouting fauna before engaging.</li>
+                        <li><strong className="text-white">Ammo Equipping:</strong> Open Inventory (<kbd className="rounded bg-slate-800 px-1 text-cyan-200">Tab</kbd>) and drag ammo directly over an equipped weapon slot, or press <kbd className="rounded bg-slate-800 px-1 text-cyan-200">Q</kbd> to cycle ammo types.</li>
+                        <li><strong className="text-white">3D X-Ray Harvest:</strong> Every wound and full-body penetration trajectory is shown in 3D on the Harvest screen (Brain, Heart, Lungs, Stomach, Intestines, Spine).</li>
+                      </ul>
+                    </div>
+
+                    {/* Fauna, Tracking & Stealth */}
+                    <div className="rounded-xl border border-emerald-400/30 bg-slate-950/70 p-4 space-y-2.5">
+                      <h3 className="text-sm font-extrabold uppercase tracking-wider text-emerald-300">
+                        Tracking, Stealth &amp; Need Zones
+                      </h3>
+                      <ul className="space-y-1.5 text-xs leading-relaxed text-slate-300">
+                        <li><strong className="text-white">Alien Fauna:</strong> Up to 56 active animals across 5 species — Void-Hare, Gloom-Boar, Rime-Prowler, Mire-Drake, and Canopy Spore-Walker. Wounded or spooked animals sprint and flee.</li>
+                        <li><strong className="text-white">Trails &amp; Zones:</strong> Follow footprints, scat, and blood trails. Press <kbd className="rounded bg-slate-800 px-1 text-cyan-200">F</kbd> to pin a trail and discover Feed, Drink, and Sleep Need Zones.</li>
+                        <li><strong className="text-white">Stances &amp; Cover:</strong> Toggle Crouch (<kbd className="rounded bg-slate-800 px-1 text-cyan-200">C</kbd>) or Prone (<kbd className="rounded bg-slate-800 px-1 text-cyan-200">Z</kbd>) to cut noise and optic sway. Watch the wind indicator so animals don&apos;t catch your scent.</li>
+                        <li><strong className="text-white">Ghillie Cloak (Clothing):</strong> Toggle stealth clothing on/off directly inside your Inventory (only 1 clothing item active at a time).</li>
+                        <li><strong className="text-white">Portable Tree Stands:</strong> Buy in the Shop, attach to giant mushroom tree trunks, climb with <kbd className="rounded bg-slate-800 px-1 text-cyan-200">E</kbd>, drop down with <kbd className="rounded bg-slate-800 px-1 text-cyan-200">Space</kbd>, and pack with <kbd className="rounded bg-slate-800 px-1 text-cyan-200">G</kbd>.</li>
+                      </ul>
+                    </div>
+
+                    {/* Hover Bike */}
+                    <div className="rounded-xl border border-sky-400/30 bg-slate-950/70 p-4 space-y-2.5">
+                      <h3 className="text-sm font-extrabold uppercase tracking-wider text-sky-300">
+                        Tactical Hover Bike
+                      </h3>
+                      <ul className="space-y-1.5 text-xs leading-relaxed text-slate-300">
+                        <li><strong className="text-white">Speed:</strong> Cruises at <strong>23 m/s</strong> (~2.5× sprint speed) to reach distant hunting grounds and discover new camps quickly.</li>
+                        <li><strong className="text-white">Mount / Dismount:</strong> Look at the hover bike and press <kbd className="rounded bg-slate-800 px-1 text-cyan-200">E</kbd> (Xbox <kbd className="rounded bg-slate-800 px-1 text-cyan-200">X</kbd>).</li>
+                        <li><strong className="text-white">Live Handlebar Radar Map:</strong> High-detail 512×256 top-down terrain map with contours, shoreline, tent pins, and North compass orbiting the rim.</li>
+                        <li><strong className="text-white">Map Zoom:</strong> Press <kbd className="rounded bg-slate-800 px-1 text-cyan-200">+</kbd> / <kbd className="rounded bg-slate-800 px-1 text-cyan-200">-</kbd> (Xbox <kbd className="rounded bg-slate-800 px-1 text-cyan-200">LB</kbd> / <kbd className="rounded bg-slate-800 px-1 text-cyan-200">RB</kbd>) to zoom across 7 range levels from 60m to 900m.</li>
+                        <li><strong className="text-white">Digital Dash:</strong> Live <strong className="text-cyan-200">KM/H</strong> speedometer and throttle bar sit right below the map screen.</li>
+                      </ul>
+                    </div>
+
+                    {/* Digitizer Tool */}
+                    <div className="rounded-xl border border-cyan-400/35 bg-slate-950/70 p-4 space-y-2.5">
+                      <h3 className="text-sm font-extrabold uppercase tracking-wider text-cyan-300">
+                        The Digitizer Tool (Camp Builder)
+                      </h3>
+                      <ul className="space-y-1.5 text-xs leading-relaxed text-slate-300">
+                        <li><strong className="text-white">Equip / Holster:</strong> Press <kbd className="rounded bg-slate-800 px-1 text-cyan-200">J</kbd> (remappable in Settings). Aims a 4-prong cyan gravity emitter at camp props.</li>
+                        <li><strong className="text-white">Grab &amp; Place:</strong> Aim at any camp object and press <kbd className="rounded bg-slate-800 px-1 text-cyan-200">LMB</kbd> or <kbd className="rounded bg-slate-800 px-1 text-cyan-200">F</kbd>. Press again to drop at terrain height.</li>
+                        <li><strong className="text-white">Rotate:</strong> Press <kbd className="rounded bg-slate-800 px-1 text-cyan-200">Q</kbd> / <kbd className="rounded bg-slate-800 px-1 text-cyan-200">E</kbd> while holding a prop to rotate in 15° steps.</li>
+                        <li><strong className="text-white">Digital Inventory:</strong> Press <kbd className="rounded bg-slate-800 px-1 text-cyan-200">R</kbd> to store a targeted/held prop inside the tool. Press <kbd className="rounded bg-slate-800 px-1 text-cyan-200">U</kbd> to open the Digital Inventory (or <kbd className="rounded bg-slate-800 px-1 text-cyan-200">1–9</kbd> to quick-deploy).</li>
+                        <li><strong className="text-white">Fence &amp; Tent Rules:</strong> All props must be placed <strong>inside the perimeter fence</strong> (emerald outline = valid, coral red = invalid &amp; snaps back). The <strong>Outpost Tent</strong> can be moved but <strong>cannot be stored</strong>.</li>
+                      </ul>
+                    </div>
+                  </div>
+
+                  {/* Interactable Objects & Camps */}
+                  <div className="rounded-xl border border-indigo-400/30 bg-slate-950/70 p-4">
+                    <h3 className="mb-3 text-sm font-extrabold uppercase tracking-wider text-indigo-300">
+                      Outpost Camps &amp; Interactable Objects
+                    </h3>
+                    <div className="grid grid-cols-1 gap-2.5 text-xs sm:grid-cols-2 lg:grid-cols-3">
+                      <div className="rounded-lg border border-slate-700/70 bg-slate-900/60 p-3">
+                        <div className="font-bold text-cyan-200">Outpost Tent &amp; Door Flap</div>
+                        <p className="mt-1 text-slate-400">Open/close the roll-up doorway with <kbd className="rounded bg-slate-800 px-1 text-slate-200">E</kbd>. Movable with the Digitizer (non-storable).</p>
+                      </div>
+                      <div className="rounded-lg border border-slate-700/70 bg-slate-900/60 p-3">
+                        <div className="font-bold text-cyan-200">Tactical Camp Cot</div>
+                        <p className="mt-1 text-slate-400">Carbon-rail folding bed inside the tent. Movable &amp; storable via the Digitizer.</p>
+                      </div>
+                      <div className="rounded-lg border border-slate-700/70 bg-slate-900/60 p-3">
+                        <div className="font-bold text-cyan-200">Field Desk &amp; Lava Lamp</div>
+                        <p className="mt-1 text-slate-400">Folding desk with live telemetry screen and a functional animated cyan-violet metaball lava lamp.</p>
+                      </div>
+                      <div className="rounded-lg border border-slate-700/70 bg-slate-900/60 p-3">
+                        <div className="font-bold text-cyan-200">Campfire &amp; Rest Menu</div>
+                        <p className="mt-1 text-slate-400">Press <kbd className="rounded bg-slate-800 px-1 text-slate-200">R</kbd> near camp to advance time of day and restock.</p>
+                      </div>
+                      <div className="rounded-lg border border-slate-700/70 bg-slate-900/60 p-3">
+                        <div className="font-bold text-cyan-200">Camp Chair &amp; Cooler</div>
+                        <p className="mt-1 text-slate-400">Look at the tactical camp chair and press <kbd className="rounded bg-slate-800 px-1 text-slate-200">E</kbd> to sit down or stand back up.</p>
+                      </div>
+                      <div className="rounded-lg border border-slate-700/70 bg-slate-900/60 p-3">
+                        <div className="font-bold text-cyan-200">Weapon Rack &amp; Supply Crates</div>
+                        <p className="mt-1 text-slate-400">Armory display rack with rifles/pistols/cases and armored military crates. All rearrangeable with the Digitizer.</p>
+                      </div>
+                      <div className="rounded-lg border border-slate-700/70 bg-slate-900/60 p-3">
+                        <div className="font-bold text-cyan-200">Map Table, Radar &amp; Floodlights</div>
+                        <p className="mt-1 text-slate-400">Holographic terrain table, satellite comms relay, and twin quad-LED tripod floodlight towers.</p>
+                      </div>
+                      <div className="rounded-lg border border-slate-700/70 bg-slate-900/60 p-3">
+                        <div className="font-bold text-cyan-200">Perimeter Energy Fence</div>
+                        <p className="mt-1 text-slate-400">Vault right over the barrier by pressing <kbd className="rounded bg-slate-800 px-1 text-slate-200">Space</kbd>. Defines the valid Digitizer placement zone.</p>
+                      </div>
+                      <div className="rounded-lg border border-slate-700/70 bg-slate-900/60 p-3">
+                        <div className="font-bold text-cyan-200">6 Discoverable Field Camps</div>
+                        <p className="mt-1 text-slate-400">Walk within 32m of hidden outpost tents across the reserve to unlock them. Click any discovered tent icon on the Map (<kbd className="rounded bg-slate-800 px-1 text-slate-200">M</kbd>) to fast travel.</p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Quick Menus & Controls Footer */}
+                  <div className="rounded-xl border border-slate-700/70 bg-slate-950/65 p-4 text-xs text-slate-300">
+                    <h3 className="mb-2 text-xs font-extrabold uppercase tracking-wider text-slate-200">
+                      Quick Menu &amp; Save Controls
+                    </h3>
+                    <div className="flex flex-wrap gap-x-5 gap-y-2">
+                      <span><kbd className="rounded bg-slate-800 px-1.5 py-0.5 text-cyan-200">Tab / I</kbd> Inventory &amp; Map</span>
+                      <span><kbd className="rounded bg-slate-800 px-1.5 py-0.5 text-cyan-200">M</kbd> World Map (Fast Travel)</span>
+                      <span><kbd className="rounded bg-slate-800 px-1.5 py-0.5 text-cyan-200">B</kbd> Shop Catalog</span>
+                      <span><kbd className="rounded bg-slate-800 px-1.5 py-0.5 text-cyan-200">P</kbd> Perks (at camp)</span>
+                      <span><kbd className="rounded bg-slate-800 px-1.5 py-0.5 text-cyan-200">O</kbd> Settings &amp; Resolution Scale</span>
+                      <span><kbd className="rounded bg-slate-800 px-1.5 py-0.5 text-cyan-200">ESC</kbd> Pause / Manual Save &amp; Load</span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {currentTab === 'exit' && (
                 <div className="mx-auto max-w-lg space-y-4 rounded-xl border border-rose-500/35 bg-slate-950/70 p-6 text-center">
                   <h2 className="text-xl font-bold text-white">
@@ -1079,6 +1250,22 @@ export function HuntingGame() {
           }}
         />
       )}
+
+      {/* Cross-Device Short Save Code Modal (with Xbox / Console Pseudo-Keyboard) */}
+      <SaveCodeModal
+        open={saveCodeModal.open}
+        initialTab={saveCodeModal.tab}
+        onClose={() => setSaveCodeModal((prev) => ({ ...prev, open: false }))}
+        onExportSaveJson={() => engineRef.current?.getSaveDataJson() ?? null}
+        onImportSaveData={(data) => {
+          const ok = engineRef.current?.applySaveData(data) ?? false;
+          if (ok) {
+            const summary = engineRef.current?.getSaveSummary() ?? null;
+            setSaveSummary(summary);
+          }
+          return ok;
+        }}
+      />
     </div>
   );
 }
