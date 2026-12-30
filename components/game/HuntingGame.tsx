@@ -297,9 +297,10 @@ export function HuntingGame() {
     };
   }, []);
 
-  const touchControlsEnabled =
-    settings.touchControlsMode === 'on' ||
-    (settings.touchControlsMode !== 'off' && activeInput === 'touch');
+  const inputModeSetting = settings.inputDeviceMode ?? 'auto';
+  const effectiveInput: 'kbm' | 'gamepad' | 'touch' =
+    inputModeSetting === 'auto' ? activeInput : inputModeSetting;
+  const touchControlsEnabled = effectiveInput === 'touch';
 
   useEffect(() => {
     engineRef.current?.setTouchControlsActive(touchControlsEnabled);
@@ -617,19 +618,22 @@ export function HuntingGame() {
         )}
 
       {/* Helpful Xbox Edge reminder when still in Browser/Cursor mode (no gamepad exposed yet) */}
-      {showLiveHud && isXboxBrowser && !hud.gamepadConnected && (
-        <div className="pointer-events-none fixed top-14 left-1/2 z-20 -translate-x-1/2 rounded-full border border-emerald-400/55 bg-slate-950/90 px-4 py-1.5 text-[11px] font-semibold text-emerald-200 shadow-lg">
-          Xbox Edge: Press Menu (≡) → &quot;Use game controls&quot; to enable your controller
-        </div>
-      )}
+      {showLiveHud &&
+        isXboxBrowser &&
+        !hud.gamepadConnected &&
+        inputModeSetting !== 'kbm' &&
+        inputModeSetting !== 'touch' && (
+          <div className="pointer-events-none fixed top-14 left-1/2 z-20 -translate-x-1/2 rounded-full border border-emerald-400/55 bg-slate-950/90 px-4 py-1.5 text-[11px] font-semibold text-emerald-200 shadow-lg">
+            Xbox Edge: Press Menu (≡) → &quot;Use game controls&quot; to enable your controller
+          </div>
+        )}
 
       {/* Subtle re-lock reminder only when actively using desktop mouse & keyboard */}
       {showLiveHud &&
         !hud.isLocked &&
         windowFocused &&
         !isXboxBrowser &&
-        activeInput === 'kbm' &&
-        !touchControlsEnabled && (
+        effectiveInput === 'kbm' && (
           <div className="pointer-events-none fixed top-14 left-1/2 z-20 -translate-x-1/2 rounded-full border border-cyan-400/40 bg-slate-950/80 px-4 py-1 text-[11px] font-medium text-cyan-200 shadow">
             Click game to resume mouse look • [M] / [Tab] Main Menu
           </div>

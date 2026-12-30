@@ -2134,29 +2134,56 @@ export function SettingsModal({
             </button>
           </div>
 
-          {/* Mobile Touch Controls Mode */}
-          <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
-            <div>
-              <h3 className="text-sm font-bold text-white">Touch Controls</h3>
-              <p className="text-[11px] text-slate-400">
-                Virtual joystick, drag-to-look, and thumb buttons for phones & tablets.
-              </p>
+          {/* Input Device Selector (fixes touchscreen laptops/PCs & lets players lock their preferred device) */}
+          <div className="mb-5 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+            <div className="mb-2.5 flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-white">Input Device</h3>
+                <p className="text-[11px] text-slate-400">
+                  Lock your input method — pick <span className="text-slate-200">Keyboard &amp; Mouse</span> if you play on a touchscreen PC/laptop.
+                </p>
+              </div>
+              <span className="rounded border border-cyan-400/40 bg-cyan-950/40 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-cyan-200">
+                {settings.inputDeviceMode === 'kbm'
+                  ? 'PC'
+                  : settings.inputDeviceMode === 'gamepad'
+                    ? 'Pad'
+                    : settings.inputDeviceMode === 'touch'
+                      ? 'Touch'
+                      : 'Auto'}
+              </span>
             </div>
-            <div className="flex items-center gap-1.5">
-              {(['auto', 'on', 'off'] as const).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => onUpdateSettings({ touchControlsMode: mode })}
-                  className={`rounded-lg border px-3 py-1.5 font-mono text-[10px] font-extrabold uppercase transition ${
-                    (settings.touchControlsMode ?? 'auto') === mode
-                      ? 'border-cyan-300 bg-cyan-950/60 text-cyan-100 shadow-[0_0_12px_rgba(34,211,238,0.2)]'
-                      : 'border-slate-700 bg-slate-900/70 text-slate-400 hover:border-slate-500'
-                  }`}
-                >
-                  {mode}
-                </button>
-              ))}
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {(
+                [
+                  { id: 'auto', title: 'Auto Detect', sub: 'Switches live' },
+                  { id: 'kbm', title: 'Keyboard & Mouse', sub: 'Desktop / Laptop' },
+                  { id: 'gamepad', title: 'Controller', sub: 'Xbox / Gamepad' },
+                  { id: 'touch', title: 'Touch / Mobile', sub: 'Phone / Tablet' },
+                ] as const
+              ).map((opt) => {
+                const active = (settings.inputDeviceMode ?? 'auto') === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() =>
+                      onUpdateSettings({
+                        inputDeviceMode: opt.id,
+                        touchControlsMode: opt.id === 'touch' ? 'on' : opt.id === 'auto' ? 'auto' : 'off',
+                      })
+                    }
+                    className={`rounded-xl border p-2.5 text-left transition ${
+                      active
+                        ? 'border-cyan-300 bg-cyan-950/55 text-white shadow-[0_0_14px_rgba(34,211,238,0.22)]'
+                        : 'border-slate-700 bg-slate-900/60 text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    <div className="text-[11px] font-extrabold leading-tight">{opt.title}</div>
+                    <div className="mt-0.5 font-mono text-[9.5px] text-slate-400">{opt.sub}</div>
+                  </button>
+                );
+              })}
             </div>
           </div>
 

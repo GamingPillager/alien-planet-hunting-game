@@ -1436,6 +1436,14 @@ export class HuntingGameEngine {
         this.settings.showFps = parsed.showFps;
       }
       if (
+        parsed.inputDeviceMode === 'auto' ||
+        parsed.inputDeviceMode === 'kbm' ||
+        parsed.inputDeviceMode === 'gamepad' ||
+        parsed.inputDeviceMode === 'touch'
+      ) {
+        this.settings.inputDeviceMode = parsed.inputDeviceMode;
+      }
+      if (
         parsed.touchControlsMode === 'auto' ||
         parsed.touchControlsMode === 'on' ||
         parsed.touchControlsMode === 'off'
@@ -1550,6 +1558,14 @@ export class HuntingGameEngine {
     }
     if (typeof next.showFps === 'boolean') {
       this.settings.showFps = next.showFps;
+    }
+    if (
+      next.inputDeviceMode === 'auto' ||
+      next.inputDeviceMode === 'kbm' ||
+      next.inputDeviceMode === 'gamepad' ||
+      next.inputDeviceMode === 'touch'
+    ) {
+      this.settings.inputDeviceMode = next.inputDeviceMode;
     }
     if (
       next.touchControlsMode === 'auto' ||

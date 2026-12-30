@@ -269,6 +269,7 @@ export interface GameSettings {
   scopeReticleStyle: ScopeReticleStyle;
   measurementSystem?: MeasurementSystem;
   showFps?: boolean;
+  inputDeviceMode?: 'auto' | 'kbm' | 'gamepad' | 'touch';
   touchControlsMode?: 'auto' | 'on' | 'off';
   audio: AudioSettings;
   keybindings: Keybindings;
