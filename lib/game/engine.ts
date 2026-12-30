@@ -80,6 +80,7 @@ import {
   createTreeStandMesh,
   DigitizableProp,
   getTreeStalkRadius,
+  CampInstance,
   getTreeStandMetrics,
   TallTree,
 } from './world';
@@ -170,6 +171,10 @@ export class HuntingGameEngine {
   private waterDepth = 0;
   private activeTreeStandId: string | null = null;
   private isSeatedInChair = false;
+  private seatedCampId: string | null = null;
+  private campTentYaws = new Map<string, number>();
+  private lastCampLodX = 1e9;
+  private lastCampLodZ = 1e9;
 
   // Input state
   private keys = new Set<string>();
@@ -306,6 +311,10 @@ export class HuntingGameEngine {
   private digitizerHighlightBox!: THREE.LineSegments;
   private digitizerHighlightMat!: THREE.LineBasicMaterial;
   private digitizerPlacementValid = true;
+  private bikeRecallActive = false;
+  private bikeRecallOrig: { x: number; y: number; z: number; yaw: number } | null = null;
+  private bikeRecallYaw = 0;
+  private bikeRecallValid = true;
   private digitizerCoilRings: THREE.Mesh[] = [];
   private radialWheelOpen = false;
   private radialWheelSelectedSlot: number | null = null;
@@ -448,7 +457,7 @@ export class HuntingGameEngine {
       this.bikeZ
     );
     this.bikeGroup.rotation.y = this.bikeYaw;
-    this.bikeUpdateDash(this.bikeX, this.bikeZ, this.bikeYaw, 0, [
+    this.bikeUpdateDash?.(this.bikeX, this.bikeZ, this.bikeYaw, 0, [
       { x: OUTPOST_POS.x, z: OUTPOST_POS.z, discovered: true },
     ]);
     this.scene.add(this.bikeGroup);
@@ -872,6 +881,7 @@ export class HuntingGameEngine {
     }
     this.activeTreeStandId = null;
     this.isSeatedInChair = false;
+    this.seatedCampId = null;
     if (this.isRidingBike) {
       this.isRidingBike = false;
       this.bikeSpeed = 0;
@@ -882,26 +892,17 @@ export class HuntingGameEngine {
     this.isHoldingBreath = false;
     this.verticalVel = 0;
 
-    if (campId === 'main') {
-      this.playerX = OUTPOST_POS.x;
-      this.playerZ = OUTPOST_POS.z;
-      this.playerY = getTerrainHeight(this.playerX, this.playerZ);
-      const dx = this.world.tentDoorPos.x - OUTPOST_POS.x;
-      const dz = this.world.tentDoorPos.z - OUTPOST_POS.z;
-      this.yaw = Math.atan2(-dx, -dz);
-      this.pitch = 0;
-      this.world.setTentFlapsOpen(true);
-      this.showBanner('Fast Traveled to Base Outpost', 2.4);
-    } else {
-      const target = this.world.extraCamps.find((c) => c.id === campId);
-      if (!target) return;
-      this.playerX = target.x;
-      this.playerZ = target.z + 5.6;
-      this.playerY = getTerrainHeight(this.playerX, this.playerZ);
-      this.yaw = 0;
-      this.pitch = 0;
-      this.showBanner(`Fast Traveled to ${target.name}`, 2.4);
-    }
+    const targetCamp = this.world.camps.find((c) => c.id === campId);
+    if (!targetCamp) return;
+    this.playerX = targetCamp.tentPos.x;
+    this.playerZ = targetCamp.tentPos.z;
+    this.playerY = getTerrainHeight(this.playerX, this.playerZ);
+    const dx = targetCamp.tentDoorPos.x - targetCamp.tentPos.x;
+    const dz = targetCamp.tentDoorPos.z - targetCamp.tentPos.z;
+    this.yaw = Math.atan2(-dx, -dz);
+    this.pitch = 0;
+    targetCamp.setTentFlapsOpen(true);
+    this.showBanner(`Fast Traveled to ${targetCamp.name}`, 2.4);
     this.isGrounded = true;
     this.audio.playChime(620);
     this.saveGame(true);
@@ -932,7 +933,13 @@ export class HuntingGameEngine {
       health: this.health,
       stamina: this.stamina,
       isSeatedInChair: this.isSeatedInChair,
+      seatedCampId: this.seatedCampId,
       tentFlapsOpen: this.world.isTentFlapsOpen(),
+      extraTentFlapsOpen: Object.fromEntries(
+        this.world.camps
+          .filter((c) => c.id !== 'main')
+          .map((c) => [c.id, c.isTentFlapsOpen()])
+      ),
       weather: this.weather,
       windAngle: this.windAngle,
       windSpeed: this.windSpeed,
@@ -1066,7 +1073,15 @@ export class HuntingGameEngine {
         this.stamina = THREE.MathUtils.clamp(rawStamina, 0, this.getMaxStamina());
       }
       this.isSeatedInChair = Boolean(d.isSeatedInChair);
+      this.seatedCampId = typeof d.seatedCampId === 'string' ? d.seatedCampId : (this.isSeatedInChair ? 'main' : null);
       this.world.setTentFlapsOpen(Boolean(d.tentFlapsOpen));
+      if (d.extraTentFlapsOpen) {
+        for (const c of this.world.camps) {
+          if (c.id !== 'main' && typeof d.extraTentFlapsOpen[c.id] === 'boolean') {
+            c.setTentFlapsOpen(d.extraTentFlapsOpen[c.id]);
+          }
+        }
+      }
 
       if (typeof d.timeOfDayHours === 'number') this.timeOfDayHours = d.timeOfDayHours;
       if (typeof d.dayCount === 'number') this.dayCount = Math.max(1, d.dayCount);
@@ -1280,8 +1295,11 @@ export class HuntingGameEngine {
     this.stamina = 100;
     this.health = 100;
     this.isSeatedInChair = false;
+    this.seatedCampId = null;
     this.activeTreeStandId = null;
-    this.world.setTentFlapsOpen(false);
+    for (const c of this.world.camps) {
+      c.setTentFlapsOpen(false);
+    }
 
     this.timeOfDayHours = 6.2;
     this.dayCount = 1;
@@ -1701,6 +1719,10 @@ export class HuntingGameEngine {
 
   public touchFireDown(): void {
     if (!this.inReserve || this.menuOpen) return;
+    if (this.bikeRecallActive) {
+      this.confirmBikeRecall();
+      return;
+    }
     if (this.digitizerEquipped) {
       this.digitizerGrabOrPlace();
       return;
@@ -1736,6 +1758,10 @@ export class HuntingGameEngine {
 
   public toggleTouchAim(): void {
     if (!this.inReserve || this.menuOpen) return;
+    if (this.bikeRecallActive) {
+      this.cancelBikeRecall();
+      return;
+    }
     if (this.digitizerEquipped) {
       this.digitizerCancelHold();
       return;
@@ -1806,6 +1832,14 @@ export class HuntingGameEngine {
     const el = e.target as HTMLElement | null;
     if (el?.closest?.('[data-mobile-controls], [data-hud-interactive]')) return;
     if (!this.isLocked) return;
+    if (this.bikeRecallActive) {
+      if (e.button === 0) {
+        this.confirmBikeRecall();
+      } else if (e.button === 2) {
+        this.cancelBikeRecall();
+      }
+      return;
+    }
     if (this.digitizerEquipped) {
       if (e.button === 0) {
         this.digitizerGrabOrPlace();
@@ -2145,6 +2179,30 @@ export class HuntingGameEngine {
     }
 
     this.keys.add(code);
+
+    // Hover Bike recall hotkey (choose spawn spot using exact Digitizer placement controls!)
+    if (code === (kb.recallBike || 'KeyK')) {
+      this.toggleBikeRecall();
+      return;
+    }
+    if (this.bikeRecallActive) {
+      if (code === (kb.digitizerGrab || 'KeyF')) {
+        this.confirmBikeRecall();
+        return;
+      }
+      if (code === (kb.digitizerRotateLeft || 'KeyQ')) {
+        this.bikeRecallYaw -= Math.PI / 12;
+        return;
+      }
+      if (code === (kb.digitizerRotateRight || 'KeyE')) {
+        this.bikeRecallYaw += Math.PI / 12;
+        return;
+      }
+      if (code === 'Escape') {
+        this.cancelBikeRecall();
+        return;
+      }
+    }
 
     // Digitizer camp relocation & storage tool hotkey
     if (code === (kb.digitizer || 'KeyJ')) {
@@ -2535,7 +2593,7 @@ export class HuntingGameEngine {
       // 8-pellet buckshot spread cone scaled by equipped barrel choke attachment
       const barrelId = this.weaponAttachments.ironclad_12g?.barrel;
       const spreadMul = barrelId ? (ATTACHMENT_DEFS[barrelId]?.spreadMul ?? 1.0) : 1.0;
-      const baseSpreadRad = 0.068 * spreadMul;
+      const baseSpreadRad = 0.044 * spreadMul;
       const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion);
       const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion);
       for (let pi = 0; pi < 8; pi++) {
@@ -2700,26 +2758,26 @@ export class HuntingGameEngine {
         return;
       }
 
-      if (this.deployedStands.has(tree.id)) {
-        this.clearStandPreview();
-        this.standPlacementIssue = 'occupied';
-        return;
-      }
-
       const rawLocalY = hit.point.y - tree.y;
-      if (rawLocalY > tree.maxStalkHeight) {
-        this.clearStandPreview();
-        this.standPlacementIssue = 'cap';
-        return;
-      }
+      const isOccupied = this.deployedStands.has(tree.id);
+      const isTooHigh = rawLocalY > tree.maxStalkHeight;
+      const isValid = !isOccupied && !isTooHigh;
 
       const placeH = THREE.MathUtils.clamp(rawLocalY, 1.5, tree.maxStalkHeight);
       const rAtH = getTreeStalkRadius(tree, placeH);
       const bucket = Math.round(placeH * 6);
-      const key = `${tree.id}:${bucket}`;
+      const key = `${tree.id}:${bucket}:${isValid ? 'ok' : 'bad'}`;
 
-      this.standPlacementIssue = null;
-      this.standPreviewTarget = { tree, standHeight: placeH, trunkRadius: rAtH };
+      if (isOccupied) {
+        this.standPlacementIssue = 'occupied';
+        this.standPreviewTarget = null;
+      } else if (isTooHigh) {
+        this.standPlacementIssue = 'cap';
+        this.standPreviewTarget = null;
+      } else {
+        this.standPlacementIssue = null;
+        this.standPreviewTarget = { tree, standHeight: placeH, trunkRadius: rAtH };
+      }
 
       if (key !== this.standPreviewKey) {
         if (this.standPreviewGroup) {
@@ -2729,6 +2787,7 @@ export class HuntingGameEngine {
           height: placeH,
           trunkRadiusAtHeight: rAtH,
           holographic: true,
+          holoValid: isValid,
         });
         this.scene.add(this.standPreviewGroup);
         this.standPreviewKey = key;
@@ -2863,11 +2922,16 @@ export class HuntingGameEngine {
     if (this.isRidingBike || this.isSeatedInChair || this.activeTreeStandId || this.isSwimming) {
       return false;
     }
-    const deskProp = this.world.digitizableProps.find((p) => p.id === 'map_table');
-    if (!deskProp || this.digitizerStoredIds.has(deskProp.id)) return false;
-    const wp = new THREE.Vector3();
-    deskProp.object.getWorldPosition(wp);
-    return Math.hypot(this.playerX - wp.x, this.playerZ - wp.z) < 3.4;
+    const tmp = new THREE.Vector3();
+    for (const p of this.world.digitizableProps) {
+      if (!p.isHoloDesk && p.id !== 'map_table') continue;
+      if (this.digitizerStoredIds.has(p.id) || !p.object.visible) continue;
+      p.object.getWorldPosition(tmp);
+      if (Math.hypot(this.playerX - tmp.x, this.playerZ - tmp.z) < 3.4) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private handleInteract(): void {
@@ -2909,9 +2973,11 @@ export class HuntingGameEngine {
 
     // 0.5. If seated in the camp chair, [E] stands the player back up cleanly in front of chair
     if (this.isSeatedInChair) {
+      const chair = this.getSeatedCamp().chair;
       this.isSeatedInChair = false;
-      this.playerX = this.world.campChair.standX;
-      this.playerZ = this.world.campChair.standZ;
+      this.seatedCampId = null;
+      this.playerX = chair.standX;
+      this.playerZ = chair.standZ;
       this.playerY = getTerrainHeight(this.playerX, this.playerZ);
       this.audio.playChime(420);
       this.showBanner('Stood up from Camp Chair');
@@ -3016,14 +3082,11 @@ export class HuntingGameEngine {
       }
     }
 
-    // 4.5. Tent Flap toggle when standing near the geodesic tent doorway
-    const tentDoorDist = Math.hypot(
-      this.playerX - this.world.tentDoorPos.x,
-      this.playerZ - this.world.tentDoorPos.z
-    );
-    if (tentDoorDist < 2.65) {
-      const nextOpen = !this.world.isTentFlapsOpen();
-      this.world.setTentFlapsOpen(nextOpen);
+    // 4.5. Tent Flap toggle when standing near any camp geodesic tent doorway
+    const nearTentCamp = this.findNearestCampTentDoor(2.65);
+    if (nearTentCamp) {
+      const nextOpen = !nearTentCamp.isTentFlapsOpen();
+      nearTentCamp.setTentFlapsOpen(nextOpen);
       this.audio.playChime(nextOpen ? 520 : 390);
       this.showBanner(
         nextOpen
@@ -3034,16 +3097,18 @@ export class HuntingGameEngine {
     }
 
     // 4.6. Camp Chair sit-down interaction (only when near tactical chair AND looking near it)
-    if (this.isLookingAtCampChair() && !this.isSwimming) {
+    const chairCamp = this.findLookedAtCampChair();
+    if (chairCamp && !this.isSwimming) {
       this.isSeatedInChair = true;
+      this.seatedCampId = chairCamp.id;
       this.stance = 'standing';
-      this.playerX = this.world.campChair.x;
-      this.playerZ = this.world.campChair.z;
+      this.playerX = chairCamp.chair.x;
+      this.playerZ = chairCamp.chair.z;
       this.playerY = getTerrainHeight(this.playerX, this.playerZ);
       this.verticalVel = 0;
       this.isGrounded = true;
       // Face comfortably forward toward the fire pit while allowing 360° free mouse panning
-      this.yaw = this.world.campChair.yaw + Math.PI;
+      this.yaw = chairCamp.chair.yaw + Math.PI;
       this.pitch = -0.06;
       this.audio.playChime(540);
       this.showBanner('Seated in Camp Chair — Move Mouse to Look Around • [E] Stand Up');
@@ -3464,18 +3529,49 @@ export class HuntingGameEngine {
     this.emitHud();
   }
 
-  private isLookingAtCampChair(): boolean {
-    const chair = this.world.campChair;
-    const dist = Math.hypot(this.playerX - chair.x, this.playerZ - chair.z);
-    if (dist >= 2.4) return false;
-    const chairY = getTerrainHeight(chair.x, chair.z) + 0.52;
-    const toChair = new THREE.Vector3(
-      chair.x - this.camera.position.x,
-      chairY - this.camera.position.y,
-      chair.z - this.camera.position.z
-    ).normalize();
+  private getSeatedCamp(): CampInstance {
+    if (this.seatedCampId) {
+      const found = this.world.camps.find((c) => c.id === this.seatedCampId);
+      if (found) return found;
+    }
+    return this.world.camps[0];
+  }
+
+  private findNearestCampTentDoor(maxDist: number): CampInstance | null {
+    let best: CampInstance | null = null;
+    let bestD = maxDist;
+    for (const c of this.world.camps) {
+      const d = Math.hypot(
+        this.playerX - c.tentDoorPos.x,
+        this.playerZ - c.tentDoorPos.z
+      );
+      if (d < bestD) {
+        bestD = d;
+        best = c;
+      }
+    }
+    return best;
+  }
+
+  private findLookedAtCampChair(): CampInstance | null {
     const camDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
-    return camDir.dot(toChair) >= 0.72;
+    for (const c of this.world.camps) {
+      const chair = c.chair;
+      const dist = Math.hypot(this.playerX - chair.x, this.playerZ - chair.z);
+      if (dist >= 2.4) continue;
+      const chairY = getTerrainHeight(chair.x, chair.z) + 0.52;
+      const toChair = new THREE.Vector3(
+        chair.x - this.camera.position.x,
+        chairY - this.camera.position.y,
+        chair.z - this.camera.position.z
+      ).normalize();
+      if (camDir.dot(toChair) >= 0.72) return c;
+    }
+    return null;
+  }
+
+  private isLookingAtCampChair(): boolean {
+    return this.findLookedAtCampChair() !== null;
   }
 
   private isNearOutpost(): boolean {
@@ -3730,7 +3826,9 @@ export class HuntingGameEngine {
             req.dirZ,
             req.activity,
             this.simTime,
-            req.bleedRate
+            req.bleedRate,
+            undefined,
+            req.lethality
           );
         },
         (msg) => this.showBanner(msg, 5.0),
@@ -3814,8 +3912,8 @@ export class HuntingGameEngine {
             woundMeta
           );
 
-          // Spawn impact blood splatter right below where the animal was shot, sized by lethality
-          if (hitAnimal) {
+          // Spawn impact blood splatter right below where the animal was shot (skip non-lethal skin grazes)
+          if (hitAnimal && res.lethality !== 'non_lethal') {
             this.tracks.spawnBloodSplatter(
               hitAnimal.id,
               hitAnimal.speciesId,
@@ -3858,7 +3956,7 @@ export class HuntingGameEngine {
               : hit.deflectedByArmor
                 ? `Hide Deflection! (${organLabel}${penTag} at ${Math.round(hit.distance)}m)`
                 : res.lethality === 'non_lethal'
-                  ? `${organLabel} (${lethLabel}${penTag}) at ${Math.round(hit.distance)}m — Leaves blood trail (will survive)`
+                  ? `${organLabel} (${lethLabel}${penTag}) at ${Math.round(hit.distance)}m — No blood trail (will survive)`
                   : res.organ === 'limb_bone'
                     ? `Animal Staggered Down! (${organLabel} • ${lethLabel}${penTag} at ${Math.round(hit.distance)}m)`
                     : `Hit ${organLabel} (${lethLabel}${penTag}) at ${Math.round(hit.distance)}m — Track blood trail!`
@@ -3868,6 +3966,25 @@ export class HuntingGameEngine {
         this.world.solidObstacles,
         this.world.bushes
       );
+    }
+
+    // Distance-LOD small/interior camp props beyond 155m (keeps tents, fences & cyan beacons visible across the map!)
+    const lodDx = this.playerX - this.lastCampLodX;
+    const lodDz = this.playerZ - this.lastCampLodZ;
+    if (lodDx * lodDx + lodDz * lodDz > 64) {
+      this.lastCampLodX = this.playerX;
+      this.lastCampLodZ = this.playerZ;
+      const farSq = 155 * 155;
+      for (const p of this.world.digitizableProps) {
+        if (p.isTent || p === this.digitizerHeldProp || this.digitizerStoredIds.has(p.id)) continue;
+        const origin = p.campOrigin ?? OUTPOST_POS;
+        const ddx = this.playerX - origin.x;
+        const ddz = this.playerZ - origin.z;
+        const shouldShow = ddx * ddx + ddz * ddz <= farSq;
+        if (p.object.visible !== shouldShow) {
+          p.object.visible = shouldShow;
+        }
+      }
     }
 
     // Throttle shadow map re-renders: skip when paused, update every 12th active frame (sun moves on a 2h cycle)
@@ -4139,8 +4256,9 @@ export class HuntingGameEngine {
       // Skip walking/terrain collision when riding
     } else if (this.isSeatedInChair) {
       // Locked to camp chair seat position; mouse panning remains completely free
-      this.playerX = this.world.campChair.x;
-      this.playerZ = this.world.campChair.z;
+      const activeChair = this.getSeatedCamp().chair;
+      this.playerX = activeChair.x;
+      this.playerZ = activeChair.z;
       this.playerY = getTerrainHeight(this.playerX, this.playerZ);
       this.isGrounded = true;
       this.verticalVel = 0;
@@ -4277,31 +4395,42 @@ export class HuntingGameEngine {
         }
       }
 
-      // Enterable Camp Geodesic Tent wall & zippered flap ring collision
-      const prevTentDx = this.playerX - OUTPOST_POS.x;
-      const prevTentDz = this.playerZ - OUTPOST_POS.z;
-      const wasInsideTent = Math.hypot(prevTentDx, prevTentDz) < 3.68;
+      // Enterable Camp Geodesic Tent wall & zippered flap ring collision across ALL camps
+      for (const camp of this.world.camps) {
+        const tx = camp.tentPos.x;
+        const tz = camp.tentPos.z;
+        const approxDx = nextX - tx;
+        const approxDz = nextZ - tz;
+        if (approxDx * approxDx + approxDz * approxDz > 100) continue;
 
-      const tentDx = nextX - OUTPOST_POS.x;
-      const tentDz = nextZ - OUTPOST_POS.z;
-      const tentDist = Math.hypot(tentDx, tentDz);
-      const tentWallR = 3.72;
-      const inDoorCorridor =
-        this.world.isTentFlapsOpen() &&
-        tentDz > 2.2 &&
-        Math.abs(tentDx) < 0.72;
+        const prevTentDx = this.playerX - tx;
+        const prevTentDz = this.playerZ - tz;
+        const wasInsideTent = Math.hypot(prevTentDx, prevTentDz) < 3.68;
 
-      if (!inDoorCorridor) {
-        if (!wasInsideTent && tentDist < tentWallR + 0.38 && tentDist > 0.001) {
-          // Keep outside player from clipping through closed flaps or exterior tent walls
-          const pushR = tentWallR + 0.38;
-          nextX = OUTPOST_POS.x + (tentDx / tentDist) * pushR;
-          nextZ = OUTPOST_POS.z + (tentDz / tentDist) * pushR;
-        } else if (wasInsideTent && tentDist > tentWallR - 0.45) {
-          // Keep inside player within interior floor unless exiting through open doorway
-          const maxR = tentWallR - 0.45;
-          nextX = OUTPOST_POS.x + (tentDx / tentDist) * maxR;
-          nextZ = OUTPOST_POS.z + (tentDz / tentDist) * maxR;
+        const tentDist = Math.hypot(approxDx, approxDz);
+        const tentWallR = 3.72;
+        const tYaw = this.campTentYaws.get(camp.id) ?? 0;
+        const cosT = Math.cos(tYaw);
+        const sinT = Math.sin(tYaw);
+        const localDx = approxDx * cosT - approxDz * sinT;
+        const localDz = approxDx * sinT + approxDz * cosT;
+        const inDoorCorridor =
+          camp.isTentFlapsOpen() &&
+          localDz > 2.2 &&
+          Math.abs(localDx) < 0.72;
+
+        if (!inDoorCorridor) {
+          if (!wasInsideTent && tentDist < tentWallR + 0.38 && tentDist > 0.001) {
+            // Keep outside player from clipping through closed flaps or exterior tent walls
+            const pushR = tentWallR + 0.38;
+            nextX = tx + (approxDx / tentDist) * pushR;
+            nextZ = tz + (approxDz / tentDist) * pushR;
+          } else if (wasInsideTent && tentDist > tentWallR - 0.45) {
+            // Keep inside player within interior floor unless exiting through open doorway
+            const maxR = tentWallR - 0.45;
+            nextX = tx + (approxDx / tentDist) * maxR;
+            nextZ = tz + (approxDz / tentDist) * maxR;
+          }
         }
       }
 
@@ -4571,11 +4700,13 @@ export class HuntingGameEngine {
     const targetX = isBowAds ? 0.088 : this.isAiming ? 0.0 : 0.23;
     const targetY = isBowAds ? -0.08 : this.isAiming ? adsY : -0.2;
     const adsZ =
-      this.activeWeaponId === 'ironclad_12g' ||
-      this.activeWeaponId === 'titan_338' ||
-      this.activeWeaponId === 'phantom_crossbow'
-        ? -0.52
-        : this.activeWeaponId === 'dustwind_revolver' ||
+      this.activeWeaponId === 'titan_338'
+        ? -0.68
+        : this.activeWeaponId === 'ironclad_12g'
+          ? -0.64
+          : this.activeWeaponId === 'phantom_crossbow'
+            ? -0.62
+            : this.activeWeaponId === 'dustwind_revolver' ||
             this.activeWeaponId === 'obsidian_magnum'
           ? -0.35
           : -0.24;
@@ -4742,21 +4873,18 @@ export class HuntingGameEngine {
       harvestPrompt: deadAnimal
         ? { animalId: deadAnimal.id, speciesName: deadAnimal.config.name }
         : null,
-      tentPrompt:
-        !this.isSeatedInChair &&
-        Math.hypot(
-          this.playerX - this.world.tentDoorPos.x,
-          this.playerZ - this.world.tentDoorPos.z
-        ) < 2.65
-          ? this.world.isTentFlapsOpen()
-            ? 'close'
-            : 'open'
-          : null,
+      tentPrompt: (() => {
+        if (this.isSeatedInChair) return null;
+        const tc = this.findNearestCampTentDoor(2.65);
+        return tc ? (tc.isTentFlapsOpen() ? 'close' : 'open') : null;
+      })(),
       bikePrompt: this.isRidingBike
         ? 'dismount'
         : this.isLookingAtHoverBike()
           ? 'mount'
           : null,
+      bikeRecalling: this.bikeRecallActive,
+      bikeRecallValid: this.bikeRecallValid,
       shopPrompt: this.isNearHoloDesk(),
       isRidingBike: this.isRidingBike,
       gamepadConnected: this.connectedPadName !== null,
@@ -5011,8 +5139,9 @@ export class HuntingGameEngine {
     localZ: number,
     yaw: number
   ): void {
-    const wx = OUTPOST_POS.x + localX;
-    const wz = OUTPOST_POS.z + localZ;
+    const origin = prop.campOrigin ?? OUTPOST_POS;
+    const wx = origin.x + localX;
+    const wz = origin.z + localZ;
     if (prop.colliderType === 'box' && prop.boxCollider) {
       prop.boxCollider.x = wx;
       prop.boxCollider.z = wz;
@@ -5021,33 +5150,166 @@ export class HuntingGameEngine {
       prop.circleCollider.x = wx;
       prop.circleCollider.z = wz;
     }
-    if (prop.isChair) {
-      this.world.campChair.x = wx;
-      this.world.campChair.z = wz;
-      this.world.campChair.yaw = yaw;
-      this.world.campChair.standX = wx + Math.sin(yaw) * 0.85;
-      this.world.campChair.standZ = wz + Math.cos(yaw) * 0.85;
+    const camp = this.world.camps.find((c) => c.id === (prop.campId ?? 'main'));
+    if (prop.isChair && camp) {
+      camp.chair.x = wx;
+      camp.chair.z = wz;
+      camp.chair.yaw = yaw;
+      camp.chair.standX = wx + Math.sin(yaw) * 0.85;
+      camp.chair.standZ = wz + Math.cos(yaw) * 0.85;
     }
-    if (prop.isTent && prop.doorHalfW !== undefined && prop.doorZ !== undefined) {
+    if (prop.isTent && prop.doorHalfW !== undefined && prop.doorZ !== undefined && camp) {
       const cosY = Math.cos(yaw);
       const sinY = Math.sin(yaw);
-      this.world.tentDoorPos.x = wx + prop.doorZ * sinY;
-      this.world.tentDoorPos.z = wz + prop.doorZ * cosY;
-      // Update doorway arch support post circle colliders (indices 3 and 4)
-      const leftPost = this.world.campCircleColliders[3];
-      const rightPost = this.world.campCircleColliders[4];
-      if (leftPost) {
-        leftPost.x = wx - prop.doorHalfW * cosY + prop.doorZ * sinY;
-        leftPost.z = wz + prop.doorHalfW * sinY + prop.doorZ * cosY;
+      camp.tentPos.x = wx;
+      camp.tentPos.z = wz;
+      camp.tentDoorPos.x = wx + prop.doorZ * sinY;
+      camp.tentDoorPos.z = wz + prop.doorZ * cosY;
+      this.campTentYaws.set(camp.id, yaw);
+      // Update this camp's doorway arch support post circle colliders
+      if (camp.tentDoorLeftPost) {
+        camp.tentDoorLeftPost.x = wx - prop.doorHalfW * cosY + prop.doorZ * sinY;
+        camp.tentDoorLeftPost.z = wz + prop.doorHalfW * sinY + prop.doorZ * cosY;
       }
-      if (rightPost) {
-        rightPost.x = wx + prop.doorHalfW * cosY + prop.doorZ * sinY;
-        rightPost.z = wz - prop.doorHalfW * sinY + prop.doorZ * cosY;
+      if (camp.tentDoorRightPost) {
+        camp.tentDoorRightPost.x = wx + prop.doorHalfW * cosY + prop.doorZ * sinY;
+        camp.tentDoorRightPost.z = wz - prop.doorHalfW * sinY + prop.doorZ * cosY;
       }
     }
   }
 
+  private toggleBikeRecall(): void {
+    if (this.bikeRecallActive) {
+      this.cancelBikeRecall();
+      return;
+    }
+    if (this.isRidingBike) {
+      this.showBanner('Dismount the Hover Bike before recalling it');
+      return;
+    }
+    if (this.isSeatedInChair || this.activeTreeStandId || this.isSwimming) {
+      this.showBanner('Stand on dry ground to recall the Hover Bike');
+      return;
+    }
+    if (this.digitizerEquipped) {
+      this.toggleDigitizerEquipped();
+    }
+    this.isAiming = false;
+    this.bikeRecallActive = true;
+    this.bikeSpeed = 0;
+    this.bikeRecallYaw = this.yaw;
+    this.bikeRecallOrig = {
+      x: this.bikeGroup.position.x,
+      y: this.bikeGroup.position.y,
+      z: this.bikeGroup.position.z,
+      yaw: this.bikeYaw,
+    };
+    for (const k of Object.keys(this.viewModels) as WeaponId[]) {
+      this.viewModels[k].visible = false;
+    }
+    this.digitizerViewModel.visible = true;
+    this.audio.playChime(620);
+    this.showBanner('Hover Bike Recall — [LMB/F] Place • [Q/E] Rotate • [RMB/K] Cancel', 3.5);
+  }
+
+  private confirmBikeRecall(): void {
+    if (!this.bikeRecallActive) return;
+    if (!this.bikeRecallValid) {
+      this.audio.playChime(280);
+      this.showBanner('Invalid spawn spot — aim at open dry ground');
+      return;
+    }
+    this.bikeX = this.bikeGroup.position.x;
+    this.bikeZ = this.bikeGroup.position.z;
+    this.bikeYaw = this.bikeRecallYaw;
+    this.bikeSpeed = 0;
+    this.bikeRecallActive = false;
+    this.bikeRecallOrig = null;
+    this.digitizerHighlightBox.visible = false;
+    this.digitizerViewModel.visible = false;
+    for (const k of Object.keys(this.viewModels) as WeaponId[]) {
+      this.viewModels[k].visible = k === this.activeWeaponId;
+    }
+    this.bikeUpdateDash?.(this.bikeX, this.bikeZ, this.bikeYaw, 0, [
+      { x: OUTPOST_POS.x, z: OUTPOST_POS.z, discovered: true },
+      ...this.world.extraCamps.map((ec) => ({
+        x: ec.x,
+        z: ec.z,
+        discovered: this.discoveredCampIds.has(ec.id),
+      })),
+    ]);
+    this.audio.playChime(820);
+    this.showBanner('Hover Bike Deployed!');
+  }
+
+  private cancelBikeRecall(): void {
+    if (!this.bikeRecallActive) return;
+    if (this.bikeRecallOrig) {
+      this.bikeGroup.position.set(
+        this.bikeRecallOrig.x,
+        this.bikeRecallOrig.y,
+        this.bikeRecallOrig.z
+      );
+      this.bikeGroup.rotation.y = this.bikeRecallOrig.yaw;
+    }
+    this.bikeRecallActive = false;
+    this.bikeRecallOrig = null;
+    this.digitizerHighlightBox.visible = false;
+    this.digitizerViewModel.visible = false;
+    for (const k of Object.keys(this.viewModels) as WeaponId[]) {
+      this.viewModels[k].visible = k === this.activeWeaponId;
+    }
+    this.audio.playChime(400);
+    this.showBanner('Hover Bike Recall Cancelled');
+  }
+
   private updateDigitizer(): void {
+    if (this.bikeRecallActive) {
+      const fwd = new THREE.Vector3();
+      this.camera.getWorldDirection(fwd);
+      const flatLen = Math.hypot(fwd.x, fwd.z) || 1;
+      const dist = 5.2;
+      const wx = THREE.MathUtils.clamp(
+        this.playerX + (fwd.x / flatLen) * dist,
+        -PLAYABLE_LIMIT,
+        PLAYABLE_LIMIT
+      );
+      const wz = THREE.MathUtils.clamp(
+        this.playerZ + (fwd.z / flatLen) * dist,
+        -PLAYABLE_LIMIT,
+        PLAYABLE_LIMIT
+      );
+      const gy = getTerrainHeight(wx, wz);
+      this.bikeGroup.position.set(wx, Math.max(gy, WATER_LEVEL) + 0.52, wz);
+      this.bikeGroup.rotation.y = this.bikeRecallYaw;
+
+      let blocked = gy < WATER_LEVEL + 0.1;
+      if (!blocked) {
+        for (const obs of this.world.solidObstacles) {
+          if (Math.hypot(wx - obs.x, wz - obs.z) < obs.radius + 1.35) {
+            blocked = true;
+            break;
+          }
+        }
+      }
+      this.bikeRecallValid = !blocked;
+
+      const box = new THREE.Box3().setFromObject(this.bikeGroup);
+      const size = new THREE.Vector3();
+      const center = new THREE.Vector3();
+      box.getSize(size);
+      box.getCenter(center);
+      this.digitizerHighlightBox.position.copy(center);
+      this.digitizerHighlightBox.scale.set(
+        Math.max(0.5, size.x + 0.16),
+        Math.max(0.5, size.y + 0.16),
+        Math.max(0.5, size.z + 0.16)
+      );
+      this.digitizerHighlightMat.color.setHex(this.bikeRecallValid ? 0x34d399 : 0xfb7185);
+      this.digitizerHighlightBox.visible = true;
+      return;
+    }
+
     if (!this.digitizerEquipped) {
       this.digitizerHighlightBox.visible = false;
       this.digitizerTargetProp = null;
@@ -5064,19 +5326,20 @@ export class HuntingGameEngine {
 
     const fwd = new THREE.Vector3();
     this.camera.getWorldDirection(fwd);
-    const outpostGroundY = getTerrainHeight(OUTPOST_POS.x, OUTPOST_POS.z);
 
     if (this.digitizerHeldProp) {
       const p = this.digitizerHeldProp;
+      const origin = p.campOrigin ?? OUTPOST_POS;
+      const campGroundY = getTerrainHeight(origin.x, origin.z);
       const dist = p.isTent ? 5.2 : 3.8;
       const wx = this.playerX + fwd.x * dist;
       const wz = this.playerZ + fwd.z * dist;
       const groundY = getTerrainHeight(wx, wz);
-      const lx = wx - OUTPOST_POS.x;
-      const lz = wz - OUTPOST_POS.z;
+      const lx = wx - origin.x;
+      const lz = wz - origin.z;
       p.object.position.set(
         lx,
-        groundY - outpostGroundY + p.baseY,
+        groundY - campGroundY + p.baseY,
         lz
       );
       p.object.rotation.y = this.digitizerHeldYaw;

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { OUTPOST_POS, PLAYABLE_LIMIT, WORLD_SIZE } from './config';
+import { EXTRA_CAMP_SPECS, OUTPOST_POS, PLAYABLE_LIMIT, WORLD_SIZE } from './config';
 import { NeedZone } from './types';
 
 export const TERRAIN_SEGMENTS = 220;
@@ -65,7 +65,7 @@ function ridgedFbm(x: number, z: number): number {
  * - Winding main river canyon + NW highland tributary + two alpine drinking lagoons
  * - Smooth flat scenic plateau around Outpost Camp
  */
-export function computeAnalyticalHeight(x: number, z: number): number {
+export function computeBaseAnalyticalHeight(x: number, z: number): number {
   // Primary winding river canyon sweeping across the entire 1840×1840 reserve
   const riverCenterX = Math.sin(z * 0.0046) * 185 + Math.cos(z * 0.0022) * 85;
   const distToRiver = Math.abs(x - riverCenterX);
@@ -122,6 +122,22 @@ export function computeAnalyticalHeight(x: number, z: number): number {
   const eastLagoonBlend = 1 - THREE.MathUtils.smoothstep(eastDist, 40, 106);
   h = THREE.MathUtils.lerp(h, WATER_LEVEL - 5.8, eastLagoonBlend);
 
+  return h;
+}
+
+// Compute each extra camp's flat scenic plateau height once (never underwater!)
+const EXTRA_CAMP_PLATEAUS = EXTRA_CAMP_SPECS.map((spec) => {
+  const baseH = computeBaseAnalyticalHeight(spec.x, spec.z);
+  return {
+    x: spec.x,
+    z: spec.z,
+    height: Math.max(baseH, WATER_LEVEL + 3.2),
+  };
+});
+
+function computeAnalyticalHeight(x: number, z: number): number {
+  let h = computeBaseAnalyticalHeight(x, z);
+
   // Smooth flat scenic plateau around the Outpost Camp (elevated slightly overlooking the canyon)
   const dxCamp = x - OUTPOST_POS.x;
   const dzCamp = z - OUTPOST_POS.z;
@@ -131,6 +147,20 @@ export function computeAnalyticalHeight(x: number, z: number): number {
     const smoothT = t * t * (3 - 2 * t);
     const campFlatHeight = 4.2;
     h = campFlatHeight * (1 - smoothT) + h * smoothT;
+  }
+
+  // Smooth flat plateaus under all 6 discoverable extra camps so nothing ever floats
+  for (let i = 0; i < EXTRA_CAMP_PLATEAUS.length; i++) {
+    const p = EXTRA_CAMP_PLATEAUS[i];
+    const dx = x - p.x;
+    const dz = z - p.z;
+    const distSq = dx * dx + dz * dz;
+    if (distSq < 34 * 34) {
+      const dist = Math.sqrt(distSq);
+      const t = Math.max(0, Math.min(1, (dist - 13) / 21));
+      const smoothT = t * t * (3 - 2 * t);
+      h = p.height * (1 - smoothT) + h * smoothT;
+    }
   }
 
   return h;

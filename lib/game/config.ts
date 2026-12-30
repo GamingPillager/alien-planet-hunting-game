@@ -20,7 +20,7 @@ import {
 export const WORLD_SIZE = 1840;
 export const PLAYABLE_LIMIT = 860;
 export const RENDER_FAR_DISTANCE = 1900;
-export const ANIMAL_VISIBLE_DISTANCE = 580;
+export const ANIMAL_VISIBLE_DISTANCE = 360;
 export const FLORA_VISIBLE_DISTANCE = 380;
 
 export const OUTPOST_POS = { x: -35, z: 45 };
@@ -145,9 +145,9 @@ export const SPECIES_CONFIGS: Record<SpeciesId, SpeciesConfig> = {
     trophyBaseWeight: 340,
     baseHealth: 195,
     bodyClass: 5,
-    hideResistance: 1.15,
-    boneResistance: 1.45,
-    tissueResistance: 1.05,
+    hideResistance: 0.95,
+    boneResistance: 1.25,
+    tissueResistance: 0.9,
     walkSpeed: 3.1,
     runSpeed: 12.2,
     sightRange: 165,
@@ -256,9 +256,9 @@ export const WEAPON_DEFS: Record<WeaponId, WeaponDef> = {
     muzzleVelocity: 864,
     gravityScale: 0.35,
     windDriftScale: 0.08,
-    baseDamage: 58,
-    baseBleed: 6.5,
-    penetration: 1.35,
+    baseDamage: 72,
+    baseBleed: 8.5,
+    penetration: 1.65,
     caliberClass: 4,
     caliberLabel: '.308 Kinetic',
     soundRadius: 185,
@@ -431,9 +431,9 @@ export const WEAPON_DEFS: Record<WeaponId, WeaponDef> = {
     muzzleVelocity: 425,
     gravityScale: 0.65,
     windDriftScale: 0.18,
-    baseDamage: 24,
-    baseBleed: 4.5,
-    penetration: 0.9,
+    baseDamage: 36,
+    baseBleed: 6.5,
+    penetration: 1.28,
     caliberClass: 5,
     caliberLabel: '12-Gauge',
     soundRadius: 195,
@@ -489,8 +489,8 @@ export const AMMO_DEFS: Record<AmmoTypeId, AmmoDef> = {
     weaponIds: ['viper7', 'thumper_carbine'],
     cost: 120,
     packSize: 10,
-    penetration: 1.55,
-    bleedBonus: 1.05,
+    penetration: 1.72,
+    bleedBonus: 1.15,
     velocityMul: 1.1,
     description: 'Punches through dense carapace to reach heart & spine vitals.',
   },
@@ -625,9 +625,9 @@ export const AMMO_DEFS: Record<AmmoTypeId, AmmoDef> = {
     weaponIds: ['ironclad_12g'],
     cost: 65,
     packSize: 10,
-    penetration: 0.9,
-    bleedBonus: 1.0,
-    velocityMul: 1.0,
+    penetration: 1.1,
+    bleedBonus: 1.15,
+    velocityMul: 1.04,
     description: 'Fires 8 hardened lead pellets per shell. Tightened significantly by barrel choke attachments.',
   },
   rifled_slug_12g: {
@@ -636,8 +636,9 @@ export const AMMO_DEFS: Record<AmmoTypeId, AmmoDef> = {
     weaponIds: ['ironclad_12g'],
     cost: 95,
     packSize: 8,
-    penetration: 2.25,
-    bleedBonus: 3.1,
+    penetration: 1.75,
+    damageMul: 2.8,
+    bleedBonus: 2.4,
     velocityMul: 1.12,
     description: 'Single massive 1-ounce hardened slug. Brutal stopping power and deep vital penetration.',
   },

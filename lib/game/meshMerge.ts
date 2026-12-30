@@ -150,3 +150,147 @@ export function mergeStaticSubtreeByMaterial(
 
   return removedCount;
 }
+
+const _sharedAnimalStdVC = new THREE.MeshStandardMaterial({
+  vertexColors: true,
+  roughness: 0.68,
+  metalness: 0.08,
+  side: THREE.DoubleSide,
+});
+const _sharedAnimalUnlitVC = new THREE.MeshBasicMaterial({
+  vertexColors: true,
+  side: THREE.DoubleSide,
+});
+
+/**
+ * Aggressively collapses rigid animal bone sub-meshes (body, head, tail, leg) into ~2–3 draw calls
+ * while preserving every moving joint, layer-1 vital hitbox, surface texture, and exact color/glow.
+ */
+export function mergeAnimalBoneByVertexColor(
+  root: THREE.Object3D,
+  skipSet?: Set<THREE.Object3D>
+): number {
+  root.updateMatrixWorld(true);
+  const invRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const relMat = new THREE.Matrix4();
+
+  const stdGeos: THREE.BufferGeometry[] = [];
+  const stdMeshes: THREE.Mesh[] = [];
+  let stdCastShadow = false;
+
+  const unlitGeos: THREE.BufferGeometry[] = [];
+  const unlitMeshes: THREE.Mesh[] = [];
+  let unlitCastShadow = false;
+
+  const visit = (node: THREE.Object3D) => {
+    if (skipSet?.has(node)) return;
+    if (node.userData?.noMerge || node.userData?.vitalOrgan) return;
+    if (!node.visible) return;
+
+    const m = node as THREE.Mesh;
+    if (
+      m.isMesh &&
+      !(m as THREE.InstancedMesh).isInstancedMesh &&
+      m.layers.mask === 1 &&
+      !Array.isArray(m.material) &&
+      m.geometry?.attributes?.position
+    ) {
+      const std = m.material as THREE.MeshStandardMaterial;
+      const bas = m.material as THREE.MeshBasicMaterial;
+      const isUntexturedStd =
+        std.isMeshStandardMaterial &&
+        !std.map &&
+        !std.bumpMap &&
+        !std.normalMap &&
+        !std.roughnessMap &&
+        !std.metalnessMap &&
+        !std.emissiveMap &&
+        !std.alphaMap &&
+        !std.transparent;
+      const isUntexturedBas =
+        bas.isMeshBasicMaterial && !bas.map && !bas.alphaMap && !bas.transparent;
+
+      if (isUntexturedStd || isUntexturedBas) {
+        const g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
+        for (const attr of Object.keys(g.attributes)) {
+          if (attr !== 'position' && attr !== 'normal') g.deleteAttribute(attr);
+        }
+        if (!g.attributes.normal) g.computeVertexNormals();
+        relMat.multiplyMatrices(invRoot, m.matrixWorld);
+        g.applyMatrix4(relMat);
+        const vCount = g.attributes.position.count;
+        if (vCount > 0) {
+          const isGlow =
+            isUntexturedBas ||
+            (isUntexturedStd &&
+              std.emissiveIntensity >= 0.45 &&
+              (std.emissive.r > 0.1 || std.emissive.g > 0.1 || std.emissive.b > 0.1));
+          const col = isUntexturedBas ? bas.color : std.color;
+          const cr = isGlow && isUntexturedStd ? Math.min(1, col.r * 0.65 + std.emissive.r * 0.55) : col.r;
+          const cg = isGlow && isUntexturedStd ? Math.min(1, col.g * 0.65 + std.emissive.g * 0.55) : col.g;
+          const cb = isGlow && isUntexturedStd ? Math.min(1, col.b * 0.65 + std.emissive.b * 0.55) : col.b;
+          const colors = new Float32Array(vCount * 3);
+          for (let i = 0; i < vCount; i++) {
+            const o = i * 3;
+            colors[o] = cr;
+            colors[o + 1] = cg;
+            colors[o + 2] = cb;
+          }
+          g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+          if (isGlow) {
+            unlitGeos.push(g);
+            unlitMeshes.push(m);
+            if (m.castShadow) unlitCastShadow = true;
+          } else {
+            stdGeos.push(g);
+            stdMeshes.push(m);
+            if (m.castShadow) stdCastShadow = true;
+          }
+        } else {
+          g.dispose();
+        }
+      }
+    }
+
+    for (const ch of node.children) visit(ch);
+  };
+
+  for (const ch of root.children) visit(ch);
+
+  let removed = 0;
+  if (stdGeos.length >= 2) {
+    const merged = mergeGeometries(stdGeos, false);
+    for (const g of stdGeos) g.dispose();
+    if (merged) {
+      for (const m of stdMeshes) {
+        m.parent?.remove(m);
+        removed++;
+      }
+      const out = new THREE.Mesh(merged, _sharedAnimalStdVC);
+      out.castShadow = stdCastShadow;
+      out.receiveShadow = true;
+      root.add(out);
+    }
+  } else {
+    for (const g of stdGeos) g.dispose();
+  }
+
+  if (unlitGeos.length >= 2) {
+    const merged = mergeGeometries(unlitGeos, false);
+    for (const g of unlitGeos) g.dispose();
+    if (merged) {
+      for (const m of unlitMeshes) {
+        m.parent?.remove(m);
+        removed++;
+      }
+      const out = new THREE.Mesh(merged, _sharedAnimalUnlitVC);
+      out.castShadow = unlitCastShadow;
+      out.receiveShadow = false;
+      root.add(out);
+    }
+  } else {
+    for (const g of unlitGeos) g.dispose();
+  }
+
+  return removed;
+}

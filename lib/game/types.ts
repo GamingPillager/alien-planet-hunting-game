@@ -37,7 +37,8 @@ export type KeybindAction =
   | 'digitizerStore'
   | 'digitizerInventory'
   | 'bikeMapZoomIn'
-  | 'bikeMapZoomOut';
+  | 'bikeMapZoomOut'
+  | 'recallBike';
 
 export type Keybindings = Record<KeybindAction, string>;
 
@@ -73,6 +74,7 @@ export const DEFAULT_KEYBINDINGS: Keybindings = {
   digitizerInventory: 'KeyU',
   bikeMapZoomIn: 'Equal',
   bikeMapZoomOut: 'Minus',
+  recallBike: 'KeyK',
 };
 
 export const KEYBIND_CATEGORIES: {
@@ -119,6 +121,7 @@ export const KEYBIND_CATEGORIES: {
     actions: [
       { id: 'bikeMapZoomIn', label: 'Hover Bike: Map Zoom In' },
       { id: 'bikeMapZoomOut', label: 'Hover Bike: Map Zoom Out' },
+      { id: 'recallBike', label: 'Hover Bike: Recall & Place' },
       { id: 'digitizer', label: 'Equip / Holster Digitizer' },
       { id: 'digitizerGrab', label: 'Digitizer: Grab / Place (or LMB)' },
       { id: 'digitizerRotateLeft', label: 'Digitizer: Rotate Prop Left' },
@@ -450,6 +453,7 @@ export interface AmmoDef {
   cost: number;
   packSize: number;
   penetration: number; // multiplier for reaching deep vitals
+  damageMul?: number; // multiplier for single-projectile damage (e.g. 12G slug vs per-pellet buckshot base)
   bleedBonus: number;
   velocityMul: number;
   grain?: number; // Arrow/bolt grain weight (higher grain = slower launch, lower drag, better wind resistance, shorter flat travel)
@@ -561,6 +565,7 @@ export interface TrackNode {
   expiresAt: number;
   activity: AnimalActivity;
   bleedRate?: number;
+  lethality?: WoundLethality;
   inspected: boolean;
   focused: boolean;
 }
@@ -713,6 +718,8 @@ export interface HUDState {
   tentPrompt: 'open' | 'close' | null;
   chairPrompt: 'sit' | 'stand' | null;
   bikePrompt?: 'mount' | 'dismount' | null;
+  bikeRecalling?: boolean;
+  bikeRecallValid?: boolean;
   shopPrompt?: boolean;
   isRidingBike?: boolean;
   gamepadConnected?: boolean;
@@ -793,6 +800,8 @@ export interface SaveGameData extends SaveSummary {
   stamina: number;
   isSeatedInChair: boolean;
   tentFlapsOpen: boolean;
+  extraTentFlapsOpen?: Record<string, boolean>;
+  seatedCampId?: string | null;
   weather: WeatherType;
   windAngle: number;
   windSpeed: number;

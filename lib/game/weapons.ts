@@ -3167,7 +3167,7 @@ export class BallisticsSystem {
       dragRate: statOverride?.dragRate ?? a.dragRate ?? 0.08,
       isTracker,
       beaconMesh,
-      damage: statOverride?.baseDamage ?? w.baseDamage,
+      damage: (statOverride?.baseDamage ?? w.baseDamage) * (a.damageMul ?? 1.0),
       bleed: (statOverride?.baseBleed ?? w.baseBleed) * a.bleedBonus,
       penetration: basePen,
       remainingPen: basePen,
@@ -3365,7 +3365,7 @@ export class BallisticsSystem {
             // Distance/velocity retention reduces effective penetration at very long range
             const distFromOrigin = p.origin.distanceTo(firstHit.point);
             const speedRatio = Math.min(1.05, Math.max(0.45, p.vel.length() / p.initialSpeed));
-            const rangeFalloff = Math.max(0.55, 1 - Math.max(0, distFromOrigin - 85) / 420);
+            const rangeFalloff = Math.max(0.55, 1 - Math.max(0, distFromOrigin - 100) / 420);
             const effectiveStartPen = p.remainingPen * speedRatio * rangeFalloff;
 
             // Caliber mismatch penalty: small calibers (e.g. .22 / class 1) struggle badly on large animals (class 5)
@@ -3492,7 +3492,7 @@ export class BallisticsSystem {
         for (let bi = 0; bi < worldBushes.length; bi++) {
           if (p.hitBushIndices.has(bi)) continue;
           const bush = worldBushes[bi];
-          const br = bush.radius * 0.9;
+          const br = bush.radius * 0.62;
           if (
             bush.x + br < minX ||
             bush.x - br > maxX ||
@@ -3503,13 +3503,13 @@ export class BallisticsSystem {
           }
           // Closest point on segment to bush center
           const bx = bush.x - p.pos.x;
-          const by = bush.y + 1.15 - p.pos.y;
+          const by = bush.y + 0.85 - p.pos.y;
           const bz = bush.z - p.pos.z;
           const proj = THREE.MathUtils.clamp(bx * segDir.x + by * segDir.y + bz * segDir.z, 0, maxDist);
           const cx = p.pos.x + segDir.x * proj;
           const cy = p.pos.y + segDir.y * proj;
           const cz = p.pos.z + segDir.z * proj;
-          const distSq = (cx - bush.x) ** 2 + (cy - (bush.y + 1.15)) ** 2 + (cz - bush.z) ** 2;
+          const distSq = (cx - bush.x) ** 2 + (cy - (bush.y + 0.85)) ** 2 + (cz - bush.z) ** 2;
           if (distSq <= br * br) {
             p.hitBushIndices.add(bi);
             const bushNormal = new THREE.Vector3(cx - bush.x, 0.35, cz - bush.z).normalize();

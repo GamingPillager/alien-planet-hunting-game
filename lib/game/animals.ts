@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { mergeStaticSubtreeByMaterial } from './meshMerge';
+import { mergeAnimalBoneByVertexColor, mergeStaticSubtreeByMaterial } from './meshMerge';
 import {
   ANIMAL_VISIBLE_DISTANCE,
   OUTPOST_POS,
@@ -116,6 +116,7 @@ export interface AnimalEntity {
   deathNormal: THREE.Vector3;
   deathSettled: boolean;
   lodAccum: number;
+  shadowEnabled: boolean;
 }
 
 export interface TrackSpawnRequest {
@@ -128,6 +129,7 @@ export interface TrackSpawnRequest {
   dirZ: number;
   activity: AnimalActivity;
   bleedRate?: number;
+  lethality?: WoundLethality;
 }
 
 const _mammalFurCache = new Map<string, THREE.CanvasTexture>();
@@ -184,6 +186,7 @@ function makeOrganicMat(
  */
 function mergeDirectStaticMeshes(group: THREE.Object3D, skipSet?: Set<THREE.Object3D>): void {
   mergeStaticSubtreeByMaterial(group, skipSet);
+  mergeAnimalBoneByVertexColor(group, skipSet);
 }
 
 function makeHitboxMat(organ: VitalOrgan): THREE.MeshBasicMaterial {
@@ -2148,7 +2151,7 @@ export class FaunaManager {
   private needZones: NeedZone[];
   private idCounter = 1;
   private animalSpawners: { x: number; z: number; species: SpeciesId }[] = [];
-  private maxActiveAnimals = 56;
+  private maxActiveAnimals = 90;
   private minSpawnDistFromPlayer = 155;
   private spawnerCheckTimer = 7.5;
 
@@ -2241,7 +2244,7 @@ export class FaunaManager {
   }
 
   private spawnInitialPopulations(): void {
-    // Seed a portion of the 40 spawners immediately (well under maxActiveAnimals = 56)
+    // Seed a portion of the 40 spawners immediately (well under maxActiveAnimals = 90)
     const plan: { species: SpeciesId; count: number }[] = [
       { species: 'voidhare', count: 10 },
       { species: 'veilwing', count: 8 },
@@ -2414,6 +2417,7 @@ export class FaunaManager {
       deathNormal: new THREE.Vector3(0, 1, 0),
       deathSettled: false,
       lodAccum: Math.random() * 0.075,
+      shadowEnabled: true,
     };
 
     this.animals.push(entity);
@@ -2532,11 +2536,11 @@ export class FaunaManager {
         a.limpFactor = Math.max(a.limpFactor, 0.36);
       }
     } else {
-      // Non-lethal skin graze / outer meat: never fatal, clots after 40s of surface blood tracks
+      // Non-lethal skin graze / outer meat: never fatal, leaves no blood trail
       lethalBleed = false;
       initialDamage = Math.min(a.health * 0.14, effDamage * 0.28);
-      bleedDuration = 40;
-      bleedRateDisplay = Math.max(3, effBleed * 0.45);
+      bleedDuration = 0;
+      bleedRateDisplay = 0;
     }
 
     if (lethalBleed) {
@@ -2779,6 +2783,17 @@ export class FaunaManager {
       const distToPlayer = Math.hypot(a.x - playerPos.x, a.z - playerPos.z);
       a.root.visible = distToPlayer <= ANIMAL_VISIBLE_DISTANCE;
 
+      // Distance-gate animal shadow casting (cached flag: zero traversal cost except when crossing 85m)
+      const wantShadow = a.root.visible && distToPlayer <= 85;
+      if (wantShadow !== a.shadowEnabled) {
+        a.shadowEnabled = wantShadow;
+        a.root.traverse((obj) => {
+          if ((obj as THREE.Mesh).isMesh && (obj.layers.mask & 1) !== 0) {
+            obj.castShadow = wantShadow;
+          }
+        });
+      }
+
       for (const v of a.vitalMeshes) {
         const mat = v.mesh.material as THREE.MeshBasicMaterial;
         if (
@@ -2947,7 +2962,10 @@ export class FaunaManager {
                 : a.woundLethality === 'low'
                   ? 1.55
                   : 2.15;
-          if (getTerrainHeight(a.x, a.z) >= WATER_LEVEL - 0.1) {
+          if (
+            a.woundLethality !== 'non_lethal' &&
+            getTerrainHeight(a.x, a.z) >= WATER_LEVEL - 0.1
+          ) {
             onSpawnTrack({
               animalId: a.id,
               speciesId: a.speciesId,
@@ -2958,6 +2976,7 @@ export class FaunaManager {
               dirZ: Math.cos(a.yaw),
               activity: a.activity,
               bleedRate: a.bleedRate,
+              lethality: a.woundLethality,
             });
           }
         }
@@ -3102,6 +3121,7 @@ export class FaunaManager {
                 dirZ: 0,
                 activity: 'dead',
                 bleedRate: 20,
+                lethality: 'very_lethal',
               });
               a.stalkTargetId = null;
               a.activity = 'eat';

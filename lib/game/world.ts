@@ -92,6 +92,29 @@ export interface CampSegmentCollider {
   bz: number;
 }
 
+export interface CampChairState {
+  x: number;
+  z: number;
+  yaw: number;
+  standX: number;
+  standZ: number;
+}
+
+export interface CampInstance {
+  id: string;
+  name: string;
+  x: number;
+  z: number;
+  y: number;
+  chair: CampChairState;
+  tentPos: { x: number; z: number };
+  tentDoorPos: { x: number; z: number };
+  tentDoorLeftPost?: { x: number; z: number; radius: number };
+  tentDoorRightPost?: { x: number; z: number; radius: number };
+  setTentFlapsOpen: (open: boolean) => void;
+  isTentFlapsOpen: () => boolean;
+}
+
 export interface DigitizableProp {
   id: string;
   label: string;
@@ -106,6 +129,9 @@ export interface DigitizableProp {
   isTent?: boolean;
   doorHalfW?: number;
   doorZ?: number;
+  campId?: string;
+  campOrigin?: { x: number; z: number };
+  isHoloDesk?: boolean;
 }
 
 export interface AlienWorld {
@@ -122,7 +148,8 @@ export interface AlienWorld {
   campBoxColliders: CampBoxCollider[];
   campCircleColliders: { x: number; z: number; radius: number }[];
   campFenceSegments: CampSegmentCollider[];
-  campChair: { x: number; z: number; yaw: number; standX: number; standZ: number };
+  campChair: CampChairState;
+  camps: CampInstance[];
   digitizableProps: DigitizableProp[];
   extraCamps: { id: string; name: string; x: number; z: number }[];
   trees: TallTree[];
@@ -163,7 +190,7 @@ const STALK_PROFILE_POINTS: [number, number][] = [
 const _stalkAxisVec = new THREE.Vector3();
 const _stalkEuler = new THREE.Euler();
 
-export const TREE_STAND_DECK_WIDTH = 0.86;
+export const TREE_STAND_DECK_WIDTH = 0.99;
 
 /**
  * Computes exact tilted stalk centerline offset (relative to tree.x, tree.z) and stalk radius at localY.
@@ -249,12 +276,14 @@ export function createTreeStandMesh(
     height?: number;
     trunkRadiusAtHeight?: number;
     holographic?: boolean;
+    holoValid?: boolean;
   }
 ): THREE.Group {
   const group = new THREE.Group();
   group.position.set(tree.x, tree.y, tree.z);
 
   const isHolo = Boolean(options?.holographic);
+  const holoValid = options?.holoValid ?? true;
   const h = options?.height ?? tree.standHeight;
   const metrics = getTreeStandMetrics(tree, h, options?.trunkRadiusAtHeight);
   const { offsetX, offsetZ, clampR, innerR, outerR } = metrics;
@@ -269,7 +298,7 @@ export function createTreeStandMesh(
   const deckMat = isHolo
     ? new THREE.MeshBasicMaterial({
         map: grateTex,
-        color: 0xff2b45,
+        color: holoValid ? 0x22ff99 : 0xff2b45,
         transparent: true,
         opacity: 0.6,
         alphaTest: 0.22,
@@ -287,7 +316,7 @@ export function createTreeStandMesh(
 
   const darkAlloyMat = isHolo
     ? new THREE.MeshBasicMaterial({
-        color: 0xff2440,
+        color: holoValid ? 0x10b981 : 0xff2440,
         transparent: true,
         opacity: 0.45,
         depthWrite: false,
@@ -301,7 +330,7 @@ export function createTreeStandMesh(
 
   const steelMat = isHolo
     ? new THREE.MeshBasicMaterial({
-        color: 0xff5268,
+        color: holoValid ? 0x6ee7b7 : 0xff5268,
         transparent: true,
         opacity: 0.56,
         depthWrite: false,
@@ -1884,9 +1913,9 @@ export function buildAlienWorld(
 
   for (const zone of needZones) {
     const zGroup = new THREE.Group();
+    zGroup.name = 'NeedZoneProps';
     // Natural food/bedding/shore props are always subtly present so players can spot them organically
     zGroup.visible = true;
-    mergeStaticSubtreeByMaterial(zGroup);
     scene.add(zGroup);
     const zoneMats: THREE.MeshStandardMaterial[] = [];
     needZoneHighlightMats.set(zone.id, zoneMats);
@@ -2008,6 +2037,8 @@ export function buildAlienWorld(
         zGroup.add(m);
       }
     }
+    // Collapse all static props inside this need zone down to 1-2 draw calls!
+    mergeStaticSubtreeByMaterial(zGroup);
   }
 
   // 6. Outpost / Camp Rest Spot (Geodesic Dome, Holo-Fence, Map Table, Weapon Rack & Stove)
@@ -5121,134 +5152,20 @@ export function buildAlienWorld(
   campGroup.name = 'CampOutpost';
   scene.add(campGroup);
 
-  // Build 6 Discoverable Field Outpost Camps across the expanded reserve
-  const extraCamps: { id: string; name: string; x: number; z: number }[] = [];
-  const findDrySpot = (sx: number, sz: number): { x: number; z: number; y: number } => {
-    let bestX = sx;
-    let bestZ = sz;
-    let bestY = getTerrainHeight(sx, sz);
-    if (bestY > WATER_LEVEL + 1.2) return { x: bestX, z: bestZ, y: bestY };
-    for (let r = 12; r <= 140; r += 14) {
-      for (let a = 0; a < 12; a++) {
-        const ang = (a / 12) * Math.PI * 2;
-        const tx = THREE.MathUtils.clamp(sx + Math.cos(ang) * r, -790, 790);
-        const tz = THREE.MathUtils.clamp(sz + Math.sin(ang) * r, -790, 790);
-        const ty = getTerrainHeight(tx, tz);
-        if (ty > WATER_LEVEL + 1.2) {
-          bestX = tx;
-          bestZ = tz;
-          bestY = ty;
-          return { x: bestX, z: bestZ, y: bestY };
-        }
-      }
+  // Track all 6 discoverable field outpost camps (exact coordinates match flattened plateaus in terrain.ts)
+  const extraCamps: { id: string; name: string; x: number; z: number }[] = EXTRA_CAMP_SPECS.map(
+    (spec) => ({ id: spec.id, name: spec.name, x: spec.x, z: spec.z })
+  );
+  const isNearAnyExtraCamp = (x: number, z: number, minDist: number): boolean => {
+    const minSq = minDist * minDist;
+    for (let i = 0; i < extraCamps.length; i++) {
+      const ec = extraCamps[i];
+      const dx = x - ec.x;
+      const dz = z - ec.z;
+      if (dx * dx + dz * dz < minSq) return true;
     }
-    return { x: bestX, z: bestZ, y: Math.max(bestY, WATER_LEVEL + 0.5) };
+    return false;
   };
-
-  for (const spec of EXTRA_CAMP_SPECS) {
-    const pos = findDrySpot(spec.x, spec.z);
-    extraCamps.push({ id: spec.id, name: spec.name, x: pos.x, z: pos.z });
-
-    const ecGroup = new THREE.Group();
-    ecGroup.name = 'ExtraCamp';
-    ecGroup.position.set(pos.x, pos.y, pos.z);
-
-    // Geodesic dome tent matching base camp silhouette (open doorway facing +Z)
-    const ecDome = new THREE.Mesh(
-      new THREE.SphereGeometry(3.4, 14, 6, 0, Math.PI * 2, 0, Math.PI * 0.52),
-      canvasMat
-    );
-    ecDome.position.y = -0.05;
-    ecDome.castShadow = true;
-    ecDome.receiveShadow = true;
-    ecGroup.add(ecDome);
-
-    const ecDoorFrame = new THREE.Mesh(
-      new THREE.BoxGeometry(1.45, 1.85, 0.25),
-      frameDarkMat
-    );
-    ecDoorFrame.position.set(0, 0.9, 3.22);
-    ecGroup.add(ecDoorFrame);
-
-    const ecLantern = new THREE.Mesh(
-      new THREE.SphereGeometry(0.18, 8, 6),
-      warmLampMat
-    );
-    ecLantern.position.set(0, 2.2, 3.38);
-    ecGroup.add(ecLantern);
-
-    // Stone-ring campfire & warm flame in front of tent
-    const ecFirePos = new THREE.Vector3(2.2, 0, 5.2);
-    for (let si = 0; si < 8; si++) {
-      const ang = (si / 8) * Math.PI * 2;
-      const st = new THREE.Mesh(
-        new THREE.DodecahedronGeometry(0.22, 0),
-        oliveCrateMat
-      );
-      st.position.set(
-        ecFirePos.x + Math.cos(ang) * 0.62,
-        0.08,
-        ecFirePos.z + Math.sin(ang) * 0.62
-      );
-      ecGroup.add(st);
-    }
-    const ecFlame = new THREE.Mesh(
-      new THREE.ConeGeometry(0.28, 0.85, 7),
-      new THREE.MeshBasicMaterial({ color: 0xffa64d })
-    );
-    ecFlame.position.set(ecFirePos.x, 0.42, ecFirePos.z);
-    ecGroup.add(ecFlame);
-
-    // Tall subtle cyan outpost beacon mast so players can spot camps in the distance
-    const mast = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.05, 0.08, 6.4, 6),
-      frameDarkMat
-    );
-    mast.position.set(-3.6, 3.2, 2.8);
-    ecGroup.add(mast);
-
-    const beaconOrb = new THREE.Mesh(
-      new THREE.SphereGeometry(0.24, 10, 8),
-      holoBrightMat
-    );
-    beaconOrb.position.set(-3.6, 6.5, 2.8);
-    ecGroup.add(beaconOrb);
-
-    // Collapse static meshes inside each extra camp by material (~14 calls -> ~5 calls each)
-    ecGroup.updateMatrixWorld(true);
-    const ecBuckets = new Map<
-      string,
-      { mat: THREE.Material; castShadow: boolean; receiveShadow: boolean; geos: THREE.BufferGeometry[] }
-    >();
-    const ecToRemove: THREE.Mesh[] = [];
-    for (const child of ecGroup.children) {
-      const m = child as THREE.Mesh;
-      if (!m.isMesh || Array.isArray(m.material)) continue;
-      const g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
-      g.applyMatrix4(m.matrix);
-      const key = `${m.material.uuid}|${m.castShadow ? 1 : 0}|${m.receiveShadow ? 1 : 0}`;
-      let b = ecBuckets.get(key);
-      if (!b) {
-        b = { mat: m.material, castShadow: m.castShadow, receiveShadow: m.receiveShadow, geos: [] };
-        ecBuckets.set(key, b);
-      }
-      b.geos.push(g);
-      ecToRemove.push(m);
-    }
-    if (ecToRemove.length > 0) {
-      for (const m of ecToRemove) ecGroup.remove(m);
-      for (const b of ecBuckets.values()) {
-        const merged = mergeSimpleGeos(b.geos);
-        b.geos.forEach((g) => g.dispose());
-        const mm = new THREE.Mesh(merged, b.mat);
-        mm.castShadow = b.castShadow;
-        mm.receiveShadow = b.receiveShadow;
-        ecGroup.add(mm);
-      }
-    }
-
-    scene.add(ecGroup);
-  }
 
   // Camp Outpost Prop Colliders (fence pylons, barrier walls, table, crates, weapon rack, radar, firepit, cooler, cot, desk, chair)
   const chairYaw = chairGroup.rotation.y;
@@ -5306,28 +5223,42 @@ export function buildAlienWorld(
 
   // Movable camp props registered with the Digitizer relocation & digital storage tool
   const digitizableProps: DigitizableProp[] = [
-    { id: 'map_table', label: 'Holo Map Table', object: mapTableGroup, colliderType: 'box', boxCollider: campBoxColliders[0], baseY: 0 },
-    { id: 'weapon_rack', label: 'Weapon Rack', object: rackGroup, colliderType: 'box', boxCollider: campBoxColliders[1], baseY: 0 },
-    { id: 'crate_stack', label: 'Crate Stack', object: crateGroups[0], colliderType: 'box', boxCollider: campBoxColliders[2], baseY: 0.35 },
-    { id: 'crate_sw', label: 'Supply Crate (SW)', object: crateGroups[2], colliderType: 'box', boxCollider: campBoxColliders[3], baseY: 0.32 },
-    { id: 'crate_se', label: 'Supply Crate (SE)', object: crateGroups[3], colliderType: 'box', boxCollider: campBoxColliders[4], baseY: 0.32 },
-    { id: 'radar_relay', label: 'Radar Comms Relay', object: radarGroup, colliderType: 'box', boxCollider: campBoxColliders[5], baseY: 0 },
-    { id: 'cooler', label: 'Cryogenic Cooler', object: coolerGroup, colliderType: 'box', boxCollider: campBoxColliders[6], baseY: 0 },
-    { id: 'cot', label: 'Tactical Camp Cot', object: cotGroup, colliderType: 'box', boxCollider: campBoxColliders[7], baseY: 0 },
-    { id: 'desk', label: 'Field Desk & Lamp', object: deskGroup, colliderType: 'box', boxCollider: campBoxColliders[8], baseY: 0 },
-    { id: 'chair', label: 'Tactical Camp Chair', object: chairGroup, colliderType: 'box', boxCollider: campBoxColliders[9], baseY: 0, isChair: true },
-    { id: 'campfire', label: 'Campfire Pit', object: firePitGroup, colliderType: 'circle', circleCollider: campCircleColliders[0], baseY: 0 },
-    { id: 'flood_left', label: 'Floodlight Tower L', object: floodTowers[0], colliderType: 'circle', circleCollider: campCircleColliders[1], baseY: 0 },
-    { id: 'flood_right', label: 'Floodlight Tower R', object: floodTowers[1], colliderType: 'circle', circleCollider: campCircleColliders[2], baseY: 0 },
-    { id: 'tent', label: 'Outpost Tent', object: tentGroup, colliderType: 'circle', baseY: 0, storeable: false, maxRadius: 5.15, isTent: true, doorHalfW, doorZ },
+    { id: 'map_table', label: 'Holo Map Table', object: mapTableGroup, colliderType: 'box', boxCollider: campBoxColliders[0], baseY: 0, campId: 'main', campOrigin: { x: OUTPOST_POS.x, z: OUTPOST_POS.z }, isHoloDesk: true },
+    { id: 'weapon_rack', label: 'Weapon Rack', object: rackGroup, colliderType: 'box', boxCollider: campBoxColliders[1], baseY: 0, campId: 'main', campOrigin: { x: OUTPOST_POS.x, z: OUTPOST_POS.z } },
+    { id: 'crate_stack', label: 'Crate Stack', object: crateGroups[0], colliderType: 'box', boxCollider: campBoxColliders[2], baseY: 0.35, campId: 'main', campOrigin: { x: OUTPOST_POS.x, z: OUTPOST_POS.z } },
+    { id: 'crate_sw', label: 'Supply Crate (SW)', object: crateGroups[2], colliderType: 'box', boxCollider: campBoxColliders[3], baseY: 0.32, campId: 'main', campOrigin: { x: OUTPOST_POS.x, z: OUTPOST_POS.z } },
+    { id: 'crate_se', label: 'Supply Crate (SE)', object: crateGroups[3], colliderType: 'box', boxCollider: campBoxColliders[4], baseY: 0.32, campId: 'main', campOrigin: { x: OUTPOST_POS.x, z: OUTPOST_POS.z } },
+    { id: 'radar_relay', label: 'Radar Comms Relay', object: radarGroup, colliderType: 'box', boxCollider: campBoxColliders[5], baseY: 0, campId: 'main', campOrigin: { x: OUTPOST_POS.x, z: OUTPOST_POS.z } },
+    { id: 'cooler', label: 'Cryogenic Cooler', object: coolerGroup, colliderType: 'box', boxCollider: campBoxColliders[6], baseY: 0, campId: 'main', campOrigin: { x: OUTPOST_POS.x, z: OUTPOST_POS.z } },
+    { id: 'cot', label: 'Tactical Camp Cot', object: cotGroup, colliderType: 'box', boxCollider: campBoxColliders[7], baseY: 0, campId: 'main', campOrigin: { x: OUTPOST_POS.x, z: OUTPOST_POS.z } },
+    { id: 'desk', label: 'Field Desk & Lamp', object: deskGroup, colliderType: 'box', boxCollider: campBoxColliders[8], baseY: 0, campId: 'main', campOrigin: { x: OUTPOST_POS.x, z: OUTPOST_POS.z } },
+    { id: 'chair', label: 'Tactical Camp Chair', object: chairGroup, colliderType: 'box', boxCollider: campBoxColliders[9], baseY: 0, isChair: true, campId: 'main', campOrigin: { x: OUTPOST_POS.x, z: OUTPOST_POS.z } },
+    { id: 'campfire', label: 'Campfire Pit', object: firePitGroup, colliderType: 'circle', circleCollider: campCircleColliders[0], baseY: 0, campId: 'main', campOrigin: { x: OUTPOST_POS.x, z: OUTPOST_POS.z } },
+    { id: 'flood_left', label: 'Floodlight Tower L', object: floodTowers[0], colliderType: 'circle', circleCollider: campCircleColliders[1], baseY: 0, campId: 'main', campOrigin: { x: OUTPOST_POS.x, z: OUTPOST_POS.z } },
+    { id: 'flood_right', label: 'Floodlight Tower R', object: floodTowers[1], colliderType: 'circle', circleCollider: campCircleColliders[2], baseY: 0, campId: 'main', campOrigin: { x: OUTPOST_POS.x, z: OUTPOST_POS.z } },
+    { id: 'tent', label: 'Outpost Tent', object: tentGroup, colliderType: 'circle', baseY: 0, storeable: false, maxRadius: 5.15, isTent: true, doorHalfW, doorZ, campId: 'main', campOrigin: { x: OUTPOST_POS.x, z: OUTPOST_POS.z } },
   ];
+
+  // Tag animated/digitizable nodes so cloned extra camps can wire identical interactivity & animation
+  for (const dp of digitizableProps) {
+    dp.object.userData.digitizerId = dp.id;
+  }
+  curtainMesh.userData.tentRole = 'curtain';
+  zipTrack.userData.tentRole = 'zip';
+  canvasRollHolder.userData.tentRole = 'rollHolder';
+  rollMesh.userData.tentRole = 'roll';
+  stoveFlame.userData.animRole = 'stoveFlame';
+  dishSweepGroup.userData.animRole = 'dishSweep';
+  whipBeacon.userData.animRole = 'whipBeacon';
 
   // Collapse ~943 tiny static camp meshes -> minimal batches per Digitizer prop + static camp perimeter!
   const campAnimSkip = new Set<THREE.Object3D>([
     curtainMesh,
+    zipTrack,
     canvasRollHolder,
     dishSweepGroup,
     stoveFlame,
+    whipBeacon,
   ]);
   for (const dp of digitizableProps) {
     mergeStaticSubtreeByMaterial(dp.object, campAnimSkip);
@@ -5338,7 +5269,7 @@ export function buildAlienWorld(
   }
   mergeStaticSubtreeByMaterial(campGroup, campRootSkip);
 
-  // Solid energy barrier fence spans (skip i === 0 to keep front SE gateway open)
+  // Solid energy barrier fence spans for Base Outpost (skip i === 0 to keep front SE gateway open)
   const campFenceSegments: CampSegmentCollider[] = [];
   for (let i = 1; i < fencePosts; i++) {
     const pA = postPositions[i];
@@ -5349,6 +5280,209 @@ export function buildAlienWorld(
       bx: OUTPOST_POS.x + pB.x,
       bz: OUTPOST_POS.z + pB.z,
     });
+  }
+
+  // Snapshot base camp templates before appending extra camps
+  const baseBoxColliders = [...campBoxColliders];
+  const baseCircleColliders = [...campCircleColliders];
+  const baseFenceSegments = [...campFenceSegments];
+  const baseDigitizableProps = [...digitizableProps];
+
+  // Track independent tent door animation rigs & ambient animated sub-parts across all 7 camps
+  interface CampTentRig {
+    open: boolean;
+    anim: number;
+    initialized: boolean;
+    curtainMesh: THREE.Mesh;
+    curtainGeo: THREE.BufferGeometry;
+    zipTrack: THREE.Mesh;
+    canvasRollHolder: THREE.Group;
+    rollMesh: THREE.Mesh;
+  }
+  const campTentRigs: CampTentRig[] = [
+    {
+      open: tentFlapsOpen,
+      anim: tentFlapAnim,
+      initialized: false,
+      curtainMesh,
+      curtainGeo,
+      zipTrack,
+      canvasRollHolder,
+      rollMesh,
+    },
+  ];
+  const campStoveFlames: THREE.Object3D[] = [stoveFlame];
+  const campDishSweeps: THREE.Object3D[] = [dishSweepGroup];
+  const campWhipBeacons: THREE.Object3D[] = [whipBeacon];
+
+  const mainTentRig = campTentRigs[0];
+  const camps: CampInstance[] = [
+    {
+      id: 'main',
+      name: 'Base Outpost',
+      x: OUTPOST_POS.x,
+      z: OUTPOST_POS.z,
+      y: campY,
+      chair: campChair,
+      tentPos: { x: OUTPOST_POS.x, z: OUTPOST_POS.z },
+      tentDoorPos: { x: OUTPOST_POS.x, z: OUTPOST_POS.z + doorZ },
+      tentDoorLeftPost: campCircleColliders[3],
+      tentDoorRightPost: campCircleColliders[4],
+      setTentFlapsOpen(open: boolean) {
+        tentFlapsOpen = open;
+        mainTentRig.open = open;
+      },
+      isTentFlapsOpen() {
+        return mainTentRig.open;
+      },
+    },
+  ];
+
+  // Clone the fully detailed & merged Base Outpost onto each of the 6 flattened extra camp plateaus
+  // with full collisions, interactive chair/tent/holo-desk, animations & per-camp Digitizer props!
+  // (strips cloned PointLights so GPU/FPS stays fast, shares geometries & materials except rolling tent curtain!)
+  const extraCampMastGeo = new THREE.CylinderGeometry(0.05, 0.08, 6.4, 6);
+  const extraCampOrbGeo = new THREE.SphereGeometry(0.24, 10, 8);
+  for (const ec of extraCamps) {
+    const ecGroup = campGroup.clone(true);
+    ecGroup.name = `ExtraCamp_${ec.id}`;
+    const ecY = getTerrainHeight(ec.x, ec.z);
+    ecGroup.position.set(ec.x, ecY, ec.z);
+
+    // Collect tagged objects & strip cloned PointLights
+    const lightsToRemove: THREE.Object3D[] = [];
+    const clonedPropMap = new Map<string, THREE.Object3D>();
+    let ecCurtain: THREE.Mesh | null = null;
+    let ecZip: THREE.Mesh | null = null;
+    let ecRollHolder: THREE.Group | null = null;
+    let ecRoll: THREE.Mesh | null = null;
+
+    ecGroup.traverse((obj) => {
+      if ((obj as THREE.Light).isLight) {
+        lightsToRemove.push(obj);
+        return;
+      }
+      const ud = obj.userData;
+      if (ud.digitizerId) clonedPropMap.set(ud.digitizerId as string, obj);
+      if (ud.tentRole === 'curtain') ecCurtain = obj as THREE.Mesh;
+      else if (ud.tentRole === 'zip') ecZip = obj as THREE.Mesh;
+      else if (ud.tentRole === 'rollHolder') ecRollHolder = obj as THREE.Group;
+      else if (ud.tentRole === 'roll') ecRoll = obj as THREE.Mesh;
+      if (ud.animRole === 'stoveFlame') campStoveFlames.push(obj);
+      else if (ud.animRole === 'dishSweep') campDishSweeps.push(obj);
+      else if (ud.animRole === 'whipBeacon') campWhipBeacons.push(obj);
+    });
+    for (const lt of lightsToRemove) {
+      lt.parent?.remove(lt);
+    }
+
+    // Independent rolling tent door rig (clone curtain geometry so vertex rolling is per-camp!)
+    const ecRig: CampTentRig | null =
+      ecCurtain && ecZip && ecRollHolder && ecRoll
+        ? (() => {
+            const cMesh = ecCurtain as THREE.Mesh;
+            const clonedGeo = curtainGeo.clone();
+            cMesh.geometry = clonedGeo;
+            const rig: CampTentRig = {
+              open: false,
+              anim: 0,
+              initialized: false,
+              curtainMesh: cMesh,
+              curtainGeo: clonedGeo,
+              zipTrack: ecZip as THREE.Mesh,
+              canvasRollHolder: ecRollHolder as THREE.Group,
+              rollMesh: ecRoll as THREE.Mesh,
+            };
+            campTentRigs.push(rig);
+            return rig;
+          })()
+        : null;
+
+    // Shift all base camp colliders to this camp's world origin
+    const dx = ec.x - OUTPOST_POS.x;
+    const dz = ec.z - OUTPOST_POS.z;
+    const ecBoxColliders = baseBoxColliders.map((b) => ({
+      ...b,
+      x: b.x + dx,
+      z: b.z + dz,
+    }));
+    const ecCircleColliders = baseCircleColliders.map((c) => ({
+      ...c,
+      x: c.x + dx,
+      z: c.z + dz,
+    }));
+    const ecFenceSegments = baseFenceSegments.map((s) => ({
+      ax: s.ax + dx,
+      az: s.az + dz,
+      bx: s.bx + dx,
+      bz: s.bz + dz,
+    }));
+    campBoxColliders.push(...ecBoxColliders);
+    campCircleColliders.push(...ecCircleColliders);
+    campFenceSegments.push(...ecFenceSegments);
+
+    // Register per-camp Digitizer props linked to THIS camp's colliders & origin
+    for (const bdp of baseDigitizableProps) {
+      const clonedObj = clonedPropMap.get(bdp.id);
+      if (!clonedObj) continue;
+      const boxIdx = bdp.boxCollider ? baseBoxColliders.indexOf(bdp.boxCollider) : -1;
+      const circIdx = bdp.circleCollider ? baseCircleColliders.indexOf(bdp.circleCollider) : -1;
+      digitizableProps.push({
+        id: `${ec.id}__${bdp.id}`,
+        label: `${bdp.label} (${ec.name})`,
+        object: clonedObj,
+        colliderType: bdp.colliderType,
+        boxCollider: boxIdx >= 0 ? ecBoxColliders[boxIdx] : undefined,
+        circleCollider: circIdx >= 0 ? ecCircleColliders[circIdx] : undefined,
+        baseY: bdp.baseY,
+        isChair: bdp.isChair,
+        storeable: bdp.storeable,
+        maxRadius: bdp.maxRadius,
+        isTent: bdp.isTent,
+        doorHalfW: bdp.doorHalfW,
+        doorZ: bdp.doorZ,
+        campId: ec.id,
+        campOrigin: { x: ec.x, z: ec.z },
+        isHoloDesk: bdp.isHoloDesk,
+      });
+    }
+
+    // Register full interactive CampInstance metadata
+    const ecChair: CampChairState = {
+      x: campChair.x + dx,
+      z: campChair.z + dz,
+      yaw: campChair.yaw,
+      standX: campChair.standX + dx,
+      standZ: campChair.standZ + dz,
+    };
+    camps.push({
+      id: ec.id,
+      name: ec.name,
+      x: ec.x,
+      z: ec.z,
+      y: ecY,
+      chair: ecChair,
+      tentPos: { x: ec.x, z: ec.z },
+      tentDoorPos: { x: ec.x, z: ec.z + doorZ },
+      tentDoorLeftPost: ecCircleColliders[3],
+      tentDoorRightPost: ecCircleColliders[4],
+      setTentFlapsOpen(open: boolean) {
+        if (ecRig) ecRig.open = open;
+      },
+      isTentFlapsOpen() {
+        return ecRig ? ecRig.open : false;
+      },
+    });
+
+    // Subtle cyan beacon mast so undiscovered camps are visible across the horizon
+    const mast = new THREE.Mesh(extraCampMastGeo, frameDarkMat);
+    mast.position.set(-7.2, 3.2, 4.2);
+    ecGroup.add(mast);
+    const orb = new THREE.Mesh(extraCampOrbGeo, holoBrightMat);
+    orb.position.set(-7.2, 6.5, 4.2);
+    ecGroup.add(orb);
+
+    scene.add(ecGroup);
   }
 
   // 7. Pandora-Style Wind-Swaying Flora & Concealment Bushes
@@ -5477,6 +5611,11 @@ export function buildAlienWorld(
   ];
   const gillGeo = new THREE.LatheGeometry(gillProfile, 12);
 
+  // Leaner 7-segment geometry for smaller companion mushrooms (2,850 instances -> ~450k fewer tris!)
+  const compTrunkGeo = new THREE.LatheGeometry(stalkProfile, 7);
+  const compCapGeo = new THREE.LatheGeometry(capProfile, 7);
+  const compGillGeo = new THREE.LatheGeometry(gillProfile, 7);
+
   const gillTex = createMushroomGillTexture();
   const variantVariants: readonly (0 | 1 | 2)[] = [0, 1, 2];
 
@@ -5541,22 +5680,22 @@ export function buildAlienWorld(
   const gillInst = new THREE.InstancedMesh(gillGeo, gillMat, treeCount);
   gillInst.userData = { isCapOrCanopy: true };
 
-  // Companion medium/small mushrooms clustered around tree bases (grouped by texture variant)
+  // Companion medium/small mushrooms clustered around tree bases (grouped by texture variant, 7-seg LOD geometry)
   const companionMax = treeCount * 3;
   const perVariantCompMax = Math.ceil(companionMax / 3) + 8;
   const compStalkInsts = variantVariants.map((v) => {
-    const inst = new THREE.InstancedMesh(trunkGeo, trunkMats[v], perVariantCompMax);
-    inst.castShadow = true;
+    const inst = new THREE.InstancedMesh(compTrunkGeo, trunkMats[v], perVariantCompMax);
+    inst.castShadow = false;
     inst.userData = { isCapOrCanopy: true };
     return inst;
   });
   const compCapInsts = variantVariants.map((v) => {
-    const inst = new THREE.InstancedMesh(capGeo, capMats[v], perVariantCompMax);
-    inst.castShadow = true;
+    const inst = new THREE.InstancedMesh(compCapGeo, capMats[v], perVariantCompMax);
+    inst.castShadow = false;
     inst.userData = { isCapOrCanopy: true };
     return inst;
   });
-  const compGillInst = new THREE.InstancedMesh(gillGeo, gillMat, companionMax);
+  const compGillInst = new THREE.InstancedMesh(compGillGeo, gillMat, companionMax);
   compGillInst.userData = { isCapOrCanopy: true };
 
   const treePlacementMeshes: THREE.Object3D[] = [
@@ -5592,6 +5731,7 @@ export function buildAlienWorld(
   const tryPlaceTree = (x: number, z: number, scMin: number, scMax: number): boolean => {
     if (tPlaced >= treeCount) return false;
     if (Math.hypot(x - OUTPOST_POS.x, z - OUTPOST_POS.z) < 18) return false;
+    if (isNearAnyExtraCamp(x, z, 18)) return false;
     const y = getTerrainHeight(x, z);
     if (y < WATER_LEVEL + 0.85) return false;
     // Avoid spawning right on top of another tree
@@ -5896,7 +6036,7 @@ export function buildAlienWorld(
           pMid,
           pTip,
         ]),
-        5,
+        4,
         0.13,
         4,
         false
@@ -5932,7 +6072,7 @@ export function buildAlienWorld(
       // Large glowing mushroom cap perched at branch tip
       const capR = 1.35 + (b % 2) * 0.45;
       const topCap = new THREE.Mesh(
-        new THREE.SphereGeometry(capR, 8, 5, 0, Math.PI * 2, 0, Math.PI * 0.56),
+        new THREE.SphereGeometry(capR, 6, 4, 0, Math.PI * 2, 0, Math.PI * 0.56),
         capMat
       );
       topCap.position.set(tip.x, tip.y + 0.12, tip.z);
@@ -5942,7 +6082,7 @@ export function buildAlienWorld(
 
       // Underside glow rim (uses swaying gillMat so it stays locked to the cap!)
       const gillDisc = new THREE.Mesh(
-        new THREE.CircleGeometry(capR * 0.9, 8),
+        new THREE.CircleGeometry(capR * 0.9, 6),
         gillMat
       );
       gillDisc.rotation.x = Math.PI / 2;
@@ -5978,7 +6118,7 @@ export function buildAlienWorld(
           new THREE.Vector3(tx + Math.sin(ta) * 0.25, tip.y - len * 0.55, tz),
           new THREE.Vector3(tx, tip.y - len, tz),
         ]);
-        g.add(new THREE.Mesh(new THREE.TubeGeometry(tdCurve, 5, 0.032, 4, false), tendrilMat));
+        g.add(new THREE.Mesh(new THREE.TubeGeometry(tdCurve, 3, 0.032, 3, false), tendrilMat));
       }
     }
 
@@ -6153,6 +6293,7 @@ export function buildAlienWorld(
     const odx = x - OUTPOST_POS.x;
     const odz = z - OUTPOST_POS.z;
     if (odx * odx + odz * odz < 34 * 34) continue;
+    if (isNearAnyExtraCamp(x, z, 20)) continue;
     const y = getTerrainHeight(x, z);
     if (y < WATER_LEVEL + 0.65) continue;
 
@@ -6433,6 +6574,7 @@ export function buildAlienWorld(
   const tryPlaceBush = (x: number, z: number): boolean => {
     if (bPlaced >= bushCount) return false;
     if (Math.hypot(x - OUTPOST_POS.x, z - OUTPOST_POS.z) < 12) return false;
+    if (isNearAnyExtraCamp(x, z, 14)) return false;
     const y = getTerrainHeight(x, z);
     if (y < WATER_LEVEL + 0.4) return false;
 
@@ -6449,8 +6591,8 @@ export function buildAlienWorld(
     );
     bushInst.setColorAt(bPlaced, bushTint);
 
-    // Solid impassable obstacle that blocks player movement & fully blocks animal sightlines!
-    solidObstacles.push({ x, z, radius: 1.72 * sc, kind: 'flora', height: 2.3 * sc });
+    // Solid impassable obstacle matched to actual shrub core lobes (prevents oversized invisible bullet/walk box)
+    solidObstacles.push({ x, z, radius: 1.08 * sc, kind: 'flora', height: 1.45 * sc });
     bPlaced++;
     return true;
   };
@@ -6482,29 +6624,25 @@ export function buildAlienWorld(
   const tendrilStalkGeos: THREE.BufferGeometry[] = [];
   const tendrilBulbGeos: THREE.BufferGeometry[] = [];
 
-  // Teardrop / pitcher-bulb profile
+  // Teardrop / pitcher-bulb profile (optimized 6-seg lathe -> cuts ~1.4M tris across 1,000 bushes!)
   const bulbProfile = [
     new THREE.Vector2(0.06, 0.0),
-    new THREE.Vector2(0.16, 0.14),
-    new THREE.Vector2(0.28, 0.34),
-    new THREE.Vector2(0.25, 0.54),
+    new THREE.Vector2(0.22, 0.2),
+    new THREE.Vector2(0.27, 0.46),
     new THREE.Vector2(0.12, 0.68),
     new THREE.Vector2(0.0, 0.72),
   ];
-  const baseBulbGeo = new THREE.LatheGeometry(bulbProfile, 10);
+  const baseBulbGeo = new THREE.LatheGeometry(bulbProfile, 6);
 
-  // Build 10 curving tendrils radiating upward & outward from a central root clump
+  // Build 7 curving tendrils radiating upward & outward from a central root clump
   const tendrilSpecs = [
-    { ang: 0.0, rad: 1.05, h: 1.75, sc: 0.95 },
-    { ang: 0.7, rad: 1.25, h: 1.45, sc: 0.9 },
-    { ang: 1.4, rad: 0.75, h: 2.15, sc: 1.05 },
-    { ang: 2.1, rad: 1.32, h: 1.25, sc: 0.88 },
-    { ang: 2.8, rad: 0.9, h: 1.95, sc: 1.0 },
-    { ang: 3.5, rad: 1.18, h: 1.55, sc: 0.92 },
-    { ang: 4.2, rad: 0.65, h: 2.25, sc: 1.08 },
-    { ang: 4.9, rad: 1.35, h: 1.15, sc: 0.85 },
-    { ang: 5.6, rad: 0.95, h: 1.85, sc: 0.96 },
-    { ang: 0.35, rad: 0.35, h: 2.35, sc: 1.1 },
+    { ang: 0.0, rad: 1.08, h: 1.78, sc: 0.98 },
+    { ang: 0.9, rad: 1.28, h: 1.42, sc: 0.92 },
+    { ang: 1.8, rad: 0.78, h: 2.15, sc: 1.06 },
+    { ang: 2.7, rad: 1.32, h: 1.26, sc: 0.9 },
+    { ang: 3.6, rad: 0.92, h: 1.92, sc: 1.0 },
+    { ang: 4.5, rad: 1.18, h: 1.54, sc: 0.94 },
+    { ang: 5.4, rad: 0.42, h: 2.34, sc: 1.1 },
   ];
 
   for (const sp of tendrilSpecs) {
@@ -6514,7 +6652,7 @@ export function buildAlienWorld(
     const p1 = new THREE.Vector3(dx * sp.rad * 0.48, sp.h * 0.5, dz * sp.rad * 0.48);
     const p2 = new THREE.Vector3(dx * sp.rad, sp.h, dz * sp.rad);
     const curve = new THREE.CatmullRomCurve3([p0, p1, p2]);
-    const tube = new THREE.TubeGeometry(curve, 8, 0.075 * sp.sc, 6, false);
+    const tube = new THREE.TubeGeometry(curve, 4, 0.078 * sp.sc, 4, false);
     tendrilStalkGeos.push(tube);
 
     const tipDir = p2.clone().sub(p1).normalize();
@@ -6562,6 +6700,7 @@ export function buildAlienWorld(
   const tryPlaceBulbBush = (x: number, z: number): boolean => {
     if (pPlaced >= sporePodCount) return false;
     if (Math.hypot(x - OUTPOST_POS.x, z - OUTPOST_POS.z) < 11) return false;
+    if (isNearAnyExtraCamp(x, z, 13)) return false;
     const y = getTerrainHeight(x, z);
     if (y < WATER_LEVEL + 0.35) return false;
 
@@ -6796,6 +6935,7 @@ export function buildAlienWorld(
   const tryPlaceRock = (x: number, z: number): boolean => {
     if (rPlaced >= rockCount) return false;
     if (Math.hypot(x - OUTPOST_POS.x, z - OUTPOST_POS.z) < 16) return false;
+    if (isNearAnyExtraCamp(x, z, 16)) return false;
     const y = getTerrainHeight(x, z);
     if (y < WATER_LEVEL + 0.25) return false;
     const sx = 0.78 + rand() * 1.18;
@@ -7075,6 +7215,7 @@ export function buildAlienWorld(
     campCircleColliders,
     campFenceSegments,
     campChair,
+    camps,
     digitizableProps,
     extraCamps,
     trees,
@@ -7085,12 +7226,13 @@ export function buildAlienWorld(
     spores,
     shootingStars,
     campBeacon,
-    tentDoorPos: { x: OUTPOST_POS.x, z: OUTPOST_POS.z + doorZ },
+    tentDoorPos: camps[0].tentDoorPos,
     setTentFlapsOpen(open) {
       tentFlapsOpen = open;
+      mainTentRig.open = open;
     },
     isTentFlapsOpen() {
-      return tentFlapsOpen;
+      return mainTentRig.open;
     },
     syncNeedZoneVisibility(zones) {
       for (const z of zones) {
@@ -7400,14 +7542,17 @@ export function buildAlienWorld(
       waterUniforms.uFogColor.value.copy(fog.color);
       waterUniforms.uFogDensity.value = fog.density;
 
-      // Outpost beacon & alien firepit flicker + rising sparks & subtle holo-pulse
+      // Outpost beacon & alien firepit flicker + rising sparks & subtle holo-pulse across all 7 camps
       campBeacon.intensity = 1.4 + (1 - daylight) * 2.2 + Math.sin(elapsed * 14) * 0.12;
-      stoveFlame.scale.set(
-        1 + Math.sin(elapsed * 19) * 0.14,
-        1 + Math.cos(elapsed * 23) * 0.22,
-        1 + Math.sin(elapsed * 17) * 0.14
-      );
-      stoveFlame.rotation.y = elapsed * 2.4;
+      const flameSx = 1 + Math.sin(elapsed * 19) * 0.14;
+      const flameSy = 1 + Math.cos(elapsed * 23) * 0.22;
+      const flameSz = 1 + Math.sin(elapsed * 17) * 0.14;
+      const flameRotY = elapsed * 2.4;
+      for (let i = 0; i < campStoveFlames.length; i++) {
+        const f = campStoveFlames[i];
+        f.scale.set(flameSx, flameSy, flameSz);
+        f.rotation.y = flameRotY;
+      }
       firePitLight.intensity = 1.8 + (1 - daylight) * 1.4 + Math.sin(elapsed * 18) * 0.28;
 
       const eAttr = fireEmbers.geometry.attributes.position as THREE.BufferAttribute;
@@ -7425,56 +7570,68 @@ export function buildAlienWorld(
       eAttr.needsUpdate = true;
       holoCyanMat.opacity = 0.22 + Math.sin(elapsed * 2.4) * 0.04;
       fenceBarrierMat.opacity = 0.72 + Math.sin(elapsed * 3.1) * 0.08;
-      dishSweepGroup.rotation.y = Math.sin(elapsed * 0.45) * 0.62;
-      whipBeacon.visible = Math.sin(elapsed * 5.2) > 0;
-
-      // Roll curved canvas tent door smoothly up the geodesic dome contour without twisting/spinning at the top
-      const flapTarget = tentFlapsOpen ? 1 : 0;
-      if (Math.abs(flapTarget - tentFlapAnim) > 0.002) {
-        tentFlapAnim += (flapTarget - tentFlapAnim) * Math.min(1, dt * 6.5);
-      } else {
-        tentFlapAnim = flapTarget;
+      const sweepY = Math.sin(elapsed * 0.45) * 0.62;
+      for (let i = 0; i < campDishSweeps.length; i++) {
+        campDishSweeps[i].rotation.y = sweepY;
       }
-      const curtainRemain = Math.max(0.001, 1 - tentFlapAnim);
-      const rollEdgeTheta = THREE.MathUtils.lerp(flapBotTheta, flapTopTheta + 0.01, tentFlapAnim);
+      const beaconOn = Math.sin(elapsed * 5.2) > 0;
+      for (let i = 0; i < campWhipBeacons.length; i++) {
+        campWhipBeacons[i].visible = beaconOn;
+      }
 
-      // Clamp vertices cleanly up the curved sphere surface as curtain rolls upward
-      const posAttr = curtainGeo.attributes.position as THREE.BufferAttribute;
-      if (curtainMesh.visible || tentFlapAnim < 0.985) {
-        for (let i = 0; i < posAttr.count; i++) {
-          const vc = curtainVertCoords[i];
-          const th = Math.min(vc.theta, rollEdgeTheta);
-          posAttr.setXYZ(
-            i,
-            -vc.r * Math.cos(vc.phi) * Math.sin(th),
-            vc.r * Math.cos(th),
-            vc.r * Math.sin(vc.phi) * Math.sin(th)
-          );
+      // Roll curved canvas tent door smoothly up the geodesic dome contour for every camp independently
+      for (let ri = 0; ri < campTentRigs.length; ri++) {
+        const rig = campTentRigs[ri];
+        const flapTarget = rig.open ? 1 : 0;
+        const moving = Math.abs(flapTarget - rig.anim) > 0.002;
+        if (!moving && rig.initialized) continue;
+        if (moving) {
+          rig.anim += (flapTarget - rig.anim) * Math.min(1, dt * 6.5);
+        } else {
+          rig.anim = flapTarget;
         }
-        posAttr.needsUpdate = true;
-        curtainGeo.computeVertexNormals();
-      }
-      curtainMesh.visible = tentFlapAnim < 0.985;
-      zipTrack.visible = tentFlapAnim < 0.14;
+        rig.initialized = !moving;
+        const curtainRemain = Math.max(0.001, 1 - rig.anim);
+        const rollEdgeTheta = THREE.MathUtils.lerp(flapBotTheta, flapTopTheta + 0.01, rig.anim);
 
-      // Ride the rolled canvas bundle smoothly along the curved doorway arc & match horizontal chord width
-      const rollR = flapRadius + 0.055;
-      canvasRollHolder.position.set(
-        0,
-        tentCenterY + rollR * Math.cos(rollEdgeTheta),
-        rollR * Math.sin(rollEdgeTheta)
-      );
-      const rollWidthRatio = THREE.MathUtils.clamp(
-        Math.sin(rollEdgeTheta) / Math.sin(flapBotTheta),
-        0.78,
-        1.05
-      );
-      const rollRadScale = 0.28 + (1 - curtainRemain) * 0.85;
-      rollMesh.scale.set(rollRadScale, rollWidthRatio, rollRadScale);
-      // Keep cylinder aligned horizontally with zero Y-axis twist at the top!
-      rollMesh.rotation.set(0, 0, Math.PI * 0.5);
-      canvasRollHolder.rotation.x =
-        tentFlapAnim >= 0.995 ? 0 : -tentFlapAnim * Math.PI * 2;
+        // Clamp vertices cleanly up the curved sphere surface as curtain rolls upward
+        const posAttr = rig.curtainGeo.attributes.position as THREE.BufferAttribute;
+        if (rig.curtainMesh.visible || rig.anim < 0.985) {
+          for (let i = 0; i < posAttr.count; i++) {
+            const vc = curtainVertCoords[i];
+            const th = Math.min(vc.theta, rollEdgeTheta);
+            posAttr.setXYZ(
+              i,
+              -vc.r * Math.cos(vc.phi) * Math.sin(th),
+              vc.r * Math.cos(th),
+              vc.r * Math.sin(vc.phi) * Math.sin(th)
+            );
+          }
+          posAttr.needsUpdate = true;
+          rig.curtainGeo.computeVertexNormals();
+        }
+        rig.curtainMesh.visible = rig.anim < 0.985;
+        rig.zipTrack.visible = rig.anim < 0.14;
+
+        // Ride the rolled canvas bundle smoothly along the curved doorway arc & match horizontal chord width
+        const rollR = flapRadius + 0.055;
+        rig.canvasRollHolder.position.set(
+          0,
+          tentCenterY + rollR * Math.cos(rollEdgeTheta),
+          rollR * Math.sin(rollEdgeTheta)
+        );
+        const rollWidthRatio = THREE.MathUtils.clamp(
+          Math.sin(rollEdgeTheta) / Math.sin(flapBotTheta),
+          0.78,
+          1.05
+        );
+        const rollRadScale = 0.28 + (1 - curtainRemain) * 0.85;
+        rig.rollMesh.scale.set(rollRadScale, rollWidthRatio, rollRadScale);
+        // Keep cylinder aligned horizontally with zero Y-axis twist at the top!
+        rig.rollMesh.rotation.set(0, 0, Math.PI * 0.5);
+        rig.canvasRollHolder.rotation.x =
+          rig.anim >= 0.995 ? 0 : -rig.anim * Math.PI * 2;
+      }
 
       // Drifting mushroom/dandelion spores flutter gently in the wind around player
       const sAttr = spores.geometry.attributes.position as THREE.BufferAttribute;

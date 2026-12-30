@@ -919,6 +919,23 @@ export function HUD({
       </div>
       )}
 
+      {/* Hover Bike Recall Placement Bar */}
+      {hud.bikeRecalling && (
+        <div
+          className={`pointer-events-none fixed bottom-20 left-1/2 z-20 -translate-x-1/2 flex flex-wrap items-center justify-center gap-2 border px-4 py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider backdrop-blur-sm ${
+            hud.bikeRecallValid
+              ? 'border-emerald-300/75 bg-[#041410]/90 text-emerald-100'
+              : 'border-rose-400/80 bg-[#1a060a]/90 text-rose-200'
+          }`}
+        >
+          <span>{hud.bikeRecallValid ? 'Bike Recall Ready' : 'Blocked / Water'}</span>
+          <span className="opacity-40">|</span>
+          <span>[LMB / F] Spawn</span>
+          <span>[Q / E] Rotate</span>
+          <span>[RMB / K] Cancel</span>
+        </div>
+      )}
+
       {/* Digitizer subtle hotkey badge when near camp & not equipped (desktop only) */}
       {!isCompact && hud.nearOutpost && !hud.digitizer?.equipped && !hud.isRidingBike && (
         <div className="pointer-events-none fixed right-4 bottom-24 z-20 flex items-center gap-1.5 border border-cyan-400/35 bg-slate-950/75 px-2.5 py-1 text-[10px] font-bold tracking-wider text-cyan-200 uppercase backdrop-blur-sm">
